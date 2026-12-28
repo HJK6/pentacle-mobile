@@ -1,0 +1,152 @@
+// A start without a connection as the person sees it: the real Threads tab, front desk chat, stream and saved file.
+import { agent, entry, homeSession, mockDisk, mockKeychain, envelope, open, page, phone, row, said, saidAtHome, threadId, TOKEN } from './helpers/savedThreadsPhone';
+import React from 'react';
+// Without its own cleanup, which waits on timers that this suite replaces.
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react-native/pure';
+import { carriesText } from './helpers/carriesText';
+import { flush } from './helpers/outboxTransport';
+
+jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
+// Its endless animation never ends here.
+jest.mock('../src/components/ArcaneAtoms', () => ({ ...jest.requireActual('../src/components/ArcaneAtoms'), Spinner: () => null }));
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
+const mockNavigation = { getState: () => undefined, goBack: () => undefined };
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true, useNavigation: () => mockNavigation }));
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 59, bottom: 34, left: 0, right: 0 }) }));
+jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
+
+const wire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
+const a = threadId('a'), b = threadId('b');
+const original = global.WebSocket;
+let app: Awaited<ReturnType<typeof open>>;
+
+beforeEach(async () => {
+  jest.useFakeTimers({ now: Date.parse('2026-12-28T14:05:00Z') });
+  jest.doMock('react', () => React);
+  mockDisk.clear(); mockKeychain.clear();
+  mockKeychain.set(TOKEN, envelope());
+  phone.state = 'active';
+  // The earlier run: two threads opened, then the app was closed.
+  app = await open([homeSession(), agent()], [saidAtHome(1, 'Hello from Home'), said(2, 'Saved answer of the lead')]);
+  await app.listed([row(a, { title: 'Agent thread' }), row(b, { title: 'Record thread' })]);
+  app.saved.hold(a, { chat: { stream_id: 'hosta:lead', generation: 'one' } });
+  app.saved.hold(b, { pages: [page(entry(b, 'Saved words of the record'))] });
+  app.turn('background');
+  app.end();
+  phone.state = 'active';
+  app = await open();
+});
+afterEach(() => { cleanup(); app.end(); jest.useRealTimers(); global.WebSocket = original; });
+
+const show = async (path: 'threads' | 'assistant') => {
+  const Screen = (path === 'threads' ? require('../app/(tabs)/threads') : require('../app/(tabs)/assistant')).default;
+  render(<Screen />);
+  await act(flush);
+};
+const step = (work: () => unknown) => act(async () => { await work(); await flush(); });
+/** The service answers every ledger read of this socket from now on. */
+function serve(answers: Record<string, (frame: any) => object | undefined>) {
+  const { socket } = app, send = socket.send.bind(socket);
+  socket.send = raw => {
+    send(raw);
+    const frame = JSON.parse(raw), answer = answers[frame.type]?.(frame);
+    if (answer) void Promise.resolve().then(() => socket.message({ request_id: frame.request_id, ...answer }));
+  };
+}
+const list = () => ({ ...wire.list, threads: [row(a, { title: 'Agent thread' }), row(b, { title: 'Record thread' })].map(item => ({ ...wire.list.threads[0], ...item })) });
+const shown = (id: string, over = {}) => ({ ...wire.show, thread_id: id, canonical_thread_id: id, merged_into: null, state: 'open', ...over });
+
+test('the list is there, a tap shows the saved messages of a thread, and nothing can be sent from them', async () => {
+  await show('threads');
+  await step(() => fireEvent.press(screen.getByText('Record thread')));
+  expect(screen.getByText('Saved words of the record')).toBeTruthy();
+  expect(screen.getByTestId('saved-chat-state').props.children).toMatch(/^Saved .+\. Not connected\.$/);
+  expect(screen.queryByLabelText('Opening thread')).toBeNull();
+  expect(screen.queryByTestId('composer-input')).toBeNull();
+  expect(app.stream.getPentacleStreamState().events).toEqual([]);
+  await step(() => fireEvent.press(screen.getByTestId('thread-detail-back')));
+  expect(screen.queryByTestId('saved-chat')).toBeNull();
+  await step(() => fireEvent.press(screen.getByText('Agent thread')));
+  expect(screen.getByText('Saved answer of the lead')).toBeTruthy();
+});
+
+test('the live thread takes over in one step', async () => {
+  await show('threads');
+  await step(() => fireEvent.press(screen.getByText('Record thread')));
+  serve({ 'thread_ledger.thread.list': list, 'thread_ledger.thread.show': frame => shown(frame.thread_id) });
+  await step(() => app.accept([homeSession(), agent()]));
+  // Its access is confirmed, its messages are still on their way.
+  expect(screen.getByText('Saved words of the record')).toBeTruthy();
+  expect(screen.getByTestId('saved-chat-state').props.children).toMatch(/Loading newer messages/);
+  const reads = app.socket.frames('thread_ledger.timeline');
+  expect(reads.length).toBeGreaterThan(0);
+  expect(screen.queryByLabelText('Opening thread')).toBeNull();
+  for (const { request_id } of reads) await step(() => app.socket.message({ ...page(entry(b, 'Live words')), request_id }));
+  // Behind the saved text until its own first wait is over: a loading sign never comes between the two.
+  for (let waited = 0; screen.queryByTestId('saved-chat') && waited < 40; waited++) await act(async () => { jest.advanceTimersByTime(50); await flush(); });
+  expect(screen.queryByTestId('saved-chat')).toBeNull();
+  expect(screen.queryByLabelText('Opening messages')).toBeNull();
+  expect(carriesText(screen.toJSON(), 'Live words')).toBe(true);
+});
+
+test('a refusal takes the saved messages off the screen and out of the phone', async () => {
+  await show('threads');
+  await step(() => fireEvent.press(screen.getByText('Record thread')));
+  await step(async () => { await app.accept(); app.socket.message({ type: 'hello.error', error_code: 'operator_auth_invalid' }); });
+  expect(screen.queryByText('Saved words of the record')).toBeNull();
+  expect(screen.queryByText('Record thread')).toBeNull();
+  expect([...mockDisk.keys()].filter(key => key.includes('saved-threads'))).toEqual([]);
+});
+
+test('the front desk chat shows its saved messages until its live rows are there', async () => {
+  await show('assistant');
+  expect(screen.getByText('Hello from Home')).toBeTruthy();
+  expect(screen.getByTestId('saved-chat-state').props.children).toMatch(/Not connected\.$/);
+  await step(() => app.accept([homeSession(), agent()], [saidAtHome(1, 'Hello from Home'), saidAtHome(3, 'News from Home')]));
+  await act(async () => { jest.advanceTimersByTime(500); await flush(); });
+  expect(screen.queryByTestId('saved-chat')).toBeNull();
+  expect(carriesText(screen.toJSON(), 'News from Home')).toBe(true);
+});
+
+/** Steps that end by themselves: waiting for React's own queue does not end once a live chat has been on screen with replaced timers. */
+const alone = async (work: () => unknown) => { act(() => { void work(); }); await flush(); act(() => {}); };
+const wait = async (seconds: number) => { for (let done = 0; done < seconds; done++) await alone(() => jest.advanceTimersByTime(1_000)); };
+
+test('page reads without an answer leave the saved messages, on the screen and on the disk', async () => {
+  await show('threads');
+  await step(() => fireEvent.press(screen.getByText('Record thread')));
+  let asked = 0;
+  serve({ 'thread_ledger.thread.list': list, 'thread_ledger.thread.show': frame => shown(frame.thread_id),
+    'thread_ledger.timeline': () => { asked += 1; return { type: 'thread_ledger.timeline.error', error_code: 'internal_error', error: 'internal_error' }; } });
+  await step(() => app.accept([homeSession(), agent()]));
+  await wait(50);
+  expect(asked).toBeGreaterThan(2);
+  expect(screen.getByText('Saved words of the record')).toBeTruthy();
+  expect(app.saved.chat(b)?.rows).toHaveLength(1);
+});
+
+test('an agent chat that is a record now loses its earlier messages before the record is read', async () => {
+  await show('threads');
+  await step(() => fireEvent.press(screen.getByText('Agent thread')));
+  expect(screen.getByText('Saved answer of the lead')).toBeTruthy();
+  serve({ 'thread_ledger.thread.list': list, 'thread_ledger.thread.show': frame => shown(frame.thread_id) });
+  await step(() => app.accept([homeSession(), agent()]));
+  expect(app.socket.frames('thread_ledger.timeline').length).toBeGreaterThan(0);
+  expect(screen.queryByText('Saved answer of the lead')).toBeNull();
+  expect(app.saved.chat(a)).toBeUndefined();
+});
+
+test('the saved messages stay until the agent is ready and has something to show', async () => {
+  const lead = { stream_id: 'hosta:lead', generation: 'one' };
+  await show('threads');
+  await step(() => fireEvent.press(screen.getByText('Agent thread')));
+  serve({ 'thread_ledger.thread.list': list, 'thread_ledger.thread.show': frame => shown(frame.thread_id, { chat: lead, lead, lead_qualifies: true }) });
+  await step(() => app.accept([homeSession(), agent({ bootstrap_state: 'pending' })]));
+  await alone(() => app.socket.message({ type: 'chat.event', event: said(4, 'An early row') }));
+  await wait(1);
+  expect(screen.queryByTestId('saved-chat')).toBeTruthy();
+  await alone(() => app.socket.message({ type: 'snapshot', sessions: [homeSession(), agent()], events: [], capabilities: {} }));
+  await alone(() => app.loaded('hosta:lead', [said(2, 'Saved answer of the lead'), said(4, 'An early row')]));
+  await wait(1);
+  expect(screen.queryByTestId('saved-chat')).toBeNull();
+});

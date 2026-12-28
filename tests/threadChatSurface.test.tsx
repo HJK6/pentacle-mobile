@@ -23,6 +23,7 @@ jest.mock('../src/services/pentacleStream', () => ({
   observePentacleStream: () => () => {}, readPromiseCheckins: () => mockCheckins(),
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
   subscribeAssistantOriginsChanged: () => () => {},
+  selectStreamEventsLoadState: () => ({ currentGenerationComplete: true }),
   usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: any) => unknown) => select({ sessions: [], notifications: [], workLanes: mockLaneInventory }), useThreadLaneInventoryCurrent: () => mockLaneInventory !== null,
   readThreadLedger: (...args: unknown[]) => mockRead(...args),
   readLatestThreadTimeline: async (id: string, requestId: string) => ({ page: await mockRead({ type: 'thread_ledger.timeline', thread: id, full: true }, requestId), coveredConfirmed: new Set<string>() }),

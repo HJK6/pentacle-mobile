@@ -1,5 +1,5 @@
 import { decodeThreadTimeline } from 'pentacle-chat-core';
-import type { ThreadLead, ThreadOverview, ThreadTimelineEntry, ThreadTimelinePage, ThreadTimelineKey } from 'pentacle-chat-core';
+import type { PentacleSessionSummary, ThreadLead, ThreadOverview, ThreadTimelineEntry, ThreadTimelinePage, ThreadTimelineKey } from 'pentacle-chat-core';
 export { decodeThreadList, decodeThreadShow, decodeThreadTimeline, decodeThreadAppend, decodeThreadAppendStatus, hasThreadAppendTarget, orderThreadsByRecent, threadEntryBody, threadEntryPresentation } from 'pentacle-chat-core';
 export type { ThreadLead, ThreadShow, ThreadOverview, ThreadTimelineEntry, ThreadTimelinePage, ThreadTimelineKey } from 'pentacle-chat-core';
 // Older services return a last-row cursor even on the final page.
@@ -47,6 +47,9 @@ export function threadQualifiedLead(row: ThreadOverview, assistantStreamId: stri
     && typeof value.generation === 'string' && !!value.generation && value.stream_id !== assistantStreamId
     ? { stream_id: value.stream_id, generation: value.generation } : null;
 }
+/** The agent of a chat is there under the generation it was opened with, and can be shown. */
+export const chatSessionReady = (sessions: readonly PentacleSessionSummary[], { stream_id, generation }: ThreadLead) => sessions.some(session =>
+  session.stream_id === stream_id && session.session_generation === generation && !('status' in session && session.status === 'closed') && session.bootstrap_state === 'ready');
 export type ThreadLaneResolution = { kind: 'none' } | { kind: 'resolved'; laneId: string; title: string } | { kind: 'unavailable'; laneId: string };
 export function resolveThreadLane(laneId: string | null, inventory: { lanes: readonly { lane_id: string; title: string }[] } | null, current: boolean): ThreadLaneResolution {
   if (laneId === null) return { kind: 'none' };

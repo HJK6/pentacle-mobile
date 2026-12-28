@@ -25,3 +25,12 @@ export function nativeSecretRevealSigner(): SecretRevealSigner | null {
     typeof module?.armSecretViewGuard === 'function' && typeof module?.isSecretViewGuardVisible === 'function' &&
     typeof module?.releaseSecretViewGuard === 'function' ? module : null;
 }
+
+/**
+ * Writes a file that can be read only while the phone is unlocked and that no backup takes. False: nothing
+ * was written, also when this build has no such function.
+ */
+export function writeProtectedFile(folderUri: string, name: string, text: string): boolean {
+  const module = requireOptionalNativeModule<{ writeProtectedFile?(folderUri: string, name: string, text: string): boolean }>('PentacleConsent');
+  return module?.writeProtectedFile?.(folderUri, name, text) === true;
+}
