@@ -82,6 +82,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     pending.retire();
   }, []);
   const draftResumeIds = useRef<Record<string, string>>({});
+  /** The binding whose saved draft is in the box. */
+  const draftLoaded = useRef<Binding | null>(null);
   const [intents, setIntents] = useState<readonly ThreadIntentEntry[]>([]);
   const [localProjectionPending, setLocalProjectionPending] = useState(false);
   const [remote, setRemote] = useState<RemoteTurn[]>([]);
@@ -394,18 +396,19 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       state = next.snapshot(); if (!state) return;
       let text = state.threadDrafts[id] ?? '';
       let revision = state.threadDraftRevisions?.[id];
-      const key = threadChatDraftKey(id), carried = draftText(key);
-      if (carried) {
-        // What was written in the agent's own chat goes on here, and leaves it once it is kept.
+      if (text && !revision) { revision = newId(); await next.setDraft(text, revision); }
+      const key = threadChatDraftKey(id);
+      // What was written in the agent's own chat goes on here, and leaves it once it is kept. More can arrive meanwhile.
+      for (let carried = draftText(key); carried; carried = draftText(key)) {
         text = [text, carried].filter(Boolean).join('\n'); revision = newId();
         await next.setDraft(text, revision, state.threadDraftMedia?.[id]);
         setChatDraft(key, current => current.slice(carried.length).replace(/^\n/, ''));
       }
-      if (text && !revision) { revision = newId(); await next.setDraft(text, revision); }
       if (!next.isCurrent() || bindingRef.current !== next || selectedRef.current !== id) return;
       if (revision) draftRevisions.current[id] = revision;
       if (state.threadDraftResumeIds?.[id]) draftResumeIds.current[id] = state.threadDraftResumeIds[id];
       setSavedMedia(state.threadDraftMedia?.[id]);
+      draftLoaded.current = next;
       setDrafts({ [id]: text });
       setBinding(next);
       setIntents(state.threadIntents.filter((entry) => entry.intent.threadId === id));
@@ -429,7 +432,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     const take = () => {
       if (selectedRef.current !== id || outboxStore.scopeHash() !== scope) return;
       for (const agent of agents) moveDraft(agent, key);
-      const open = !!bindingRef.current?.isCurrent();
+      const open = !!bindingRef.current?.isCurrent() && draftLoaded.current === bindingRef.current;
       if (!chat) {
         if (staged) moveStagedAttachments(key, staged, true);
         const words = open ? draftText(key) : '';

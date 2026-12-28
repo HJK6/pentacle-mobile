@@ -1150,6 +1150,8 @@ test('words that an earlier version kept under the agent move to the thread once
   await restart();
   await waitFor(() => expect(composer().props.value).toBe('Old place'));
 });
+const answeredByA = { ...wire.timeline, entries: [{ ...wire.timeline.entries[0], subject_kind: 'direct_reply', entry_kind: 'direct_reply', subject_stream: agentA.stream_id,
+  subject_id: '7', author: agentA.stream_id, pointer: { event_id: 7 }, request_id: undefined }, ...wire.timeline.entries] };
 test.each(['closed', 'still open'])('words under the former agent come along when its chat is gone (%s)', async former => {
   const { draftText } = require('../src/services/composerDrafts');
   await mockStore.setDraft(agentA.stream_id, 'Old place');
@@ -1157,11 +1159,29 @@ test.each(['closed', 'still open'])('words under the former agent come along whe
   if (former === 'still open') await act(async () => socket.message({ type: 'snapshot', events: [], sessions: [{ stream_id: agentA.stream_id,
     session_generation: agentA.generation, host: 'host', session_name: 'first', title: 'First', bootstrap_state: 'ready' }] }));
   show = ledBy(agentB, swapped);
-  timeline = { ...wire.timeline, entries: [{ ...wire.timeline.entries[0], subject_kind: 'direct_reply', entry_kind: 'direct_reply', subject_stream: agentA.stream_id,
-    subject_id: '7', author: agentA.stream_id, pointer: { event_id: 7 }, request_id: undefined }, ...wire.timeline.entries] };
+  timeline = answeredByA;
   await open();
   await act(async () => { await jest.advanceTimersByTimeAsync(100); });
   expect([composer().props.value, draftText(agentA.stream_id)]).toEqual(former === 'closed' ? ['Old place', ''] : ['', 'Old place']);
+});
+test('words in two places both reach the box when the history arrives while the first are being saved', async () => {
+  await mockStore.setDraft(threadChatDraftKey(thread_id), 'Written in the thread');
+  await mockStore.setDraft(agentA.stream_id, 'Old place');
+  show = ledBy(agentB, swapped);
+  const write = storage.io.write;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  storage.io.write = async (path, contents) => { if (contents.includes('"thread_draft"')) await gate; return write(path, contents); };
+  timelineReply = () => undefined as any;
+  render(<ThreadsScreen initialThreadId={thread_id} />);
+  await act(async () => { await jest.advanceTimersByTimeAsync(300); });
+  await act(async () => {
+    socket.message({ request_id: historyFrames().at(-1)!.request_id, ...answeredByA });
+    await jest.advanceTimersByTimeAsync(100);
+  });
+  await act(async () => { release(); await jest.advanceTimersByTimeAsync(1000); });
+  expect(composer().props.value).toBe('Written in the thread\nOld place');
+  expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Written in the thread\nOld place');
 });
 test('words in the own chat of an agent that leads an ordinary thread are not taken', async () => {
   const { draftText } = require('../src/services/composerDrafts');

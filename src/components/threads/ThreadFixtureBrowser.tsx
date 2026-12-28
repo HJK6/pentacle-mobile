@@ -7,7 +7,7 @@ import { usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import type { NewThreadAction } from './ThreadChat';
 import { ThreadBrowser, type ThreadMessageView, type ThreadView } from './ThreadBrowser';
-import { decodeThreadShow, decodeThreadTimeline, threadEntryPresentation, threadReadAccessDenied, compareTimelineKeys as compareKeys, timelineEntryKey as entryKey, type ThreadShow, type ThreadLead, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey, type ThreadOverview } from '../../services/threadLedger';
+import { decodeThreadShow, decodeThreadTimeline, threadEntryPresentation, threadReadAccessDenied, threadReplyAuthors, compareTimelineKeys as compareKeys, timelineEntryKey as entryKey, type ThreadShow, type ThreadLead, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey, type ThreadOverview } from '../../services/threadLedger';
 import { useActiveTheme } from '../../../constants/themes';
 import { ThreadFilingReads, type LaneInventory } from '../../services/threadLaneColors';
 import { threadLaneDecoration, threadLaneLabel, threadMarks, type ThreadListPosition } from '../../services/threadViewModels';
@@ -843,7 +843,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   // An agent that led it before counts only once its chat is closed. Until then the words are for that chat.
   const face = authorized && selected?.show && (selected.show.chat || leadsByThread(selected.show)) ? selected : undefined;
   const lead = face?.show && shownLead(face.show)?.stream_id;
-  const authors = face ? [...new Set(face.pages.flatMap(page => page.entries.flatMap(entry => entry.entry_kind === 'direct_reply' && entry.author !== lead ? [entry.author] : [])))] : [];
+  const authors = face ? threadReplyAuthors(face.pages).filter(author => author !== lead) : [];
   const former = usePentacleStreamSelectorWhen(!!authors.length, state => JSON.stringify(authors.filter(author =>
     !state.sessions.some(session => session.stream_id === author && !('status' in session && session.status === 'closed')))));
   useEffect(() => {
