@@ -1,0 +1,107 @@
+appId: ${APP_ID}
+---
+# Each invocation follows a committed fixture phase. Reopen the installed client
+# without deleting credentials or cached history between phases.
+- launchApp:
+    clearState: false
+- tapOn:
+    id: "assistant-tab-button"
+- extendedWaitUntil:
+    visible: "(?s).*${HOME_WORDS}.*"
+    timeout: 30000
+- assertVisible:
+    id: '${HOME_ROW}'
+    containsDescendants:
+      - id: '${HOME_CARD}'
+      - text: "(?s).*${HOME_WORDS}.*"
+- assertNotVisible:
+    text: "(?s).*${HOME_WORDS}.*"
+    index: 1
+- assertNotVisible: "(?s).*Fixture thread .*"
+- runFlow:
+    when:
+      true: ${PHASE != 'final'}
+    commands:
+      - assertVisible:
+          id: '${HOME_CARD}'
+          containsDescendants:
+            - text: "(?s).*${HOME_WORDS}.*"
+            - text: "(?s).*Next update by ${HOME_TIME}.*"
+- runFlow:
+    when:
+      true: ${PHASE == 'due'}
+    commands:
+      - extendedWaitUntil:
+          visible:
+            id: '${HOME_ROW}'
+            containsDescendants:
+              - id: '${HOME_CARD}'
+              - id: '${HOME_MARKER}'
+                text: "Overdue"
+          timeout: 35000
+      - assertNotVisible:
+          text: "Overdue"
+          index: 1
+- runFlow:
+    when:
+      true: ${PHASE != 'due'}
+    commands:
+      - assertNotVisible: "Overdue"
+- takeScreenshot: "promise-home-${PHASE}"
+- tapOn:
+    id: "threads-tab-button"
+- extendedWaitUntil:
+    visible: "Open ${TITLE}"
+    timeout: 30000
+- assertVisible:
+    id: 'thread-list-row-.*'
+    text: "Open ${TITLE}"
+- assertNotVisible:
+    id: 'thread-list-row-.*'
+    index: 1
+- assertNotVisible: "(?s).*(Fixture home |proof-home-|${PROTECTED}).*"
+- tapOn:
+    id: 'thread-list-row-.*'
+- extendedWaitUntil:
+    visible: "(?s).*${THREAD_WORDS}.*"
+    timeout: 30000
+- assertVisible:
+    id: '${THREAD_ROW}'
+    containsDescendants:
+      - id: '${THREAD_CARD}'
+      - text: "(?s).*${THREAD_WORDS}.*"
+- assertNotVisible:
+    text: "(?s).*${THREAD_WORDS}.*"
+    index: 1
+- assertNotVisible: "(?s).*Fixture home .*"
+- runFlow:
+    when:
+      true: ${PHASE != 'final'}
+    commands:
+      - assertVisible:
+          id: '${THREAD_CARD}'
+          containsDescendants:
+            - text: "(?s).*${THREAD_WORDS}.*"
+            - text: "(?s).*Next update by ${THREAD_TIME}.*"
+- runFlow:
+    when:
+      true: ${PHASE == 'due'}
+    commands:
+      - extendedWaitUntil:
+          visible:
+            id: '${THREAD_ROW}'
+            containsDescendants:
+              - id: '${THREAD_CARD}'
+              - id: '${THREAD_MARKER}'
+                text: "Overdue"
+          timeout: 35000
+      - assertNotVisible:
+          text: "Overdue"
+          index: 1
+- runFlow:
+    when:
+      true: ${PHASE != 'due'}
+    commands:
+      - assertNotVisible: "Overdue"
+- takeScreenshot: "promise-thread-${PHASE}"
+- tapOn: "Back to threads"

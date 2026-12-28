@@ -57,6 +57,8 @@ import {
   type MobileQuestionEntry,
 } from '../../src/components/MobileQuestions';
 import type { RenderAttachment } from '../../src/types/renderAttachment';
+import { hasPlan } from '../../src/services/questionPlan';
+import { OpenPlanCard } from '../../src/components/questions/typed/PlanReader';
 import {
   agentQuestionSurfaceStreamId,
   isOpenAgentQuestionNotification,
@@ -153,6 +155,7 @@ function sameQuestions(left: UnifiedQuestionItem[], right: UnifiedQuestionItem[]
     const question = item.model.notification.question;
     const otherQuestion = other?.model.notification.question;
     return other && item.id === other.id && item.streamId === other.streamId && item.chatTitle === other.chatTitle
+      && (item.model === other.model || ![item.model, other.model].some(m => m.items.some(row => hasPlan(row.question))))
       && question?.snoozed_until === otherQuestion?.snoozed_until
       && Object.hasOwn(question || {}, 'snoozed_until') === Object.hasOwn(otherQuestion || {}, 'snoozed_until');
   });
@@ -444,12 +447,14 @@ function QuestionsDrawer({
                   <FontAwesome name="external-link" size={13} color={Tokens.palette.text} />
                 </Pressable>
               </View>
-              <UnifiedQuestionCard
+              {item.model.items.some(row => hasPlan(row.question))
+                ? <OpenPlanCard notificationId={item.id} title={item.model.notification.title} onClose={onClose} />
+                : <UnifiedQuestionCard
                 item={item}
                 submitting={submittingId === item.id}
                 submitError={submitErrors[item.id] || null}
                 onSubmit={onSubmit}
-              />
+              />}
             </View>
           ))}
         </ScrollView>

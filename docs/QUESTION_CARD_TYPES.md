@@ -35,6 +35,7 @@ shows the generic card unchanged and stays answerable.
 | `TypedOptions.tsx` | plain rows with RECOMMENDED, grouped rows with "Applies to" chips, number stepper, picture tiles with the picked one larger |
 | `TypedFooter.tsx` | Skip and Send, Send code, input "Send 8 mm", review Give feedback / Approve / Cancel / Send feedback |
 | `LaterChips.tsx` | "Or do it later" on an action card: In 1 hour, Tonight (9 PM, hidden from 8 PM), Tomorrow morning (8 AM), Pick a time |
+| `PlanReader.tsx`, `PlanFrame.tsx`, `usePlanReview.ts` | the plan row, the reader over the chat, and the proof an answer needs (below) |
 | `ReviewCard.tsx` | screen carousel, strip, drag, Design hand-off, stale-version line, feedback box with speech to text |
 | `typedAnswer.ts` | selection, "can send", and the text-slot encoding (pure) |
 | `SecretCard.tsx` | the secret card's fields (lock, dots, eye), "Saved as" / "Used by", the decline chip, the refusal line, the "Saved" receipt |
@@ -69,7 +70,8 @@ Typed cards are drawn in the theme's green.
   picture option's tile only picks it, and a review's screens keep Design and the strip.
 - **Only the deck card draws typed controls.** The session question overlay, Later → Open card
   and the chat and unified lists draw and send a typed card as the ordinary question its options
-  describe (`useMobileQuestionFlow(…, typed)` is true only in `QuestionDeckCard`). The session
+  describe (`useMobileQuestionFlow(…, typed)` is true only in `QuestionDeckCard`). A card with a plan opens in the deck
+  instead. The session
   overlay does not list a typed card at all (`isTypedQuestionModel`), so its send-all never carries one.
 - **Later** sends `prompt.snooze` only. The card leaves when the daemon reports `snoozed_until`
   in the future and comes back when it is due; a failed snooze keeps the card with an inline error.
@@ -129,6 +131,27 @@ unresolved count as `1 comment` or `n comments` in `text`. The daemon maps this 
 the stored choice answer's `custom_text`. Comments stay on the report. Answering
 does not change the report's review status or send comments to chat.
 
+## Plans
+
+A `decision` may carry `plan: {revision}`, the lowercase SHA-256 of the plan's own bytes. Lists and notifications
+name only that revision, never the words. A card whose plan this build cannot read is drawn with nothing to answer.
+
+- **Proof.** `readQuestionPlan` asks `prompt.status` for the open question. The reply must name this question, this
+  notification, this thread when the card stands in one, and exactly the revision on the card, and the words must
+  hash to it. Until then the choices, the words, Skip and Send are closed. Later stays. A refused read shows its line
+  with Retry.
+- **Reader.** `Read full plan` opens the plan over the chat, thread or list (`PlanFrame`), or as its own screen from a
+  notification. Back and Answer return to the same draft; Answer also brings the choices into view. The place in the
+  plan is kept. The reader belongs to the question it was opened on: a replacement never opens by itself. It stands
+  while its own question is read again or the connection is away, and closes when the plan is refused. A new
+  connection closes the answers until the plan is proved again.
+- **Answer.** Every answer carries `plan_revision`. The plan is read once more before the answer leaves. Offline, a card
+  proved before may queue one answer, and the service checks its revision when it arrives.
+- **Refused.** A refused answer stays as the draft of its own question and is not sent again by itself. Nothing moves to
+  a replacement: a draft is kept under the question, notification, revision and thread.
+- **Only on the card.** Spoken answers leave a card with a plan out, and `resolveNotification` carries no revision, so
+  the service refuses it for such a question.
+
 ## Secret entry card
 
 `input` with subkind `secret` asks for a password, key or token (spec_pentacle__secure_input_question_card_2026_12,
@@ -185,6 +208,6 @@ Times written in UTC on a card (`around 13:30 UTC`, `15:00–16:00Z`) are drawn 
 ## Tests
 
 `tests/typedQuestionCard.test.ts`, `tests/typedQuestionCardSecret.test.ts`, `tests/secretPut.test.ts`,
-`tests/questions/typed*.test.ts(x)`, `tests/questions/secret*.test.tsx`, and the `session:typed_cards`
+`tests/questions/typed*.test.ts(x)`, `tests/questions/planCards.test.tsx`, `tests/planAnswerOutbox.test.ts`, `tests/questions/secret*.test.tsx`, and the `session:typed_cards`
 group in `tests/harnessScreenshotFixtures.test.ts`. Open a card in a harness build at
 `/pentacle/questions?notificationId=typed-<id>` (`typed-secret`, `typed-secret-login` with `session:secret_cards`).

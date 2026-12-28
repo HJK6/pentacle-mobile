@@ -2,11 +2,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { getBackendWsUrl } from '../config/local';
-import { getPentacleWsUrl, setPentacleAuthToken, setPentacleWsUrl } from '../services/pentacleStream';
+import { getPentacleWsUrl, setPentacleAuthToken, setPentacleWsUrl, voiceTransportSnapshot } from '../services/pentacleStream';
 import { getPentacleDeviceToken, setPentacleDeviceToken, WS_URL_KEY, WS_URL_STORE_OPTIONS } from '../services/deviceCredentialStore';
 import { refuseWhileSigningOut, signOut, signOutMarked } from '../services/signOut';
 import { threadListCache } from '../services/threadListCache';
 import { threadChatCache } from '../services/threadChatCache';
+import { savedThreads } from '../services/savedThreads';
+import { voiceScopeHash } from '../services/voiceTakeStore';
 
 let tokenHarness: typeof import('./usePentacleTokenHarness') | null = null;
 if (process.env.EXPO_PUBLIC_HARNESS === '1') {
@@ -38,8 +40,16 @@ const listeners = new Set<() => void>();
 
 // A read that failed or found nothing is re-read on every foreground: the credential may have
 // become readable (unlock, restored copy) while the app was away, and the screen has no other exit.
+// The same goes for the stored address: until it was read the phone talks to the default one.
+let addressUnread = false;
 function credentialMissing() {
-  return snapshot.isReady && !snapshot.token;
+  return snapshot.isReady && (!snapshot.token || addressUnread);
+}
+
+/** The account and server the saved threads belong to, as just given to the stream. */
+function openSavedThreads() {
+  const { serverIdentity, credentialId } = voiceTransportSnapshot();
+  savedThreads.start(serverIdentity && credentialId ? voiceScopeHash({ serverIdentity, credentialId }) : undefined);
 }
 
 function emit() {
@@ -109,7 +119,8 @@ async function loadFromSecureStore(force = false, harnessGeneration: number | nu
   try {
     const tokenValue = await getPentacleDeviceToken(force);
     // An ancillary endpoint read must not discard a successfully read token.
-    const storedWsUrl = await SecureStore.getItemAsync(WS_URL_KEY, WS_URL_STORE_OPTIONS).catch(() => null);
+    let addressRead = true;
+    const storedWsUrl = await SecureStore.getItemAsync(WS_URL_KEY, WS_URL_STORE_OPTIONS).catch(() => { addressRead = false; return null; });
     if (harnessGeneration !== null && harnessGeneration !== harnessLoadGeneration) return;
     if (startedAtWrite !== writeGeneration) return;
     const wsUrl = harnessWsUrl || storedWsUrl?.trim() || defaultWsUrl;
@@ -118,6 +129,10 @@ async function loadFromSecureStore(force = false, harnessGeneration: number | nu
     if (snapshot.token && snapshot.wsUrl !== wsUrl) setPentacleAuthToken(null);
     setPentacleWsUrl(wsUrl);
     setPentacleAuthToken(tokenValue);
+    addressUnread = !addressRead && !harnessWsUrl;
+    if (!tokenValue) savedThreads.start(null);
+    else if (addressUnread) savedThreads.start(undefined);
+    else openSavedThreads();
     updateSnapshot({
       token: tokenValue,
       wsUrl: getPentacleWsUrl() as string,
@@ -129,6 +144,8 @@ async function loadFromSecureStore(force = false, harnessGeneration: number | nu
     if (startedAtWrite !== writeGeneration) return;
     setPentacleAuthToken(null);
     setPentacleWsUrl(defaultOrHarnessWsUrl);
+    // Not readable is not signed out: the saved threads are hidden and stay.
+    savedThreads.start(undefined);
     updateSnapshot({
       token: null,
       wsUrl: getPentacleWsUrl() as string,
@@ -209,6 +226,7 @@ export default function usePentacleToken() {
     // Stored just before the tap on Sign out: it must not come back into use.
     refuseWhileSigningOut();
     setPentacleAuthToken(value);
+    openSavedThreads();
     updateSnapshot({ token: value, isReady: true, error: null });
   }, []);
 
@@ -225,6 +243,7 @@ export default function usePentacleToken() {
       // The kept Threads list and chats belong to the sign-in.
       threadListCache.clear();
       threadChatCache.clear();
+      savedThreads.signOut();
       writeGeneration += 1;
       setPentacleAuthToken(null);
       updateSnapshot({ token: null, isReady: true, error: null });
@@ -239,11 +258,13 @@ export default function usePentacleToken() {
       const defaultWsUrl = getBackendWsUrl();
       await SecureStore.deleteItemAsync(WS_URL_KEY, WS_URL_STORE_OPTIONS);
       setPentacleWsUrl(defaultWsUrl);
+      if (snapshot.token) openSavedThreads();
       updateSnapshot({ wsUrl: getPentacleWsUrl() as string, isReady: true });
       return;
     }
     await SecureStore.setItemAsync(WS_URL_KEY, normalized, WS_URL_STORE_OPTIONS);
     setPentacleWsUrl(normalized);
+    if (snapshot.token) openSavedThreads();
     updateSnapshot({ wsUrl: normalized, isReady: true });
   }, []);
 

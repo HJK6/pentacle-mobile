@@ -8,12 +8,17 @@ import { selectOptimisticQuestionAnswerIdentities } from '../../services/pentacl
 import { questionForAction, type SmartQuestionAction } from '../../services/questionSubmit';
 import { mobileQuestionItems, type MobileQuestionItem } from '../MobileQuestions';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
+import { hasPlan, planRevisionOf } from '../../services/questionPlan';
+import { agentQuestionSurfaceStreamId, durableQuestionCardModel, snoozedAgentQuestionUntil } from '../../services/agentQuestionNotifications';
+import { getHostMachineName } from '../../config/local';
 
 // One page of the Questions overlay: one question item of one open question (docs/QUESTIONS_OVERLAY.md).
 export type QuestionDeckEntry = {
   // `${action.id}:${itemIndex}` — the Chats QuestionPanel key.
   key: string;
   thread?: ThreadQuestionBinding;
+  // Scoped to the visible card for the duration of a single submit.
+  planCurrent?: () => boolean;
   streamId: string;
   isAssistant: boolean;
   machineLabel: string;
@@ -34,7 +39,28 @@ export function threadQuestionEntry(entry: QuestionDeckEntry, thread: ThreadQues
     || entry.questionId !== thread.questionId || isSecretQuestion(entry.question)) return null;
   const design = typedCardOf(entry.question)?.design;
   if ((design ? designManifest(design) : undefined) !== thread.design) return null;
-  return {...entry, thread};
+  const planRevision = planRevisionOf(entry.question);
+  if (thread.planRevision !== undefined && thread.planRevision !== planRevision) return null;
+  return {...entry, thread: planRevision ? { ...thread, planRevision } : thread};
+}
+
+// Opening a deferred plan uses the same gated deck without cancelling its snooze.
+export function laterPlanEntry(state: PentacleStreamState, notificationId: string): QuestionDeckEntry | undefined {
+  const row = state.notifications.find(n => n.notification_id === notificationId);
+  if (!row || !snoozedAgentQuestionUntil(row)) return;
+  const model = durableQuestionCardModel(row);
+  if (!model || model.items.length !== 1 || !hasPlan(model.question)) return;
+  const questionId = model.items[0].questionId;
+  if (selectOptimisticQuestionAnswerIdentities(state).some(i => i.notificationId === notificationId && i.questionId === questionId)) return;
+  const streamId = agentQuestionSurfaceStreamId(row);
+  const session = state.sessions.find(s => s.stream_id === streamId);
+  const host = session?.host || streamId.split(':')[0];
+  return {
+    key: notificationId + ':0', questionId, streamId, isAssistant: streamId === ASSISTANT_STREAM_ID,
+    machineName: getHostMachineName(host), machineLabel: host, sessionTitle: session?.title || row.title,
+    accent: Tokens.palette.green, action: { kind: 'durable', id: notificationId, model }, itemIndex: 0,
+    question: mobileQuestionItems(model.question)[0], locked: !planRevisionOf(model.question),
+  };
 }
 
 type RawQuestionItem = { state?: unknown; answer?: unknown };
@@ -80,7 +106,7 @@ function buildDeck(
           itemIndex,
           question,
           questionId,
-          locked: !!(parent.scan_incomplete && question.index !== Number(parent.active_index || 0)),
+          locked: Object.hasOwn(question, 'invalid_plan') || !!(parent.scan_incomplete && question.index !== Number(parent.active_index || 0)),
         });
       });
     }

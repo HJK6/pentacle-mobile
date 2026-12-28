@@ -7,6 +7,7 @@ import { getPentacleStreamState, voiceTransportSnapshot } from '../../../service
 import { ASSISTANT_STREAM_ID } from '../../../services/assistantIdentity';
 import type { QuestionDeckEntry } from '../questionSelectors';
 import { isSecretQuestion, typedCardOf } from '../typed/typedAnswer';
+import { hasPlan } from '../../../services/questionPlan';
 import {
   isVoiceAnswersCarrierInstalled, createVoiceQuestionSnapshot, activeVoiceQuestionSession,
   voiceQuestionSessionRevision, subscribeVoiceQuestionSession, subscribeVoiceQuestionCompletion,
@@ -33,9 +34,9 @@ function producerOf(entry: QuestionDeckEntry) {
 // Voice scope (v1): durable items with a resolver id and an asker. Legacy keyed pages are
 // answered by tap only.
 export function isVoiceEligible(entry: QuestionDeckEntry) {
-  // A report needs its publication and comments, which a bulk answer cannot see.
+  // A report needs its publication and comments, which a bulk answer cannot see. A plan is answered on its card only.
   return entry.action.kind === 'durable' && !!entry.questionId && !!producerOf(entry)
-    && !isSecretQuestion(entry.question) && !typedCardOf(entry.question)?.report;
+    && !hasPlan(entry.question) && !isSecretQuestion(entry.question) && !typedCardOf(entry.question)?.report;
 }
 
 function bindingItem(entry: QuestionDeckEntry, segment: VoiceAnswersItem['segment']): VoiceAnswersItem {

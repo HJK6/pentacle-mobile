@@ -1,4 +1,5 @@
 import { withTabScreen } from '../../src/components/TabScreen';
+import { withPlanFrame } from '../../src/components/questions/typed/PlanFrame';
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Keyboard, Modal, Pressable, Text, View } from 'react-native';
 import { uuid } from 'expo-modules-core';
@@ -8,6 +9,7 @@ import { SessionScreen, hostChrome, type SessionScreenProps } from '../pentacle/
 import { decodeAssistantHomeHistory, type ThreadTimelineKey, type ThreadTimelinePage } from 'pentacle-chat-core';
 import { selectAssistantIdentity, ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
 import AssistantHeader from '../../src/components/assistant/AssistantHeader';
+import { SavedCover } from '../../src/components/threads/SavedChat';
 import { LatestThreads } from '../../src/components/assistant/LatestThreads';
 import { selectPendingQuestionCount } from '../../src/components/questions/questionSelectors';
 import { selectOpenLaneCount, selectWorkLaneCounts } from '../../src/services/workLanes';
@@ -68,7 +70,10 @@ function AssistantScreen() {
 
 // The real SessionScreen keeps its own narrow live subscriptions.
 const AssistantThread = React.memo(function AssistantThread({ onHomeAnchorMissing, ...props }: React.ComponentProps<typeof AssistantHeader> & Pick<SessionScreenProps, 'onHomeAnchorMissing'>) {
-  return <SessionScreen streamId={ASSISTANT_STREAM_ID} header={<><AssistantHeader {...props} /><LatestThreads /></>} questionsInHeader onHomeAnchorMissing={onHomeAnchorMissing} />;
+  return <SavedCover thread="home" streamId={ASSISTANT_STREAM_ID} header={<AssistantHeader {...props} />}>
+    {covered => <SessionScreen streamId={ASSISTANT_STREAM_ID} header={<><AssistantHeader {...props} /><LatestThreads /></>} questionsInHeader
+      conversationVisible={!covered} onHomeAnchorMissing={onHomeAnchorMissing} />}
+  </SavedCover>;
 });
 
 function AssistantEarlierHistory({ source, visible, anchor, host, onClose }: {
@@ -134,4 +139,4 @@ const styles = themedStyles(({ palette }) => ({ root: { flex: 1 },
   historyBack: { color: palette.text, padding: 16 },
 }));
 
-export default withTabScreen(AssistantScreen);
+export default withTabScreen(withPlanFrame(AssistantScreen));

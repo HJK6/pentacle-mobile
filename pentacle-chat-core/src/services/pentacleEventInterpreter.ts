@@ -1082,7 +1082,9 @@ function interpretStructuredEvent(
     return interpreted(event, 'transient-noise', 'hidden:noise', 'system', '', trimmed, true, 'Daemon notifications belong outside conversation.');
   }
 
-  if (trimmed && kind !== 'TOOL_RESULT' && isTerminalFurnitureText(trimmed, kind)) {
+  // Cursor gives no message count, so its turn time alone reads like a terminal divider.
+  const isCursorTurnTime = raw.transport === 'cursor-stream-json' && raw.subtype === 'turn-summary';
+  if (trimmed && kind !== 'TOOL_RESULT' && !isCursorTurnTime && isTerminalFurnitureText(trimmed, kind)) {
     return interpreted(event, 'transient-noise', 'hidden:noise', 'system', '', trimmed, true, 'Structured terminal UI furniture is not durable conversation.');
   }
 

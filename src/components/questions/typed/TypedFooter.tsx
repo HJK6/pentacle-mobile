@@ -16,6 +16,8 @@ export type TypedFooterProps = {
   // Review: the answer is already on its way and the card shows its result.
   answered: boolean;
   canSkip: boolean;
+  blocked?: boolean;
+  later?: React.ReactNode;
   onSkip: () => void;
   onSend: (answer: MobileQuestionAnswer, kind?: 'approve' | 'feedback' | 'answer') => void;
   onChange: (draft: MobileQuestionDraft) => void;
@@ -24,15 +26,15 @@ export type TypedFooterProps = {
 };
 
 // The footer of a typed card. Send answers this card only; it is never a send-all.
-export default function TypedFooter({ question, draft, hasDraft, accent, sending, answered, canSkip, onSkip, onSend, onChange, secret }: TypedFooterProps) {
+export default function TypedFooter({ question, draft, hasDraft, accent, sending, answered, canSkip, blocked, later, onSkip, onSend, onChange, secret }: TypedFooterProps) {
   const card = typedCardOf(question)!;
   const footer = typedFooter(card, draft);
   const options = typedOptions(question);
   const primaryStyle = [styles.primary, { backgroundColor: accent, borderColor: accent }];
   const primaryText = [styles.primaryText, { color: Tokens.palette.onAccent }];
-  const off = sending ? styles.off : null;
+  const off = sending || blocked ? styles.off : null;
   const skip = canSkip ? (
-    <Pressable testID="questions-skip" accessibilityRole="button" accessibilityState={{ disabled: sending }} disabled={sending}
+    <Pressable testID="questions-skip" accessibilityRole="button" accessibilityState={{ disabled: sending || !!blocked }} disabled={sending || !!blocked}
       onPress={onSkip} style={[styles.secondary, off]}>
       <Text style={styles.secondaryText}>Skip</Text>
     </Pressable>
@@ -88,9 +90,10 @@ export default function TypedFooter({ question, draft, hasDraft, accent, sending
     );
   }
 
-  const ready = typedCanSend(question, draft, hasDraft);
+  const ready = !blocked && typedCanSend(question, draft, hasDraft);
   return (
     <View testID="questions-typed-footer" style={styles.row}>
+      {later}
       {skip}
       <Pressable testID="questions-typed-send" accessibilityRole="button" accessibilityState={{ disabled: sending || !ready }} disabled={sending || !ready}
         onPress={() => onSend(serializeTypedAnswer(question, draft, hasDraft))}

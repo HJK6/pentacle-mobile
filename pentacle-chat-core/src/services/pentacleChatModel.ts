@@ -37,7 +37,7 @@ import {
   type PentacleDisclosurePresentation,
   type PentacleInterpretedEvent,
 } from './pentacleEventInterpreter';
-import { isSystemEndOfTurnEvent, serverUserEchoMatchesAttachmentWrapper } from './pentacleStreamReducer';
+import { isCursorNotice, isSystemEndOfTurnEvent, serverUserEchoMatchesAttachmentWrapper } from './pentacleStreamReducer';
 import {
   eventsForStream,
   pentacleEventContentVersion,
@@ -446,6 +446,7 @@ type TranscriptEventSortKey = {
   hasSeq: boolean;
   time: number;
   hasTime: boolean;
+  legacyCursor: boolean;
   deterministicTie: string;
 };
 
@@ -470,12 +471,16 @@ function buildTranscriptEventSortKeys(events: readonly PentacleEvent[]): Map<Pen
       hasSeq: Number.isFinite(seq),
       time,
       hasTime: Number.isFinite(time),
+      legacyCursor: !event.timestamp && event.raw?.transport === 'cursor-stream-json',
       deterministicTie: transcriptEventDeterministicTie(event),
     }];
   }));
 }
 
 function compareTranscriptEventSortKeys(left: TranscriptEventSortKey, right: TranscriptEventSortKey): number {
+  // Cursor only started stamping records on upgrade. Keep the untimed history
+  // above resumed turns and use the daemon sequence within that history.
+  if (left.legacyCursor !== right.legacyCursor) return left.legacyCursor ? -1 : 1;
   if (left.hasTime && right.hasTime && left.time !== right.time) return left.time - right.time;
   if (left.hasTime !== right.hasTime) return left.hasTime ? -1 : 1;
   if (left.hasSeq && right.hasSeq && left.seq !== right.seq) return left.seq - right.seq;
@@ -1459,7 +1464,8 @@ function selectSessionDetailFromStreamEvents(
     ? 'all'
     : Math.max(0, options?.visibleCount ?? 80);
   const systemRows = includeSystem ? (options?.systemRows ?? 'all') : undefined;
-  const systemRowsKey = systemRows ?? 'none';
+  const includeTurnTimes = !includeSystem && Boolean(options?.includeTurnTimes);
+  const systemRowsKey = systemRows ?? (includeTurnTimes ? 'times' : 'none');
   const cacheKey = sessionDetailCacheKey(streamId, includeTools, systemRowsKey, includeDraft, visibleCount);
   const currentContentVersion = pentacleEventContentVersion(state, streamId);
   const cachedContentVersion = sessionDetailVersionByKey.get(cacheKey);
@@ -1517,6 +1523,7 @@ function selectSessionDetailFromStreamEvents(
       includeTools,
       includeSystem,
       systemRows,
+      includeTurnTimes,
       visibleCount,
     },
     previousItems,
@@ -1604,6 +1611,8 @@ type SessionDetailOptions = {
   includeTools?: boolean;
   includeSystem?: boolean;
   systemRows?: 'all' | 'timing-only';
+  /** Keeps the turn time rows when system rows are off. They are part of system rows otherwise. */
+  includeTurnTimes?: boolean;
   /**
    * User-facing session-screen toggle. When true it has the same visible
    * effect as includeTools=true and includeSystem=true.
@@ -1712,7 +1721,7 @@ function sessionDetailInputSignature(
 function buildSessionTranscriptRows(
   state: PentacleStreamState,
   session: PentacleSessionSummary,
-  options: Pick<SessionDetailOptions, 'includeTools' | 'includeSystem' | 'showToolActions' | 'systemRows' | 'visibleCount'>,
+  options: Pick<SessionDetailOptions, 'includeTools' | 'includeSystem' | 'showToolActions' | 'systemRows' | 'includeTurnTimes' | 'visibleCount'>,
   previousItems: Map<string, PentacleTranscriptItem>,
   emitRenderTelemetry: boolean,
   streamEvents: readonly PentacleEvent[] = peekEventsForStream(state, session.stream_id),
@@ -1728,7 +1737,7 @@ function buildSessionTranscriptRows(
   const shouldKeepBaseEvent = (event: PentacleEvent) => {
     if (systemRows !== 'timing-only') return true;
     if (String(event.kind || '').toUpperCase() !== 'SYSTEM') return true;
-    return isSystemEndOfTurnEvent(event);
+    return isSystemEndOfTurnEvent(event) || isCursorNotice(event);
   };
   const shouldForceIncludeBaseEvent = (event: PentacleEvent) => {
     if (visibleCount === 'all') return false;
@@ -1760,8 +1769,9 @@ function buildSessionTranscriptRows(
   const filteredEvents = interpretedEvents.filter((item) => {
     if (item.hidden) return false;
     if (!includeTools && isToolActionRow(item)) return false;
-    if (!includeSystem && item.tone === 'system' && !isAlwaysVisibleSystemRow(item)) return false;
-    if (includeSystem && systemRows === 'timing-only' && item.tone === 'system' && !isTimingSystemRow(item)) return false;
+    if (!includeSystem && item.tone === 'system' && !isAlwaysVisibleSystemRow(item)
+      && !(options.includeTurnTimes && item.displayRule === 'activity:turn-summary')) return false;
+    if (includeSystem && systemRows === 'timing-only' && item.tone === 'system' && !isTimingSystemRow(item) && !isCursorNotice(item.event)) return false;
     return true;
   });
   let trailingBlankDroppedCount = 0;
@@ -2249,7 +2259,8 @@ function isToolActionRow(item: PentacleInterpretedEvent) {
 function isAlwaysVisibleSystemRow(item: PentacleInterpretedEvent) {
   return item.displayRule === 'terminal:divider' ||
     item.displayRule === 'system:compacted' ||
-    item.displayRule === 'activity:question';
+    item.displayRule === 'activity:question' ||
+    isCursorNotice(item.event);
 }
 
 function isTimingSystemRow(item: PentacleInterpretedEvent) {

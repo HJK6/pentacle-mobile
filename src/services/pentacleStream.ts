@@ -1595,6 +1595,7 @@ type StreamSliceOptions = {
   visibleCount?: number | 'all';
   includeDraft?: boolean;
   showToolActions?: boolean;
+  showTurnDuration?: boolean;
   earlierLocalScope?: string;
 };
 
@@ -2345,6 +2346,7 @@ function streamSliceCacheKey(streamId: string, options?: StreamSliceOptions) {
     options?.visibleCount ?? 80,
     options?.includeDraft === false ? 'nodraft' : 'draft',
     options?.showToolActions ? 'tools' : 'clean',
+    options?.showTurnDuration ? 'times' : 'notimes',
   ].join('|');
 }
 
@@ -2487,6 +2489,8 @@ export function selectStreamSlice(
     visibleCount: options.visibleCount,
     includeDraft: options.includeDraft,
     showToolActions: options.showToolActions,
+    // Turn times follow their own setting; tool actions bring every system row anyway.
+    includeTurnTimes: options.showTurnDuration,
     // Row-level render telemetry is emitted from TranscriptRow mount, not
     // from this selector. Under live composite load this selector can run once
     // per inbound event; emitting for every visible row here creates an
@@ -2625,10 +2629,10 @@ function armPendingRequestTimeout(requestId: string, pending: PendingRequest) {
     if (pending.streamEventsStreamId && !pending.streamEventsHadResumeCursor) noteNewestReadFailed(pending.streamEventsStreamId);
     // The background question read leaves socket liveness to the watchdog.
     // The account read is advisory: a daemon that predates it never answers, and that must not
-    // cost the operator their connection.
+    // cost the operator their connection. The same holds for the check-in marks.
     if (sendStillPending || pending.requestPrefix === 'prompt-list' || pending.requestPrefix === 'prompt-list-notifications'
       || pending.requestPrefix === 'account-status' || pending.requestPrefix === STATUS_LOG_READ
-      || pending.requestPrefix === ORIGIN_REFRESH) return;
+      || pending.requestPrefix === ORIGIN_REFRESH || pending.requestPrefix === 'thread-rpc:assistant.owed.checkins') return;
     if (pending.socket.readyState === WebSocket.OPEN) {
       closeSocketAfterCommandTimeout(pending.generation, pending.socket);
     }
@@ -3125,7 +3129,7 @@ function noteChatBehind(notify = true) {
 }
 
 /** How many of the rows that wait would show as new ones, counted as the chat counts rows: not its own messages. */
-export function countWaitingRows(snapshot: PentacleStreamState, streamId: string, showToolActions?: boolean) {
+export function countWaitingRows(snapshot: PentacleStreamState, streamId: string, showToolActions?: boolean, showTurnDuration?: boolean) {
   const run = chatRuns.get(streamId);
   const session = snapshot.sessions.find((item) => item.stream_id === streamId);
   const profile = streamId === getAssistantStreamId() ? (snapshot as PhoneState).homeProfile : undefined;
@@ -3133,8 +3137,9 @@ export function countWaitingRows(snapshot: PentacleStreamState, streamId: string
     && (!profile || showHomeEvent(profile, event)) && !matchingOptimisticIdsForServerUser(event, snapshot).length);
   if (!rows?.length || !session) return 0;
   const alone = applyFetchedStreamEvents({ ...initialPentacleStreamState, sessions: [{ ...session, last_text: '' }] }, rows);
-  return selectSessionDetail(alone, streamId, { visibleCount: 'all', includeDraft: false, showToolActions, emitRenderTelemetry: false })
-    ?.transcriptItems.length ?? 0;
+  return selectSessionDetail(alone, streamId, {
+    visibleCount: 'all', includeDraft: false, showToolActions, includeTurnTimes: showTurnDuration, emitRenderTelemetry: false,
+  })?.transcriptItems.length ?? 0;
 }
 
 /** The chat's rows are gone in another way than by a cut: its next row starts it anew. */
@@ -3960,9 +3965,31 @@ function clearRefusedHome() {
   setState(mutatePentacleEventBuckets(cleared, { type: 'evict-stream', streamId: home }));
 }
 
+const accessRefusals = new Set<() => void>();
+/** The service refuses this phone or its credential. Told before anything else hears of it, so what was kept is gone first. */
+export function subscribeAccessRefusal(listener: () => void) {
+  accessRefusals.add(listener);
+  return () => { accessRefusals.delete(listener); };
+}
+function announceAccessRefusal() {
+  // One that fails stops nothing.
+  for (const refused of accessRefusals) try { refused(); } catch (error) { console.warn('A listener to the refused access failed', error); }
+}
+/** The service gives these codes to any request of a phone that it does not accept. They are not about what was asked for. */
+const refusesPhone = (code: unknown) => code === 'operator_credential_revoked' || code === 'operator_auth_invalid' || code === 'authentication_required';
+
+const historyDenials = new Set<(streamId: string) => void>();
+/** The service refuses the history of one chat. */
+export function subscribeHistoryDenial(listener: (streamId: string) => void) {
+  historyDenials.add(listener);
+  return () => { historyDenials.delete(listener); };
+}
+function announceHistoryDenial(streamId: string) { for (const denied of historyDenials) denied(streamId); }
+
 /** The service does not accept this phone. It answers an expired challenge the same way, so the phone keeps trying. */
 function refuseAccess(generation: number, socket: WebSocket, reason: string, closed?: { code?: number; wasClean?: boolean }) {
   if (!socketGenerationMatches(generation) || socket !== ws) return;
+  announceAccessRefusal();
   serviceHold = 'refused';
   invalidateAssistantThreadOrigins();
   clearRefusedHome();
@@ -5209,6 +5236,7 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
           const refused = openingRefusal(message, message.request_id);
           if (refused) { pending.resolve(refused); return; }
           const code = typeof message.error_code === 'string' ? message.error_code : 'thread_request_failed';
+          if (refusesPhone(code)) announceAccessRefusal();
           if (expected === 'thread_ledger.thread.spawn') {
             // Only a terminal rejection frees the launch key. A slow or lost confirmation may have created the agent.
             const rejected = ['spawn_failed', 'spawn_catalog_version_conflict', 'spawn_queue_timeout', 'spawn_queue_evicted'].includes(code);
@@ -5544,8 +5572,10 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
   }
 
   if (message.type === 'auth.error') {
+    const revoked = message.error === 'revoked' || message.error === 'credential_revoked';
+    if (revoked) announceAccessRefusal();
     invalidateAssistantThreadOrigins();
-    if (message.error === 'revoked' || message.error === 'credential_revoked') clearRefusedHome();
+    if (revoked) clearRefusedHome();
     updateState({
       connected: false,
       connecting: false,
@@ -6295,6 +6325,7 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
 
   if ((message.type === 'request_stream_events.chunk' || message.type === 'request_stream_events.ok' ||
        message.type === 'request_stream_events.error') && typeof message.request_id === 'string') {
+    if (refusesPhone(message.error_code)) announceAccessRefusal();
     const pending = pendingRequests.get(message.request_id);
     if (pending?.assistantOrigins && message.stream_id === assistantInventory?.stream_id &&
         message.session_generation !== undefined && message.session_generation !== assistantInventory?.session_generation)
@@ -6312,8 +6343,10 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
         settlePendingRequest(message.request_id)?.reject(new Error(limited ? ORIGIN_LIMITED : 'Thread origins unavailable'));
         if (pending.assistantOrigins?.identity === assistantHomeIdentityEpoch &&
             (message.stream_id === undefined || message.stream_id === assistantInventory?.stream_id) &&
-            message.type === 'request_stream_events.error' && historyAccessDenied(message.error_code))
+            message.type === 'request_stream_events.error' && historyAccessDenied(message.error_code)) {
+          if (assistantInventory) announceHistoryDenial(assistantInventory.stream_id);
           invalidateAssistantThreadOrigins();
+        }
       } else if (message.type === 'request_stream_events.chunk') {
         pending.streamEvents = [...(pending.streamEvents ?? []), ...events];
         refreshPendingRequestTimeout(message.request_id);
@@ -6579,8 +6612,9 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
       if (!result.matched || !token) {
         if (streamEventsRequestOwnsWindow(message.request_id, token)) return;
       } else {
-        if (pending.assistantOrigins?.identity === assistantHomeIdentityEpoch && historyAccessDenied(message.error_code))
-          invalidateAssistantThreadOrigins();
+        const denied = historyAccessDenied(message.error_code);
+        if (denied) announceHistoryDenial(token.streamId);
+        if (pending.assistantOrigins?.identity === assistantHomeIdentityEpoch && denied) invalidateAssistantThreadOrigins();
         setState(applyStreamEventsFinalState(state, token, result));
       }
       settlePendingRequest(message.request_id);
@@ -7480,7 +7514,7 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string, acc
     || (type === 'prompt.status' && typeof payload.question_id === 'string' && !!payload.question_id.trim()
       && Object.keys(payload).every(key => ['type', 'question_id', 'request_id'].includes(key)));
   if (typeof id !== 'string' || !id.trim() || (payload.request_id !== undefined && payload.request_id !== id)) throw new Error('Invalid thread request ID');
-  if (!promptRead && type !== 'thread_ledger.thread.spawn' && type !== 'thread_ledger.thread.list' && type !== 'thread_ledger.thread.show' && type !== 'thread_ledger.thread.status' && type !== 'thread_ledger.timeline' && type !== 'thread_ledger.thread.append.v1' && type !== 'thread_ledger.thread.append.status'
+  if (!promptRead && type !== 'assistant.owed.checkins' && type !== 'thread_ledger.thread.spawn' && type !== 'thread_ledger.thread.list' && type !== 'thread_ledger.thread.show' && type !== 'thread_ledger.thread.status' && type !== 'thread_ledger.timeline' && type !== 'thread_ledger.thread.append.v1' && type !== 'thread_ledger.thread.append.status'
       && type !== 'thread_ledger.assistant.home.resolve' && type !== 'thread_ledger.assistant.home.history'
       && type !== 'thread_ledger.thread.start.v2' && type !== 'thread_ledger.thread.start.status.v2'
       && type !== 'thread_ledger.thread.append.v2' && type !== 'thread_ledger.thread.append.status.v2' && type !== 'thread_ledger.thread.pending.v2'
@@ -7532,6 +7566,12 @@ export async function spawnChatThread(choice: Parameters<typeof spawnPentacleSes
     throw new Error('Could not confirm the new thread. Retry to check the same launch.');
   }
   return { id: thread_id, chat: { stream_id: chat.stream_id, generation: chat.generation } };
+}
+
+export async function readPromiseCheckins(kind: 'thread' | 'home', id: string) {
+  const target = kind === 'home' ? { home_stream_id: id } : { thread_id: id };
+  const result = await threadLedgerRpc({ type: 'assistant.owed.checkins', ...target }, requestId('checkins'));
+  return result as { as_of: string; checkins: { publication_key: string; due_at: string; overdue: boolean }[] };
 }
 
 /** Read access never grants append authority. */
@@ -9528,7 +9568,8 @@ export async function verifyThreadQuestion(thread: ThreadQuestionBinding, access
 
 async function dispatchPrompt(frame: Record<string, unknown>, id: string, thread?: ThreadQuestionBinding,
   access = thread && threadAccess(thread.threadId)) {
-  if (thread && (thread.questionId !== frame.question_id || !await verifyThreadQuestion(thread, access).catch(() => false)
+  if (thread && (thread.questionId !== frame.question_id || thread.planRevision !== frame.plan_revision
+    || !await verifyThreadQuestion(thread, access).catch(() => false)
     || !access?.current()))
     throw Object.assign(new Error('This question is no longer available in this thread.'), {errorCode: 'thread_question_changed'});
   return sendCommand<true>(frame, 'prompt-answer', {requestId: id});
@@ -9581,6 +9622,12 @@ async function dispatchOutboxAnswer(id: string, access?: ThreadAccess): Promise<
       if (code) {
         await outboxStore.update(id, (v) => ({ ...v, error: code }));
         if (e.kind === 'prompt_answer' || e.kind === 'thread_prompt_answer') {
+          if (e.frame.plan_revision && e.optimisticId) {
+            const owner = optimisticQuestionAnswers.get(e.optimisticId);
+            if (owner && owner.questionId === e.frame.question_id && owner.notificationId === e.notificationId) {
+              discardOptimisticQuestionAnswer(e.optimisticId);
+            }
+          }
           const nid =
             e.notificationId ??
             selectOptimisticQuestionAnswerIdentities(state).find(
@@ -11241,10 +11288,12 @@ export function declineSecretView(questionId: string): Promise<true> {
 }
 
 export async function answerDaemonPrompt(
-  args: { questionId: string; selections?: string[]; text?: string; thread?: ThreadQuestionBinding },
+  args: { questionId: string; selections?: string[]; text?: string; thread?: ThreadQuestionBinding;
+    planRevision?: string; notificationId?: string; optimisticId?: string },
 ): Promise<true> {
   const request_id = requestId('prompt-answer');
-  const payload = buildDaemonQuestionAnswer({ request_id, question_id: args.questionId, selections: args.selections, text: args.text });
+  const payload = buildDaemonQuestionAnswer({ request_id, question_id: args.questionId, selections: args.selections,
+    text: args.text, plan_revision: args.planRevision });
   if (process.env.EXPO_PUBLIC_HARNESS === '1' && harnessRuntime.isArmed()) {
     logTelemetry(MOBILE_TELEMETRY_EVENTS.HARNESS_UI_TRACE as Parameters<typeof logTelemetry>[0], {
       kind: 'prompt_answer_dispatched',
@@ -11258,11 +11307,13 @@ export async function answerDaemonPrompt(
   const access = args.thread && threadAccess(args.thread.threadId);
   const generation = voiceScopeGeneration;
   await outboxStore.setScope(scope);
-  const entry = {id: request_id, frame: payload, createdAt: Date.now()};
+  const entry = {id: request_id, frame: payload, createdAt: Date.now(),
+    ...(args.planRevision && args.optimisticId && { optimisticId: args.optimisticId }) };
   if (generation !== voiceScopeGeneration || outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope)) throw voiceError('auth_needed');
   await outboxStore.put(args.thread
     ? {...entry, kind: 'thread_prompt_answer', thread: args.thread, notificationId: args.thread.notificationId}
-    : {...entry, kind: 'prompt_answer', notificationId: selectOptimisticQuestionAnswerIdentities(state).find(v => v.questionId === args.questionId)?.notificationId});
+    : {...entry, kind: 'prompt_answer', notificationId: args.notificationId
+        ?? selectOptimisticQuestionAnswerIdentities(state).find(v => v.questionId === args.questionId)?.notificationId});
   if (!state.connected) return true;
   await dispatchOutboxAnswer(request_id, access); return true;
 }
@@ -11710,8 +11761,8 @@ export function getPentacleStreamState() {
   return homeView(state);
 }
 
-// Dashboard preferences follow the existing stream without acquiring a connection.
-function observeHomeProfile(listener: () => void) {
+/** Follows the existing stream without acquiring a connection. */
+export function observePentacleStream(listener: () => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
@@ -11719,7 +11770,7 @@ function observeHomeProfile(listener: () => void) {
 const currentHomeProfile = () => state.homeProfile;
 
 export function useHomeProfile() {
-  return useSyncExternalStore(observeHomeProfile, currentHomeProfile, currentHomeProfile);
+  return useSyncExternalStore(observePentacleStream, currentHomeProfile, currentHomeProfile);
 }
 
 // ---------------------------------------------------------------------------

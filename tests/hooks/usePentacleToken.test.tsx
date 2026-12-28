@@ -23,6 +23,8 @@ let mockHarnessArmed = false;
 let mockHarnessActions = new Set<string>();
 let mockHarnessParams = new Map<string, string>();
 const mockClearSavedThreads = jest.fn();
+const mockSavedThreads = { start: jest.fn(), signOut: jest.fn() };
+jest.mock('../../src/services/savedThreads', () => ({ savedThreads: mockSavedThreads }));
 jest.mock('../../src/services/threadListCache', () => ({ threadListCache: { clear: () => mockClearSavedThreads() } }));
 
 // Signing out leaves a marker and restarts; the next start deletes.
@@ -71,6 +73,7 @@ jest.mock('../../src/services/pentacleStream', () => ({
   getPentacleWsUrl: mockGetPentacleWsUrl,
   setPentacleAuthToken: mockSetPentacleAuthToken,
   setPentacleWsUrl: mockSetPentacleWsUrl,
+  voiceTransportSnapshot: () => ({ serverIdentity: 'ws://stored.example/ws', credentialId: 'enrolled' }),
 }));
 
 function loadHook() {
@@ -313,6 +316,7 @@ test('sign-out forgets the enrolled endpoint and a later load hydrates the defau
   act(() => { expect(result.current.clearToken()).toBe(true); });
   // The kept Threads list goes with the sign-in, in the turn of the tap.
   expect(mockClearSavedThreads).toHaveBeenCalledTimes(1);
+  expect(mockSavedThreads.signOut).toHaveBeenCalledTimes(1);
   expect(mockClearSavedThreads.mock.invocationCallOrder[0]).toBeLessThan(mockSetPentacleAuthToken.mock.invocationCallOrder.at(-1)!);
   expect(mockSetPentacleAuthToken).toHaveBeenLastCalledWith(null);
   expect(result.current.token).toBeNull();
@@ -389,6 +393,30 @@ test('setWsUrl stores non-empty values and clears blank values back to default',
     expect.objectContaining({ keychainService: 'pentacle-stream-ws-url' }),
   );
   expect(mockSetPentacleWsUrl).toHaveBeenCalledWith('ws://default.example/ws');
+});
+
+test('the saved threads open for the account that was read, go without one, and only hide while it cannot be read', async () => {
+  const usePentacleToken = loadHook();
+  const { result } = renderHook(() => usePentacleToken());
+  await waitFor(() => expect(result.current.isReady).toBe(true));
+  expect(mockSavedThreads.start.mock.calls).toEqual([[null]]);
+  // An address without a sign-in opens nothing.
+  await act(async () => { await result.current.setWsUrl('ws://custom.example/ws'); });
+  expect(mockSavedThreads.start).toHaveBeenCalledTimes(1);
+
+  await act(async () => { await result.current.setToken('next-token'); });
+  const scope = mockSavedThreads.start.mock.lastCall![0];
+  expect(scope).toMatch(/^[0-9a-f]{64}$/);
+  expect(mockSavedThreads.start.mock.invocationCallOrder.at(-1)!).toBeGreaterThan(mockSetPentacleAuthToken.mock.invocationCallOrder.at(-1)!);
+  await act(async () => { await result.current.setWsUrl('ws://other.example/ws'); });
+  await act(async () => { await result.current.reload(); });
+  expect(mockSavedThreads.start.mock.calls).toEqual([[null], [scope], [scope], [scope]]);
+
+  readFailures['pentacle-stream-ws-url'] = [new Error('locked')];
+  await act(async () => { await result.current.reload(); });
+  readFailures[DURABLE_KEY] = [new Error('locked')];
+  await act(async () => { await result.current.reload(); });
+  expect(mockSavedThreads.start.mock.calls.slice(4)).toEqual([[undefined], [undefined]]);
 });
 
 test('harness mode reads SecureStore without biometric gate when runtime is not armed', async () => {

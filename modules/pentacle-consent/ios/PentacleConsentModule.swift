@@ -13,6 +13,10 @@ public class PentacleConsentModule: Module {
     Function("isSecretViewGuardVisible") { (id: String) in self.secretViewGuard.isVisible(id) }
     Function("releaseSecretViewGuard") { (id: String) in self.secretViewGuard.release(id) }
 
+    Function("writeProtectedFile") { (folder: URL, name: String, text: String) in
+      ProtectedFile.write(text, named: name, in: folder)
+    }
+
     AsyncFunction("createKey") { () throws -> [String: String] in
       let context = try self.faceIDContext()
       var error: Unmanaged<CFError>?

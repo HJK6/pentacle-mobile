@@ -39,6 +39,7 @@ REPORT_MODULES = {
     "dashboards_home": "e2e.scenarios.dashboards_home",
     "dashboards_home_quiet": "e2e.scenarios.dashboards_home_quiet",
     "thread_status_navigation": "e2e.scenarios.thread_status_navigation",
+    "mock_plan_question_cards": "e2e.scenarios.mock_plan_question_cards",
 }
 
 
@@ -604,6 +605,10 @@ def require_idb_visible_device_set(config, environ=None):
 
 
 def execute_native(name, config, runs_dir, stem, *, _catalog_phase=None):
+    if name == "mock_plan_question_cards":
+        require_idb_visible_device_set(config)
+        with importlib.import_module(REPORT_MODULES[name]).bound_fixture(config) as bound:
+            return _execute_native(name, bound, runs_dir, stem)
     if name != CONFIGURED_M1:
         return _execute_native(name, config, runs_dir, stem, _catalog_phase=_catalog_phase)
     module = importlib.import_module(CONFIGURED_M1_MODULE)
@@ -668,7 +673,7 @@ def _execute_native(name, config, runs_dir, stem, *, _catalog_phase=None, _confi
     else:
         module = DashboardCatalogScenario() if name == "dashboard_catalog" else importlib.import_module(REPORT_MODULES[name])
         credential_token = _read_dashboard_token(config) if name == "dashboard_catalog" else None
-        if name == "thread_status_navigation":
+        if name in {"thread_status_navigation", "mock_plan_question_cards"}:
             # A fresh synthetic credential is confined to the explicitly bound
             # loopback mock and the existing memory-only launch parameter.
             module.fixture_url(config)
@@ -679,7 +684,7 @@ def _execute_native(name, config, runs_dir, stem, *, _catalog_phase=None, _confi
         else:
             mask = _SecretMask(credential_token) if credential_token else lambda value: value
     raw_name, trace_name = stem + ".log", stem + ".ui.jsonl"
-    stream = LogStream(udid, _DiscardLogPath(runs_dir / raw_name) if _configured else _SecretSafeLogPath(runs_dir / raw_name, mask) if credential_token else runs_dir / raw_name,
+    stream = LogStream(udid, _DiscardLogPath(runs_dir / raw_name) if _configured or name == "mock_plan_question_cards" else _SecretSafeLogPath(runs_dir / raw_name, mask) if credential_token else runs_dir / raw_name,
                        bundle_id=bundle, config=config)
     if credential_token:
         native_feed_line = stream.feed_line
@@ -696,7 +701,7 @@ def _execute_native(name, config, runs_dir, stem, *, _catalog_phase=None, _confi
     cap = NativeCapture(config, runs_dir, stem)
     trace_file = (runs_dir / trace_name).open("w", encoding="utf-8")
     def trace(action, result):
-        if _configured:
+        if _configured or name == "mock_plan_question_cards":
             # Native argv/output can contain credentials or unrelated user data.
             trace_file.write(json.dumps({"action": action.split(" ", 2)[:2], "at": time.time(), "returncode": result.returncode}) + "\n")
             trace_file.flush()
@@ -882,7 +887,7 @@ def _execute_native(name, config, runs_dir, stem, *, _catalog_phase=None, _confi
         teardown.update(closed_count=len(teardown["closed"]), orphan_count=len(teardown["orphans"]))
     result.finish()
     payload = {"scenario": name, "verdict": result.verdict, "result": result.to_dict(),
-        "all_events": [serialize_event(event) for event in stream.all_events()],
+        "all_events": [] if name == "mock_plan_question_cards" else [serialize_event(event) for event in stream.all_events()],
         "extras": {"screen_capture": video}, "artifacts": {"video": stem + ".mp4" if video else None, "screenshots": cap.screenshots},
         "raw_log_sidecar": raw_name, "ui_trace_sidecar": trace_name}
     if credential_token:

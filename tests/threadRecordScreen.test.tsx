@@ -46,8 +46,9 @@ jest.mock('../app/pentacle/session/[streamId]', () => {
   const mock = {
     hostChrome: (host: string, kind?: string | null) =>
       jest.requireActual('../app/pentacle/session/[streamId]').hostChrome(host, kind),
-    SessionScreen: ({streamId, header}: any) => React.createElement(View, null, header,
-      React.createElement(Text, {testID:'chat-stream'}, streamId)),
+    SessionScreen: ({streamId, header, promiseReceipts}: any) => React.createElement(View, null, header,
+      React.createElement(Text, {testID:'chat-stream'}, streamId),
+      promiseReceipts?.map((r: any) => React.createElement(Text, {key:r.publication_key}, r.text))),
   };
   return new Proxy(mock, {get(target, key) {
     return mockJourney ? jest.requireActual('../app/pentacle/session/[streamId]')[key] : Reflect.get(target, key);
@@ -119,6 +120,7 @@ const pending = 'thread_ledger.thread.pending.v2';
 let show = capable;
 let showReply: ((frame: Record<string, any>) => typeof capable) | undefined;
 let question: Record<string, any> | undefined;
+let questionStatusReply: ((frame: Record<string, any>) => Record<string, unknown>) | undefined;
 let notification: Record<string, unknown> | undefined;
 let otherQuestion: typeof question;
 let otherNotification: typeof notification;
@@ -160,7 +162,8 @@ function respond(frame: Record<string, any>) {
       ...(frame.final ? { blob_sha: voiceUploads.get(frame.upload_id) } : {}) };
     case 'transcribe_blob': return holdVoiceTranscript ? undefined : { type: 'transcribe_blob.ok', text:'Voice note', duration_s:2.5 };
     case 'prompt.list': return {type: 'prompt.list.ok', ok: true, questions: [otherQuestion, question].filter(Boolean)};
-    case 'prompt.status': return {type: 'prompt.status.ok', ok: true, question: frame.question_id === otherQuestion?.question_id ? otherQuestion : question};
+    case 'prompt.status': return questionStatusReply?.(frame) ??
+      {type: 'prompt.status.ok', ok: true, question: frame.question_id === otherQuestion?.question_id ? otherQuestion : question};
     case 'notification.list': return {type: 'notification.list.ok', notifications: [notification, otherNotification].filter(Boolean)};
     case 'prompt.answer': return answerAck ? {type: 'prompt.answer.ok', ok: true} : undefined;
     case 'thread_ledger.thread.list': return holdBrowse ? undefined : !frame.view && inventory ? inventory : list;
@@ -234,6 +237,7 @@ beforeEach(() => {
   mockJourney = false;
   mockFocused = true;
   question = notification = otherQuestion = otherNotification = undefined;
+  questionStatusReply = undefined;
   answerAck = true;
   timelineReply = undefined;
   showReply = undefined;
@@ -925,6 +929,26 @@ test('Back to the list after launching a new Chat does not replay a previous lin
   expect([...frames(start), ...frames(append), ...frames('send')]).toEqual([]);
   fireEvent.press(screen.getByLabelText('Open Existing'));
   await waitFor(() => expect(composer().props.editable).toBe(true));
+});
+
+test('a returning registered Chat receives successor receipts only from the current show', async () => {
+  const chat = {stream_id:'hostc:original', generation:'same'};
+  const receipt = {thread_id, publication_key:'thread-post:' + thread_id + ':delay',
+    timestamp:'2030-01-01T10:00:00Z', author:'hostc:replacement', text:'Follow-up by successor'};
+  show = {...capable, lead:chat, lead_qualifies:true, chat, promise_receipts:[receipt]};
+  await act(async () => socket.message({type:'snapshot',events:[],sessions:[
+    {stream_id:chat.stream_id, session_generation:chat.generation, host:'hostc', provider:'codex',
+      session_name:'original', title:'Existing', bootstrap_state:'ready'}]}));
+  render(<ThreadsScreen initialThreadId={thread_id} />);
+  expect(await screen.findByText(receipt.text)).toBeTruthy();
+  expect(screen.getByTestId('chat-stream').props.children).toBe(chat.stream_id);
+  show = {...show, chat:{...chat, generation:'stale'}};
+  const count = frames('thread_ledger.thread.show').length;
+  await act(async () => jest.advanceTimersByTimeAsync(15_000));
+  expect(frames('thread_ledger.thread.show').length).toBeGreaterThan(count);
+  expect(screen.queryByText(receipt.text)).toBeNull();
+  expect(screen.queryByTestId('chat-stream')).toBeNull();
+  expect([...frames(append), ...frames('send')]).toEqual([]);
 });
 
 test('Back leaves a deep link closed across a socket change', async () => {
@@ -3248,6 +3272,71 @@ describe('ordinary desk thread reading and sending', () => {
     return {threadId: thread_id, notificationId: record.notification_id, questionId: question_id,
       design: require('../src/services/threadStatusContext').designManifest(card.card.design)};
   }
+
+  test.each(['valid', 'missing body', 'bad digest', 'read failed after membership', 'wrong thread', 'denied', 'unavailable'])(
+    'P1-D the real thread loader gates a listed plan on first status (%s)', async mode => {
+      const { first, invalid } = require('./fixtures/plan_fixtures_v1.json') as typeof import('./fixtures/plan_fixtures_v1.json');
+      const { delivery, status: planStatus } = require('./questions/planFixture') as typeof import('./questions/planFixture');
+      const record = delivery(first, lead.stream_id);
+      notification = record;
+      // The operator-wide list has no current thread or plan body. The app
+      // must establish membership via status before it can show this card.
+      question = { ...first, producer_stream_id: lead.stream_id, envelope: record.question, snoozed_until: null };
+      let repaired = false;
+      let membershipRead = false;
+      questionStatusReply = frame => {
+        const reply = planStatus(first, frame.request_id, thread_id);
+        if (repaired || mode === 'valid') return reply;
+        if (mode === 'read failed after membership' && !membershipRead) {
+          membershipRead = true;
+          return reply;
+        }
+        if (mode === 'denied' || mode === 'unavailable' || mode === 'read failed after membership') {
+          return { type: 'prompt.error', error_code: mode === 'denied' ? 'access_denied' : 'temporarily_unavailable' };
+        }
+        if (mode === 'wrong thread') reply.question.current_thread_id = 'another-thread';
+        if (mode === 'missing body') Object.assign(reply.question.envelope, { card: record.question.card });
+        if (mode === 'bad digest') reply.question.envelope.card = { ...first.envelope.card, plan: invalid.wrong_revision };
+        return reply;
+      };
+      mockJourney = true;
+      await act(async () => activity(0));
+      render(<ThreadsScreen />);
+      fireEvent.press(await screen.findByLabelText('Open ' + planner));
+      await screen.findByTestId('composer-input');
+      const checks = () => frames('prompt.status').filter(frame => frame.question_id === first.question_id);
+      await waitFor(() => expect(checks().length).toBeGreaterThan(0));
+      await tick(100);
+      expect(stream.getPentacleStreamState().notifications).toContainEqual(expect.objectContaining({
+        notification_id: first.notification_id, question: expect.objectContaining({ question_id: first.question_id }),
+      }));
+      expect(screen.queryByTestId('questions-plan-reader')).toBeNull();
+      expect(screen.queryByText(/North loop/)).toBeNull();
+      expect(frames('prompt.answer')).toHaveLength(0);
+      if (mode === 'wrong thread' || mode === 'denied' || mode === 'unavailable') {
+        expect(screen.queryByTestId('question-deck-card')).toBeNull();
+        expect(screen.queryByText(first.envelope.title)).toBeNull();
+        expect(screen.queryByTestId('question-later')).toBeNull();
+        return;
+      }
+      expect(screen.getByTestId('question-deck-card')).toBeTruthy();
+      if (mode !== 'valid') {
+        expect(screen.getByTestId('questions-plan-error')).toBeTruthy();
+        for (const id of ['questions-plan-open', 'questions-option-1', 'questions-option-2', 'questions-typed-send', 'questions-skip']) {
+          expect(screen.getByTestId(id)).toBeDisabled();
+        }
+        expect(screen.getByTestId('questions-own').props.editable).toBe(false);
+        expect(screen.getByTestId('question-later')).toBeEnabled();
+        const before = checks().length;
+        repaired = true;
+        fireEvent.press(screen.getByTestId('questions-plan-retry'));
+        await waitFor(() => expect(checks().length).toBeGreaterThan(before));
+      }
+      await waitFor(() => expect(screen.getByTestId('questions-plan-open')).toBeEnabled());
+      expect(screen.getByTestId('questions-option-1')).toBeEnabled();
+      expect(frames('prompt.answer')).toHaveLength(0);
+      expect(frames('notification.resolve')).toHaveLength(0);
+    });
 
   test.each(['registered', 'saved'])('a question selected from Status reveals the start of a tall card (%s)', async route => {
     mockJourney = true;

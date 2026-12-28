@@ -4,6 +4,7 @@ import { hostedDashboardOrigin } from '../../src/features/dashboards/catalogLoad
 import { getHostedDashboardPolicy } from '../../src/services/pentacleStream';
 import { decodeThreadStatus, threadStatusRequest } from '../../src/services/threadStatus';
 import { withTabScreen } from '../../src/components/TabScreen';
+import { withPlanFrame } from '../../src/components/questions/typed/PlanFrame';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Text, View } from 'react-native';
 import type { Delivery } from '../../src/components/chat/Delivery';
@@ -205,7 +206,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
         const matches = await Promise.all(list.map(async link => {
           const id = newId();
           const status = await read({type: 'prompt.status', question_id: link.questionId}, id, true).catch(() => null);
-          return matchesThreadQuestion(status, id, link) ? [link] : [];
+          return matchesThreadQuestion(status, id, link, true) ? [link] : [];
         }));
         return matches.flat();
       },
@@ -723,4 +724,4 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   </View>;
 }
 
-export default withTabScreen(ThreadsScreen);
+export default withTabScreen(withPlanFrame(ThreadsScreen));

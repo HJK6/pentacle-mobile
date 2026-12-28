@@ -1,3 +1,4 @@
+import type { ThreadPromiseReceipt } from '../../hooks/usePromiseCheckins';
 import { ThreadMark } from './ThreadMark';
 import { ThreadMenu, type ThreadManage } from './ThreadMenu';
 import { ComposerStatusRow, ReplaceRow, SwapButton, WaitingForAgent, type ThreadReplaceActions } from './ThreadReplace';
@@ -19,6 +20,7 @@ import { hostChrome } from '../../../app/pentacle/session/[streamId]';
 import { usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
 import Starfield from '../Starfield';
 import { useTabInsets } from '../TabScreen';
+import { SavedCover } from './SavedChat';
 import { Chat, ThreadQuestions, useChatQuestions } from '../chat/Chat';
 import type { ThreadTimeline, ThreadLead, ThreadTimelineKey, ThreadTimelineEntry } from '../../services/threadLedger';
 import { ThreadStatusDetail } from './ThreadStatusDetail';
@@ -30,7 +32,7 @@ import type { ThreadStatusController } from './useThreadStatus';
 import { threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** View data is supplied by the caller. It is not an authorization or wire contract. */
-export type ThreadMessageView = ThreadMedia & { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string; timestamp?: string; author?: string; source?: Readonly<Record<string, unknown>>; sourceKey?: string; ledgerKey?: ThreadTimelineKey; requestId?: string; localIntent?: boolean; dashboardLink?: DashboardLink; summary?: PentacleMessageSummary };
+export type ThreadMessageView = ThreadMedia & { id: string; messageId?: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string; timestamp?: string; author?: string; source?: Readonly<Record<string, unknown>>; sourceKey?: string; ledgerKey?: ThreadTimelineKey; requestId?: string; localIntent?: boolean; dashboardLink?: DashboardLink; summary?: PentacleMessageSummary };
 export type ThreadView = {
   id: string;
   title: string;
@@ -51,6 +53,7 @@ export type ThreadView = {
   activityOrder: number;
   unread?: boolean;
   chat?: ThreadLead;
+  promiseReceipts?: readonly ThreadPromiseReceipt[];
   linkedHistory?: LinkedHistorySource;
   accentTarget?: ThreadLead;
   /** The detail was read again on this connection; only then may the header name the lead's model. */
@@ -138,11 +141,12 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
       {chip && manage && <ThreadMenu key={selected.id} title={selected.title} manage={manage} onCover={setCovered} />}
     </View>;
   const titleHeader = header(!!status && !selected?.hideContent && !selected?.loading);
-  if (selected?.loading) return <View style={styles.screen}>{titleHeader}<ActivityIndicator accessibilityLabel="Opening thread" /></View>;
-  if (selected) {
+  const content = (hidden: boolean) => {
+    if (!selected) return null;
+    if (selected.loading) return <View style={styles.screen}>{titleHeader}<ActivityIndicator accessibilityLabel="Opening thread" /></View>;
     const chrome = { ...hostChrome(session?.host || '', session?.session_kind), title: selected.title };
-    const conversation = (header: React.ReactNode, navigation?: ThreadSourceNavigation, uncovered = true, visible = uncovered && !covered) => selected.chat
-      ? <ConnectedChat key={selected.id} linkedHistory={selected.linkedHistory} unconfirmed={selected.unconfirmed} binding={{...selected.chat, threadId: selected.id}} header={header} sourceNavigation={navigation} conversationVisible={visible} />
+    const conversation = (header: React.ReactNode, navigation?: ThreadSourceNavigation, uncovered = true, visible = uncovered && !covered && !hidden) => selected.chat
+      ? <ConnectedChat key={selected.id} linkedHistory={selected.linkedHistory} promiseReceipts={selected.promiseReceipts} unconfirmed={selected.unconfirmed} binding={{...selected.chat, threadId: selected.id}} header={header} sourceNavigation={navigation} conversationVisible={visible} />
       : <View testID="thread-transcript-shell" style={[styles.screen, { backgroundColor: p.ink }]}>
         {/* Chat paints from the screen origin. The tab has already reserved the top inset. */}
         <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop }]}><Starfield /></View>
@@ -172,7 +176,9 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
       statusVisible={open} onStatusVisibleChange={showStatus}
       conversation={conversation} />
     </ThreadQuestions.Provider> : conversation(titleHeader)}</WaitingForAgent.Provider></ComposerStatusRow.Provider>;
-  }
+  };
+  if (selected) return <SavedCover key={selected.id} thread={selected.id} chat={selected.chat} loading={selected.loading}
+    off={selected.unavailable} header={header(false)}>{content}</SavedCover>;
 
   return <ThreadList threads={threads} state={listState} position={listPosition ?? localPosition} back={onBack && back} newThread={newThread}
     onSelect={select} color={color} mark={mark} />;

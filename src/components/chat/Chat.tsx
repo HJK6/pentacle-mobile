@@ -56,6 +56,7 @@ import { Stack } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { useIsFocused } from '@react-navigation/native';
+import { isPromiseReceipt, usePromiseCheckins, withPromiseReceipts, type ThreadPromiseReceipt } from '../../../src/hooks/usePromiseCheckins';
 import useTranscriptQuestionBackfill from '../../../src/hooks/useTranscriptQuestionBackfill';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScrollView as GestureScrollView } from 'react-native-gesture-handler';
@@ -1191,6 +1192,7 @@ export type SessionScreenProps = {
   header?: React.ReactNode;
   threadBinding?: ThreadLead & {threadId: string};
   linkedHistory?: LinkedHistorySource;
+  promiseReceipts?: readonly ThreadPromiseReceipt[];
   sourceNavigation?: ThreadSourceNavigation;
   /** A covering parent keeps this conversation mounted but owns visible controls. */
   conversationVisible?: boolean;
@@ -1205,8 +1207,8 @@ export default function PentacleSessionScreen() {
   return <SessionScreen streamId={decodeURIComponent(params.streamId || '')} />;
 }
 
-export function SessionScreen({streamId, threadBinding, linkedHistory, sourceNavigation, onHomeAnchorMissing, ...extras}: SessionScreenProps) {
-  return <Chat source={{streamId, threadBinding, linkedHistory, sourceNavigation}} actions={{onHomeAnchorMissing}} extras={extras} />;
+export function SessionScreen({streamId, threadBinding, linkedHistory, promiseReceipts, sourceNavigation, onHomeAnchorMissing, ...extras}: SessionScreenProps) {
+  return <Chat source={{streamId, threadBinding, linkedHistory, promiseReceipts, sourceNavigation}} actions={{onHomeAnchorMissing}} extras={extras} />;
 }
 
 function SessionChat(props: SessionScreenProps & HistoryProps) {
@@ -1422,7 +1424,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       ? selectStreamSlice(
         state,
         isFocused ? streamId : '',
-        { visibleCount: visibleRows, includeDraft: false, showToolActions, earlierLocalScope: expandedEarlierLocalScope },
+        { visibleCount: visibleRows, includeDraft: false, showToolActions, showTurnDuration, earlierLocalScope: expandedEarlierLocalScope },
       )
       : selectStreamSlice(state, ''),
     Object.is,
@@ -2205,13 +2207,17 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     return oldest;
   }, [includeLinked, feed.events]);
   const linked = useLinkedHistory(linkedSource, oldestNative);
-  const conversationFeed = useMemo(() => linked.pages.length ? { ...feed, linkedPages: linked.pages } : feed, [feed, linked.pages]);
+  const conversationFeed = useMemo<ChatFeed>(() => ({
+    ...feed, events: withPromiseReceipts(feed.events ?? [], threadBinding?.threadId, props.promiseReceipts), linkedPages: linked.pages,
+  }), [feed, linked.pages, threadBinding?.threadId, props.promiseReceipts]);
   const voiceScope = voiceTransportSnapshot?.()?.scopeGeneration;
   const voiceKeys = useMemo(() => new Map<string, string>(), [streamId, voiceScope]);
   const transcriptData = useChatTranscript(conversationFeed, sourceNavigation?.exact, voiceKeys);
   useRememberVoiceKeys(voiceKeys, transcriptData, streamId, hasPendingVoice);
   const linkedEarlier = sourceNavigation?.exact ? undefined : linked.loadEarlier;
-  const hasLinkedRows = includeLinked && transcriptData.some(row => row.linkedHome);
+  // The native history can be empty while rows added from the thread show.
+  // Receipts come with the thread, so they wait until that history has answered.
+  const hasAddedRows = isFocused && transcriptData.some(row => row.linkedHome ? includeLinked : isLoadedEmpty && isPromiseReceipt(row));
   const threadSources = usePentacleStreamSelectorWhen(!!sourceNavigation && !!threadBinding && isFocused, state => {
     if (!sourceNavigation || !threadBinding || !state.sessions.some(item => item.stream_id === threadBinding.stream_id
       && item.session_generation === threadBinding.generation)) return undefined;
@@ -2782,7 +2788,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const earlierButton = loadEarlierAvailable && chatOpenLoadState.list === 'deferred' && !['offline', 'error'].includes(chatOpenLoadState.status)
     ? <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={paging.loadEarlier} /> : null;
   const waitingCount = useMemo(() => (chatBehind?.waiting && !scroll.isAtBottom
-    ? countWaitingRows?.(getPentacleStreamState(), streamId, showToolActions) ?? 0 : 0), [chatBehind, scroll.isAtBottom, showToolActions, streamId]);
+    ? countWaitingRows?.(getPentacleStreamState(), streamId, showToolActions, showTurnDuration) ?? 0 : 0),
+  [chatBehind, scroll.isAtBottom, showToolActions, showTurnDuration, streamId]);
   useEffect(() => {
     if (!isFocused || !streamId || !loadEarlierAvailable || loadEarlierAffordanceLoggedRef.current) return;
     loadEarlierAffordanceLoggedRef.current = true;
@@ -3741,6 +3748,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       <ChatPane
         history={history} streamId={streamId} ready={!!detail} visibleRows={visibleRows}
         chrome={chrome} transcriptData={transcriptData} sourceNavigation={sourceNavigation} threadSources={threadSources}
+        promises={compositeSession ? {kind: 'home', id: streamId} : threadBinding && {kind: 'thread', id: threadBinding.threadId}}
         inlineSecretViews={inlineSecretViews} secretViewChatTitle={currentTitle}
         secretViewsActive={confirmed && conversationVisible && isFocused && connectionSlice.connected && !connectionSlice.connecting
           && !questionOverlayOpen && !statusOverlayShown && !menuVisible && !renameVisible && !reportsVisible
@@ -3749,7 +3757,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           directChildForTranscript, ...(confirmed && { retryFromChat, discardFromChat }), onTranscriptViewableItemsChanged, threadBinding,
           openChild: child => setAgentThreadTarget({parentStreamId: streamId, parentGeneration: session?.session_generation ?? null, child}) }}
         newerLabel={newerLabel} waitingCount={waitingCount}
-        emptyStateVisible={emptyStateVisible && !hasLinkedRows} loadedEarlierRemaining={loadedEarlierRemaining}
+        emptyStateVisible={emptyStateVisible && !hasAddedRows} loadedEarlierRemaining={loadedEarlierRemaining}
         loadEarlier={paging.loadEarlier} dragEarlier={paging.dragEarlier}
         loadingEarlier={loadingEarlier || !!linked.loading}
         onTouch={() => probeFocusedLiveness('tap')}
@@ -3786,7 +3794,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
             </Text>
           </Pressable>
         ) : null}
-        renderPlaceholder={shouldRenderTranscript || hasLinkedRows || linkedEarlier ? undefined : () => chatOpenLoadState.shell === 'preview' && shellSlice.preview ? (
+        renderPlaceholder={shouldRenderTranscript || hasAddedRows || linkedEarlier ? undefined : () => chatOpenLoadState.shell === 'preview' && shellSlice.preview ? (
             <View
               key={shellSlice.preview.key}
               style={styles.transcriptLoading}
@@ -5200,6 +5208,7 @@ export function useChatScroll() {
 
 const inputKey = threadInputRowId;
 const NO_THREAD_TAKES: readonly VoiceTake[] = [];
+const OVERDUE = 'Overdue';
 
 type ThreadRow = PentacleTranscriptItem & {
   linkedHome?: boolean;
@@ -5269,14 +5278,13 @@ export function useChatQuestions(links?: OpenThreadQuestion[], threadId?: string
 
 function chatRows<T extends PentacleTranscriptItem>(items: T[], timestamp?: (row: T) => string | undefined) {
   const ordered = orderTranscriptRows(items, timestamp, !timestamp);
-  // Preserve clocks already assigned by the session reader.
-  if (timestamp) return ordered;
   let lastMinute: number | undefined;
   for (let index = ordered.length - 1; index >= 0; index--) {
     const row = ordered[index];
-    const minute = Math.floor(Date.parse(row.timestamp ?? '') / 60000);
+    const minute = Math.floor(Date.parse((timestamp ? timestamp(row) : row.timestamp) ?? '') / 60000);
     if (!Number.isFinite(minute)) continue;
-    if (lastMinute !== minute) ordered[index] = {...row, timestampLabel: answerClock(row.timestamp)};
+    // Preserve clocks already assigned by the session reader. It never saw an inserted receipt.
+    if (lastMinute !== minute && (!timestamp || isPromiseReceipt(row))) ordered[index] = {...row, timestampLabel: answerClock(row.timestamp)};
     lastMinute = minute;
   }
   return ordered;
@@ -5311,7 +5319,7 @@ export type Conversation = {
   };
   extras: { chrome: HostChrome };
 } | {
-  source: Pick<SessionScreenProps, 'streamId' | 'threadBinding' | 'linkedHistory' | 'sourceNavigation'>;
+  source: Pick<SessionScreenProps, 'streamId' | 'threadBinding' | 'linkedHistory' | 'promiseReceipts' | 'sourceNavigation'>;
   actions: Pick<SessionScreenProps, 'onHomeAnchorMissing'>;
   extras: Pick<SessionScreenProps, 'conversationVisible' | 'header' | 'questionsInHeader'>;
 };
@@ -5361,6 +5369,7 @@ function LedgerChat({source, actions, extras, history}: LedgerConversation & His
   const paging = earlierHistory(pages?.at(-1), nextKey && onLoadEarlier ? () => onLoadEarlier(nextKey) : undefined);
   return <ChatPane history={history} newestEntry={pages?.[0]?.entries[0]} chrome={chrome} streamId={threadId}
       sourceNavigation={sourceNavigation} transcriptData={transcriptData} loadingEarlier={loadingEarlier}
+      promises={source.inlineHome ? {kind: 'home', id: ASSISTANT_STREAM_ID} : threadId ? {kind: 'thread', id: threadId} : undefined}
       loadEarlier={paging.loadEarlier} dragEarlier={paging.dragEarlier}
       bottomContent={!readOnly && source.delivery && actions.delivery
         ? <DeliveryControls source={source.delivery} actions={actions.delivery} navigate={actions.onSource} /> : null}
@@ -5382,7 +5391,7 @@ function LedgerChat({source, actions, extras, history}: LedgerConversation & His
 
 function ledgerMessage(message: ThreadMessageView): ThreadRow {
   const user = message.kind === 'input', event = message.kind === 'event';
-  return {id: message.id, text: message.text, timestamp: message.timestamp, timestampLabel: '',
+  return {id: message.id, messageId: message.messageId, text: message.text, timestamp: message.timestamp, timestampLabel: '',
     label: message.author || (event ? 'Thread event' : 'Unknown'), provider:'', source:'thread-timeline',
     kind: user ? 'USER' : event ? 'SYSTEM' : 'ASSIST', tone: user ? 'user' : event ? 'system' : 'assistant',
     eventCase: user ? 'user-message' : event ? 'unknown' : 'assistant-message', isUser:user,
@@ -5407,6 +5416,7 @@ function ledgerEvent(entry: ThreadTimelineEntry, inline: Set<string>, seen: Set<
   const accessible = full && !sourceMissing;
   const dashboardLink = accessible && kind === 'reply' && parseDashboardLinkEvent({raw:{dashboard_link:entry.dashboard_link}});
   return ledgerMessage({id: JSON.stringify([entry.subject_kind, entry.subject_id, entry.subject_stream]),
+    messageId: entry.subject_kind === 'publication' && !sourceMissing ? identity : undefined,
     kind:kind === 'activity' ? 'event' : kind, text:body, author:entry.author, requestId:entry.request_id,
     timestamp:entry.happened_at, ledgerKey:timelineEntryKey(entry), source:entry.pointer,
     sourceKey: accessible ? sourceIdentity(entry) : undefined,
@@ -5489,6 +5499,19 @@ function ChatPane({intents, remote, threadSources, ...props}: PaneProps) {
   })} />;
 }
 
+/** The conversation whose promises are read. */
+type PromiseOwner = { kind: 'thread' | 'home'; id: string };
+
+function useOverdueRows(rows: ThreadRow[], {kind = 'thread', id}: Partial<PromiseOwner> = {}) {
+  const publication = useCallback((row: ThreadRow) => {
+    // A key belongs to its stream. The same key from another one is not this promise.
+    const foreign = row.linkedHome || (kind === 'home' && row.ledgerKey && row.ledgerKey[3] !== id);
+    return !foreign && row.messageId?.startsWith('publication:') ? row.messageId.slice(12) : undefined;
+  }, [kind, id]);
+  const overdue = usePromiseCheckins(kind, id, useMemo(() => rows.flatMap(row => publication(row) ?? []), [rows, publication]));
+  return useCallback((row: ThreadRow) => overdue.has(publication(row) ?? ''), [overdue, publication]);
+}
+
 type ChatListProps = React.ComponentProps<typeof FlatList<PentacleTranscriptItem>>;
 type ChatSurfaceProps = HistoryProps & {
   newestEntry?: ThreadTimelineEntry;
@@ -5519,6 +5542,7 @@ type ChatSurfaceProps = HistoryProps & {
   };
   chrome: HostChrome;
   transcriptData: ThreadRow[];
+  promises?: PromiseOwner;
   bottomContent?: React.ReactElement | null;
   /** Said below the newest message while newer ones may be missing, and how many of them wait. */
   newerLabel?: string;
@@ -5611,7 +5635,7 @@ function useChatHistory(streamId: string) {
 }
 
 function ChatViewport({
-  history, streamId, native, chrome, newestEntry, transcriptData, sourceNavigation, sourceRows, ready = true, visibleRows = transcriptData.length,
+  history, streamId, native, chrome, newestEntry, transcriptData, promises, sourceNavigation, sourceRows, ready = true, visibleRows = transcriptData.length,
   newerLabel, waitingCount = 0, emptyStateVisible, loadedEarlierRemaining, loadEarlier, dragEarlier, bottomContent, renderPlaceholder, children,
   questions, homeQuestions, inlineSecretViews, secretViewChatTitle, secretViewsActive = false, working, composer, loadingEarlier, onTouch, onDrag, onOffset, onLatest,
 }: ChatSurfaceProps) {
@@ -5732,10 +5756,11 @@ function ChatViewport({
   // A card is placed among the loaded rows; one older than all of them waits until no earlier history is left.
   const rowFilings = useMemo(() => filingRows(inspecting || !ready ? undefined : sourceNavigation?.filings, transcriptData, !dragEarlier),
     [inspecting, ready, sourceNavigation?.filings, transcriptData, dragEarlier]);
+  const isOverdue = useOverdueRows(transcriptData, promises);
   const readOnly = inspecting || composer === null;
   const renderTranscriptItem = useCallback(({ item, index }: { item: ThreadRow; index: number }) => (
     <ChatMessageRow readOnly={readOnly || !!item.linkedHome} expanded={harnessExpandedRowId === item.id}
-      item={item} notice={item.notice}
+      item={item} notice={isOverdue(item) ? OVERDUE : item.notice}
       statusMarkers={sourceAdapter.markers.get(item.id)}
       staleFacts={sourceAdapter.stale}
       laneColor={sourceAdapter.color}
@@ -5763,7 +5788,7 @@ function ChatViewport({
       selectionRowPosition={transcriptData.length - 1 - index}
       onOpenDirectChildThread={openChild}
     />
-	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.stale, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, openFiling, readOnly, confirmed]);
+	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.stale, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, openFiling, isOverdue, readOnly, confirmed]);
   // The inverted list ends just below the fixed header. Native accessibility
   // can still find a clipped button behind it. Keep its space while it is out
   // of reach so exposing the button cannot itself change the scroll offset.
@@ -6246,10 +6271,11 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, staleFacts, la
   return (
     <View style={[styles.machineGroup, expanded && styles.harnessExpandedRow,
       sourceHighlighted && { borderColor: props.chrome.accent, borderWidth: 1, borderRadius: 5 }]}
-      testID={sourceHighlighted ? 'thread-status-source-highlight' : undefined}>
+      testID={sourceHighlighted ? 'thread-status-source-highlight' : `transcript-row-${props.item.id}`}>
       {!!filings?.above && !!onOpenFiling && <ThreadFilingCards cards={filings.above} stale={staleFacts} onOpen={onOpenFiling} />}
       {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
-      {notice ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{notice}</Text> : null}
+      {notice ? <Text {...NON_SELECTABLE_TEXT} testID={notice === OVERDUE ? `check-in-${props.item.id}` : undefined}
+        style={styles.machineTimestamp}>{notice}</Text> : null}
       {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty}>{content}</ThreadOriginRow> : content}
       {waiting && props.item.isUser && waiting.requests.has((props.item as ThreadRow).threadRequestId ?? '')
         ? <Text {...NON_SELECTABLE_TEXT} style={[styles.machineTimestamp, styles.waitingForAgent]}>Waiting for {waiting.name}</Text> : null}

@@ -222,3 +222,22 @@ The simulator check changes the zone in one Hermes process and injects the chang
 and activation signals. It covers the mounted React row with a test renderer and
 the shared model. Automatic delivery of a real system change on a phone remains
 unverified.
+
+## Promise check-ins
+
+Keep the published next update in history. Show **Overdue** only on the
+outstanding publication in its own conversation. The service clock decides.
+Refresh on reconnect and discard readings from a previous credential, socket
+or thread. A new check-in moves the marker to the latest update when it falls
+due. A result clears the marker without removing the original words. When the
+service refuses the read as unavailable, ask again only after the connection or
+the shown publications change.
+
+For installed checks use the candidate daemon's isolated promise fixture and
+the companion runner in Pentacle at `test/e2e/lib/thread_promises_mobile.py`.
+Use a dedicated simulator paired to the disposable daemon. Supply its IANA
+zone with `--time-zone`. The runner checks the installed build, the restricted
+client refusal, a fresh connection and handoff receipts. The Maestro flow
+matches the publication card, unique body, localized check-in and marker.
+Retain screenshots with the simulator runtime and both source revisions.
+Physical observation is tracked separately.

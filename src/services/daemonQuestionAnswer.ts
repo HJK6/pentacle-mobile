@@ -9,6 +9,7 @@
 export type DaemonQuestionAnswerInput = {
   request_id: string;
   question_id: string;
+  plan_revision?: string;
   // Selected predefined option values (free_text-mode questions have none).
   selections?: string[];
   // The free-text box content (or a custom typed option). Whitespace-only counts as absent.
@@ -19,6 +20,7 @@ export type DaemonQuestionAnswer = {
   type: 'prompt.answer';
   request_id: string;
   question_id: string;
+  plan_revision?: string;
   selections?: string[];
   text?: string;
 };
@@ -37,6 +39,7 @@ export function buildDaemonQuestionAnswer(input: DaemonQuestionAnswerInput): Dae
     type: 'prompt.answer',
     request_id: input.request_id,
     question_id: input.question_id,
+    ...(input.plan_revision ? { plan_revision: input.plan_revision } : {}),
     ...(selections ? { selections } : {}),
     ...(text ? { text } : {}),
   };

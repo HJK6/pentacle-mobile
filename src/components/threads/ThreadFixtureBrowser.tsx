@@ -13,6 +13,7 @@ import { ThreadFilingReads, type LaneInventory } from '../../services/threadLane
 import { threadLaneDecoration, threadLaneLabel, threadMarks, type ThreadListPosition } from '../../services/threadViewModels';
 import { type CatalogRevision, type ReviewLink, type RetainedReview, type OpenThreadQuestion } from '../../services/threadStatusContext';
 import { threadChatCache, type ChatShow as Detail } from '../../services/threadChatCache';
+import { savedThreads } from '../../services/savedThreads';
 import { useThreadStatusContext } from './useThreadStatusContext';
 import { useThreadMilestones } from './useThreadMilestones';
 import { useThreadStatus, type WarmStatus } from './useThreadStatus';
@@ -272,6 +273,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   useLayoutEffect(() => {
     for (const row of overviews) if (row.state !== 'open' || row.merged_into) {
       threadChatCache.drop(row.thread_id);
+      savedThreads.drop(row.thread_id);
       if (active.current?.threadId === row.thread_id) setRead({ ...active.current });
     }
   }, [overviews, setRead]);
@@ -279,6 +281,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     epoch.current += 1;
     warm.last = undefined;
     threadChatCache.drop(threadId);
+    savedThreads.drop(threadId);
     reads.invalidateShow(threadId);
     if (retireList) onReadDenied?.(threadId);
     setRead({ threadId, reader, show: null, pages: [], unavailable: true, combinedTarget, accessDenied: denied, deniedOn: denied ? currentRefreshKey.current : undefined });
@@ -405,8 +408,8 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         onShow?.(threadId, permitted);
       } catch (error) {
         if (pageRead.current === opening ? isCurrent(version) : isShowCurrent(version, token)) {
-          // A lost answer leaves the kept messages. The next check asks again.
-          if (active.current?.show && transientReadFailure(error)) { reads.acceptShow(threadId, token); return; }
+          // A lost answer leaves the kept or saved messages. The next check asks again.
+          if ((active.current?.show || savedThreads.chat(threadId)) && transientReadFailure(error)) { reads.acceptShow(threadId, token); return; }
           rejectRead(threadId, threadReadAccessDenied(error));
           onReadFailure?.(threadId);
         }
@@ -580,7 +583,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         reads.acceptShow(id, token);
         setLinkedRefresh(undefined);
         // The first page still runs on the permission it was given.
-        if ((active.current?.show || paging()) && transientReadFailure(error)) return;
+        if ((active.current?.show || paging() || savedThreads.chat(id)) && transientReadFailure(error)) return;
         handlers.current.rejectRead(id, threadReadAccessDenied(error));
         handlers.current.onReadFailure?.(id);
       } finally {
@@ -692,13 +695,15 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         }
         if (changed || revalidated) handlers.current.onShow?.(id, show);
         if (!revalidated) handlers.current.onRefresh?.(id);
+        // Also when nothing has changed: the service has just confirmed these messages.
+        if (active.current && !active.current.needsWhole) savedThreads.hold(id, { pages: active.current.pages });
         done = true;
       } catch (error) {
         if (isCurrent(version)) {
           reads.acceptShow(id, token);
           const latest = active.current;
-          if (latest?.show && transientReadFailure(error)) {
-            if (replace || permission !== proven.current) {
+          if ((latest?.show || savedThreads.chat(id)) && transientReadFailure(error)) {
+            if (latest?.show && (replace || permission !== proven.current)) {
               const pages = ownPages(latest, false);
               if (pages !== latest.pages) setRead({ ...latest, pages, needsWhole: true, earlierRequest: undefined });
             }
@@ -812,6 +817,9 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   const status = useThreadStatus(reader.status, permitted?.thread_id, refreshKey,
     permitted && detailBinding(permitted), recheckAccess, warm);
   const authorized = permitted && selected?.show;
+  // What the service has just confirmed here is what the next start may show.
+  const confirmed = authorized && (selected.show?.chat || !selected.needsWhole) ? selected : undefined;
+  useEffect(() => { if (confirmed) savedThreads.hold(confirmed.threadId, { chat: confirmed.show?.chat, pages: confirmed.pages }); }, [confirmed]);
   const milestones = useThreadMilestones(reader.milestones, authorized ? selected?.threadId : undefined, status.scope, milestoneRefresh, recheckAccess);
   milestonesFailed.current = !!milestones.failed;
   const context = useThreadStatusContext(reader, authorized ? selected?.show ?? null : null, status.scope, milestones.entries, milestoneRefresh, recheckAccess, rejectRead);
@@ -827,6 +835,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       const id = managing.thread_id;
       await reader.manage!.archive(id, shownLead(managing));
       threadChatCache.drop(id);
+      savedThreads.drop(id);
       onReadDenied?.(id);
       reader.refreshOverview?.();
       if (active.current?.threadId === id) (onBack ?? (() => select(null)))();
@@ -879,6 +888,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     ...thread,
     ...decoration,
     chat: show?.chat,
+    promiseReceipts: show?.chat && show.promise_receipts,
     linkedHistory: verified && authorized && show?.chat ? {
       threadId: thread.id, scope: status.scope, refresh: linkedRefresh, timeline: reader.timeline,
     } : undefined,

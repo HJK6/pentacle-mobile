@@ -824,6 +824,36 @@ limit on saved attention as the Threads tab. A tap opens the thread's own route,
 per visit, and Back returns to the assistant. Chips do not open while disconnected. The line is
 absent when no thread is open.
 
+## Saved for the next start
+
+`src/services/savedThreads.ts` keeps one file, `saved-threads-v1/threads.json` in Library/Caches: the
+thread list (200 rows), the front desk chat and the 20 threads opened last, 50 messages each, 1 MiB in
+all with the oldest going first. After a restart or without a connection the list paints from it, and
+`SavedCover` lays the saved text over a chat until its live rows are there. It has no composer, link or
+action, and nothing of it enters the stream.
+
+- **Protection:** `ProtectedFile.swift` writes only into a file that iOS keeps encrypted while the phone is
+  locked (`NSFileProtectionComplete`), in a folder that no backup takes. When that cannot be proved, nothing
+  is saved. The simulator has no protection classes, so only a signed build can show the class.
+- **Never in it:** values shown with See or entered in a secret card, questions and their answers, waiting,
+  failed or local rows, rows of other threads, files and photos. A text whose form shows a credential is
+  replaced as a whole. One that looks like ordinary words cannot be recognised.
+- **Removed in the same step:** sign-out, refused or revoked access, another account, server or protection
+  mode of Home, a refused list. A history or thread request answered with a code that refuses the phone is
+  refused access, too. After a refusal nothing is saved before the next connection. One thread goes when it is
+  refused, closed, combined, led by another agent, missing from a complete list, or when the service answers
+  that its messages are gone or not allowed, whichever surface asked and also when nobody has opened the thread
+  since the start. Every part ends seven days after the service
+  last confirmed it, on the disk and on the screen.
+- **A removal that cannot be done yet** (the file does not go, or the locked phone does not open it) is noted
+  in `saved-threads-erase-v1` in Documents, or in the key store when that fails. It is done before the file is
+  read again. Only when the file, that note and the key store all refuse is nothing left to stop it.
+- **Not a removal:** an address or credential that cannot be read, and a file that the locked phone does not
+  open. The copy is hidden and tried again. While the address cannot be read the phone talks to the default
+  server. What that server refuses goes from the copy when it is its own. The copy of another server stays.
+- **Rollback:** a build without this module does not know the file. It has to delete `saved-threads-v1/` in
+  Library/Caches at its start.
+
 ## Ordinary thread status and sources
 
 Selected ordinary Threads details open directly on Chat. The header names the

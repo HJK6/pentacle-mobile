@@ -1,15 +1,17 @@
 import { compareTimelineKeys, timelineEntryKey, type ThreadTimelineEntry } from './threadLedger';
+import { validRevision, verifiedPlan } from './questionPlan';
 
 export type ReviewLink = { questionId: string; revisionId: string; projectId: string; happenedAt: string; title?: string };
 export type CatalogRevision = { projectId: string; revisionId: string; title?: string };
 export type RetainedReview = { title: string; screens: { id: string; title: string; uri: string; aspect: number }[] };
-export type ThreadQuestionBinding = { threadId: string; questionId: string; notificationId: string; design?: string; viewId?: string };
+export type ThreadQuestionBinding = { threadId: string; questionId: string; notificationId: string; design?: string; viewId?: string; planRevision?: string };
 export type OpenThreadQuestion = ThreadQuestionBinding & { title: string };
 
 
 // Selection may change within a revision. The current handler is resolved by prompt.answer.
 export const sameThreadQuestion = (a: ThreadQuestionBinding, b: ThreadQuestionBinding) =>
-  a.threadId === b.threadId && a.questionId === b.questionId && a.notificationId === b.notificationId && a.design === b.design;
+  a.threadId === b.threadId && a.questionId === b.questionId && a.notificationId === b.notificationId
+    && a.planRevision === b.planRevision && a.design === b.design;
 const invalidations = new Set<(link: ThreadQuestionBinding, denied: boolean) => void>();
 export function subscribeThreadReviewInvalidation(fn: (link: ThreadQuestionBinding, denied: boolean) => void) {
   invalidations.add(fn);
@@ -44,17 +46,27 @@ export function decodeOpenThreadQuestions(value: unknown, requestId: string, thr
     const card = object(envelope.card) ? envelope.card : undefined;
     const design = card?.design === undefined ? undefined : designManifest(card.design);
     if (design === null || card?.subkind === 'secret') return [];
-    return [{threadId, questionId: id, notificationId: row.notification_id, title: envelope.title, design}];
+    const link = {threadId, questionId: id, notificationId: row.notification_id, title: envelope.title, design};
+    if (!card || !Object.hasOwn(card, 'plan')) return [link];
+    if (card.kind !== 'decision' || card.v !== 1 || design || !object(card.plan)
+      || Object.keys(card.plan).length !== 1 || !validRevision(card.plan.revision)) return [];
+    return [{ ...link, planRevision: card.plan.revision }];
   });
 }
 
-export function matchesThreadQuestion(value: unknown, requestId: string, link: ThreadQuestionBinding) {
+// `listed` asks only whether the question is this thread's. An answer also needs the plan's own words,
+// which its card reads again, with Retry and Later while it cannot.
+export function matchesThreadQuestion(value: unknown, requestId: string, link: ThreadQuestionBinding, listed = false) {
   if (!object(value) || value.type !== 'prompt.status.ok' || value.request_id !== requestId || value.ok !== true || !object(value.question)) return false;
   const q = value.question;
   if (q.state !== 'open' || q.current_thread_id !== link.threadId || q.question_id !== link.questionId
     || q.notification_id !== link.notificationId || !object(q.envelope) || q.envelope.question_id !== link.questionId) return false;
   const card = object(q.envelope.card) ? q.envelope.card : undefined;
   if (card?.subkind === 'secret') return false;
+  if (link.planRevision !== undefined || card?.plan !== undefined) {
+    return !!link.planRevision && !link.design && !link.viewId
+      && (listed ? card?.kind === 'decision' : verifiedPlan(value, requestId, { ...link, planRevision: link.planRevision }) !== null);
+  }
   if (card?.design === undefined) return link.design === undefined && link.viewId === undefined;
   return designManifest(card.design) === link.design && (!link.viewId || object(card.design)
     && Array.isArray(card.design.screens) && card.design.screens.some(screen => object(screen) && screen.view_id === link.viewId));

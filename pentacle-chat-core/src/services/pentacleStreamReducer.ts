@@ -113,6 +113,18 @@ export const initialPentacleStreamState: PentacleStreamState = {
   eventContentVersionByStream: {},
 };
 
+const CURSOR_TURN_ENDS = ['turn_failed', 'interrupted', 'identity_mismatch', 'exit'];
+
+function isCursorTurnEnd(event: PentacleEvent) {
+  return event.raw?.transport === 'cursor-stream-json' && CURSOR_TURN_ENDS.includes(String(event.raw.subtype));
+}
+
+// The lines a Cursor chat always shows: its plan and each end without an answer.
+export function isCursorNotice(event: PentacleEvent) {
+  return isCursorTurnEnd(event) ||
+    (event.raw?.transport === 'cursor-stream-json' && event.raw.subtype === 'cursor_plan');
+}
+
 // Centralized end-of-turn predicate. Single source of truth for "did the
 // provider just end a turn?" Used by the reducer to transition workingByStream
 // to `phase: 'idle'`. Covers:
@@ -122,6 +134,7 @@ export const initialPentacleStreamState: PentacleStreamState = {
 //     (from pentacle/services/chat-stream/chat_streamd.py _parse_pane_events).
 //   - Any provider emitting subtype/displayRule='terminal-divider' or
 //     'activity:turn-summary' in raw.
+//   - Cursor: also the notices of a turn that ended without an answer.
 export function isSystemEndOfTurnEvent(event: PentacleEvent | null | undefined) {
   if (String(event?.kind || '').toUpperCase() !== 'SYSTEM') return false;
   const raw = event?.raw || {};
@@ -132,6 +145,7 @@ export function isSystemEndOfTurnEvent(event: PentacleEvent | null | undefined) 
     subtype === 'terminal-divider' ||
     displayRule === 'activity:turn-summary' ||
     displayRule === 'terminal:divider' ||
+    isCursorTurnEnd(event!) ||
     isTerminalDividerText(String(event?.text || ''))
   );
 }
