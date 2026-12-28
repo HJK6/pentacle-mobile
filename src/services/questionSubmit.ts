@@ -7,7 +7,9 @@ import {
   type DurableQuestionCardModel,
   type DurableQuestionItemModel,
 } from './agentQuestionNotifications';
-import type { usePentacleStreamActions } from './pentacleStream';
+import { getPentacleStreamState, type usePentacleStreamActions } from './pentacleStream';
+import { hasPlan, PLAN_CHANGED, PLAN_UNAVAILABLE, planRevisionOf } from './questionPlan';
+import { readQuestionPlan } from './readQuestionPlan';
 
 // One open question on a chat: a durable agent-question notification, or a legacy
 // keyed session question. Shared by the Chats rows and the Questions overlay
@@ -18,6 +20,7 @@ export type SmartQuestionAction =
 
 export type QuestionSubmission = {
   thread?: import('./threadStatusContext').ThreadQuestionBinding;
+  planCurrent?: () => boolean;
   action: SmartQuestionAction;
   answers: MobileQuestionAnswer[];
   items?: DurableQuestionItemModel[];
@@ -61,6 +64,18 @@ export async function submitQuestionSubmission(
     for (const [index, answer] of submission.answers.entries()) {
       const item = submission.items?.[index] || action.model.items[index];
       if (!item) throw new Error('Question is missing its durable resolver identity.');
+      const planRevision = planRevisionOf(item.question);
+      if (hasPlan(item.question)) {
+        if (!planRevision || !item.questionId || !action.id) throw new Error(PLAN_UNAVAILABLE);
+        // Only the still-mounted card with an already verified read may queue offline.
+        // A fresh denial never falls through to the offline path.
+        if (getPentacleStreamState().connected !== false || !submission.planCurrent) {
+          await readQuestionPlan({ questionId: item.questionId, notificationId: action.id, planRevision,
+            threadId: submission.thread?.threadId });
+        }
+        if ((submission.planCurrent && !submission.planCurrent())
+          || !getPentacleStreamState().notifications.includes(action.model.notification)) throw new Error(PLAN_UNAVAILABLE);
+      }
       const resolution = buildDurableQuestionResolution(action.model, item, answer);
       const optimisticId = actions.beginOptimisticQuestionAnswer({
         streamId,
@@ -83,6 +98,7 @@ export async function submitQuestionSubmission(
         await actions.answerPrompt({
           ...(submission.thread && {thread: submission.thread}),
           questionId: item.questionId,
+          ...(planRevision && { planRevision, notificationId: action.id, optimisticId }),
           ...(resolution.selections ? { selections: resolution.selections } : {}),
           ...(resolution.text || resolution.custom_text || resolution.note
             ? { text: resolution.text || resolution.custom_text || resolution.note }
@@ -92,6 +108,11 @@ export async function submitQuestionSubmission(
       } catch (error) {
         actions.discardOptimisticQuestionAnswer(optimisticId);
         if (String((error as { errorCode?: string })?.errorCode || '')) hooks.onDurableAnswerRejected?.();
+        if (planRevision) {
+          const code = (error as { errorCode?: string })?.errorCode;
+          if (code === 'plan_stale') throw new Error(PLAN_CHANGED);
+          if (code) throw new Error(PLAN_UNAVAILABLE);
+        }
         throw error;
       }
     }

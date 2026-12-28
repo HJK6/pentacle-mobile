@@ -43,6 +43,7 @@ export type ReadQuestionCard = PentacleQuestionCard & {
   secret?: PentacleQuestionCardSecret;
   secret_view?: PentacleQuestionCardSecretView;
   report?: ReportReference;
+  plan?: { revision: string };
 };
 
 type Obj = Record<string, unknown>;
@@ -226,7 +227,10 @@ export function parseQuestionCard(
     if (!isObj(decline) || !keys(decline, ['label', 'value']) || decline.value !== 'not_shown' || decline.label !== 'Don’t show') return null;
     return { v: 1, kind: 'input', subkind: 'secret_view', secret_view: raw.secret_view };
   }
-  if (!keys(raw, ['v', 'kind'], ['subkind', 'recommended', 'deadline', 'blocks', 'blocks_after', 'input', 'design', 'secret', 'report'])) return null;
+  if (!keys(raw, ['v', 'kind'], ['subkind', 'recommended', 'deadline', 'blocks', 'blocks_after', 'input', 'design', 'secret', 'report', 'plan'])) return null;
+  // Notifications carry a reference only. Never source the reader from this projection.
+  if (Object.hasOwn(raw, 'plan') && (raw.kind !== 'decision' || !isObj(raw.plan)
+    || !keys(raw.plan, ['revision']) || typeof raw.plan.revision !== 'string' || !HEX64.test(raw.plan.revision))) return null;
   if (raw.v !== 1 || typeof raw.kind !== 'string' || !KINDS.includes(raw.kind as PentacleQuestionCardKind)) return null;
   const kind = raw.kind as PentacleQuestionCardKind;
   const options = question.options;

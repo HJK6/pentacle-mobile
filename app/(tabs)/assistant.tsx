@@ -1,4 +1,5 @@
 import { withTabScreen } from '../../src/components/TabScreen';
+import { withPlanFrame } from '../../src/components/questions/typed/PlanFrame';
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Keyboard, Modal, Pressable, Text, View } from 'react-native';
 import { uuid } from 'expo-modules-core';
@@ -134,4 +135,4 @@ const styles = themedStyles(({ palette }) => ({ root: { flex: 1 },
   historyBack: { color: palette.text, padding: 16 },
 }));
 
-export default withTabScreen(AssistantScreen);
+export default withTabScreen(withPlanFrame(AssistantScreen));

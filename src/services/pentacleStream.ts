@@ -9527,7 +9527,8 @@ export async function verifyThreadQuestion(thread: ThreadQuestionBinding, access
 
 async function dispatchPrompt(frame: Record<string, unknown>, id: string, thread?: ThreadQuestionBinding,
   access = thread && threadAccess(thread.threadId)) {
-  if (thread && (thread.questionId !== frame.question_id || !await verifyThreadQuestion(thread, access).catch(() => false)
+  if (thread && (thread.questionId !== frame.question_id || thread.planRevision !== frame.plan_revision
+    || !await verifyThreadQuestion(thread, access).catch(() => false)
     || !access?.current()))
     throw Object.assign(new Error('This question is no longer available in this thread.'), {errorCode: 'thread_question_changed'});
   return sendCommand<true>(frame, 'prompt-answer', {requestId: id});
@@ -9580,6 +9581,12 @@ async function dispatchOutboxAnswer(id: string, access?: ThreadAccess): Promise<
       if (code) {
         await outboxStore.update(id, (v) => ({ ...v, error: code }));
         if (e.kind === 'prompt_answer' || e.kind === 'thread_prompt_answer') {
+          if (e.frame.plan_revision && e.optimisticId) {
+            const owner = optimisticQuestionAnswers.get(e.optimisticId);
+            if (owner && owner.questionId === e.frame.question_id && owner.notificationId === e.notificationId) {
+              discardOptimisticQuestionAnswer(e.optimisticId);
+            }
+          }
           const nid =
             e.notificationId ??
             selectOptimisticQuestionAnswerIdentities(state).find(
@@ -11240,10 +11247,12 @@ export function declineSecretView(questionId: string): Promise<true> {
 }
 
 export async function answerDaemonPrompt(
-  args: { questionId: string; selections?: string[]; text?: string; thread?: ThreadQuestionBinding },
+  args: { questionId: string; selections?: string[]; text?: string; thread?: ThreadQuestionBinding;
+    planRevision?: string; notificationId?: string; optimisticId?: string },
 ): Promise<true> {
   const request_id = requestId('prompt-answer');
-  const payload = buildDaemonQuestionAnswer({ request_id, question_id: args.questionId, selections: args.selections, text: args.text });
+  const payload = buildDaemonQuestionAnswer({ request_id, question_id: args.questionId, selections: args.selections,
+    text: args.text, plan_revision: args.planRevision });
   if (process.env.EXPO_PUBLIC_HARNESS === '1' && harnessRuntime.isArmed()) {
     logTelemetry(MOBILE_TELEMETRY_EVENTS.HARNESS_UI_TRACE as Parameters<typeof logTelemetry>[0], {
       kind: 'prompt_answer_dispatched',
@@ -11257,11 +11266,13 @@ export async function answerDaemonPrompt(
   const access = args.thread && threadAccess(args.thread.threadId);
   const generation = voiceScopeGeneration;
   await outboxStore.setScope(scope);
-  const entry = {id: request_id, frame: payload, createdAt: Date.now()};
+  const entry = {id: request_id, frame: payload, createdAt: Date.now(),
+    ...(args.planRevision && args.optimisticId && { optimisticId: args.optimisticId }) };
   if (generation !== voiceScopeGeneration || outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope)) throw voiceError('auth_needed');
   await outboxStore.put(args.thread
     ? {...entry, kind: 'thread_prompt_answer', thread: args.thread, notificationId: args.thread.notificationId}
-    : {...entry, kind: 'prompt_answer', notificationId: selectOptimisticQuestionAnswerIdentities(state).find(v => v.questionId === args.questionId)?.notificationId});
+    : {...entry, kind: 'prompt_answer', notificationId: args.notificationId
+        ?? selectOptimisticQuestionAnswerIdentities(state).find(v => v.questionId === args.questionId)?.notificationId});
   if (!state.connected) return true;
   await dispatchOutboxAnswer(request_id, access); return true;
 }
