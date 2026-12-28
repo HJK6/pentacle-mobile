@@ -1595,6 +1595,7 @@ type StreamSliceOptions = {
   visibleCount?: number | 'all';
   includeDraft?: boolean;
   showToolActions?: boolean;
+  showTurnDuration?: boolean;
   earlierLocalScope?: string;
 };
 
@@ -2345,6 +2346,7 @@ function streamSliceCacheKey(streamId: string, options?: StreamSliceOptions) {
     options?.visibleCount ?? 80,
     options?.includeDraft === false ? 'nodraft' : 'draft',
     options?.showToolActions ? 'tools' : 'clean',
+    options?.showTurnDuration ? 'times' : 'notimes',
   ].join('|');
 }
 
@@ -2487,6 +2489,8 @@ export function selectStreamSlice(
     visibleCount: options.visibleCount,
     includeDraft: options.includeDraft,
     showToolActions: options.showToolActions,
+    // Turn times follow their own setting; tool actions bring every system row anyway.
+    includeTurnTimes: options.showTurnDuration,
     // Row-level render telemetry is emitted from TranscriptRow mount, not
     // from this selector. Under live composite load this selector can run once
     // per inbound event; emitting for every visible row here creates an
@@ -3125,7 +3129,7 @@ function noteChatBehind(notify = true) {
 }
 
 /** How many of the rows that wait would show as new ones, counted as the chat counts rows: not its own messages. */
-export function countWaitingRows(snapshot: PentacleStreamState, streamId: string, showToolActions?: boolean) {
+export function countWaitingRows(snapshot: PentacleStreamState, streamId: string, showToolActions?: boolean, showTurnDuration?: boolean) {
   const run = chatRuns.get(streamId);
   const session = snapshot.sessions.find((item) => item.stream_id === streamId);
   const profile = streamId === getAssistantStreamId() ? (snapshot as PhoneState).homeProfile : undefined;
@@ -3133,8 +3137,9 @@ export function countWaitingRows(snapshot: PentacleStreamState, streamId: string
     && (!profile || showHomeEvent(profile, event)) && !matchingOptimisticIdsForServerUser(event, snapshot).length);
   if (!rows?.length || !session) return 0;
   const alone = applyFetchedStreamEvents({ ...initialPentacleStreamState, sessions: [{ ...session, last_text: '' }] }, rows);
-  return selectSessionDetail(alone, streamId, { visibleCount: 'all', includeDraft: false, showToolActions, emitRenderTelemetry: false })
-    ?.transcriptItems.length ?? 0;
+  return selectSessionDetail(alone, streamId, {
+    visibleCount: 'all', includeDraft: false, showToolActions, includeTurnTimes: showTurnDuration, emitRenderTelemetry: false,
+  })?.transcriptItems.length ?? 0;
 }
 
 /** The chat's rows are gone in another way than by a cut: its next row starts it anew. */
