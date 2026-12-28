@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { peekEventsForStream, selectSessionDetail } from 'pentacle-chat-core';
+import { peekEventsForStream, selectSessionDetail, type PentacleTranscriptItem } from 'pentacle-chat-core';
 import { ASSISTANT_STREAM_ID } from './assistantIdentity';
 import * as stream from './pentacleStream';
 import { threadChatCache } from './threadChatCache';
@@ -152,12 +152,13 @@ function pageMessages(threadId: string, pages: readonly ThreadTimeline[]): Saved
 }
 
 type StreamState = ReturnType<typeof stream.getPentacleStreamState>;
+/** What the service has confirmed: no waiting, failed or local row. */
+export const confirmedRow = (row: PentacleTranscriptItem) => !row.sendState && !row.pending && !row.queuedWhileWorking && !row.id.startsWith('fallback:')
+  && (!row.optimisticId || row.correlatedDaemonSeq != null);
 function chatMessages(state: StreamState, streamId: string): SavedMessage[] {
   return (selectSessionDetail(state, streamId, { visibleCount: SAVED_MESSAGES, includeDraft: false })?.transcriptItems ?? []).flatMap(row => {
-    // Only what the service has confirmed, and only messages: no waiting, failed or local row, no question, no answer to one.
-    const confirmed = !row.sendState && !row.pending && !row.queuedWhileWorking && !row.id.startsWith('fallback:')
-      && (!row.optimisticId || row.correlatedDaemonSeq != null) && !row.notificationId && !row.replyToQuestionId;
-    return confirmed && (row.isUser || row.displayRule === 'bubble:assistant') && row.text.trim()
+    // Only messages: no question, no answer to one.
+    return confirmedRow(row) && !row.notificationId && !row.replyToQuestionId && (row.isUser || row.displayRule === 'bubble:assistant') && row.text.trim()
       ? [{ mine: row.isUser, at: when(row.timestamp), text: plain(row.text, SAVED_TEXT) }] : [];
   });
 }
@@ -487,6 +488,8 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
       watch();
       if (io.owed() === 'all') { removeFile(); if (off) return; }
       if (next === scope && (saved || locked)) return;
+      // Nobody else may have looked at the list yet, and then the list itself does not hear of another account.
+      if ((next ?? undefined) !== scope) list.expire();
       scope = next ?? undefined;
       erase(next === null);
       locked = false;

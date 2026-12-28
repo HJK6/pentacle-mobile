@@ -116,6 +116,17 @@ test('a start without a credential, or with another account or server, deletes i
   }
 });
 
+test('another person who pairs before any list was on screen finds none of the titles in memory', async () => {
+  await used();
+  await again();
+  expect(app.list.snapshot().saved?.rows.length).toBeGreaterThan(0);
+  mockKeychain.set(TOKEN, envelope('223e4567-e89b-12d3-a456-426614174000'));
+  await app.hook.reloadPentacleToken();
+  await flush();
+  expect(app.list.snapshot().saved).toBeNull();
+  nothing();
+});
+
 test.each([TOKEN, WS_URL])('while %s cannot be read the copy is hidden and stays', async key => {
   await used();
   mockKeyFailures.add(key);
