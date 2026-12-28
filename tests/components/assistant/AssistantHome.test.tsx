@@ -10,6 +10,7 @@ import { usePentacleStreamActions, usePentacleStreamSelectorWhen } from '../../.
 import { useUserPreference } from '../../../src/services/userPreferences';
 import { questionCardStore } from '../../../src/components/questions/questionCardStore';
 import { FlatList, StyleSheet } from 'react-native';
+import * as summaries from '../../../src/components/chat/MessageSummary';
 import { SessionScreen } from '../../../app/pentacle/session/[streamId]';
 import type { PentacleSessionSummary, PentacleStreamState } from 'pentacle-chat-core';
 import { legacyQuestion } from '../../questions/fixtures';
@@ -530,6 +531,29 @@ test.each([
     expect(scroll).not.toHaveBeenCalled();
     expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
   } finally { scroll.mockRestore(); }
+});
+
+test('the strip behind the arrow tells the summaries how much of the lower edge it covers', async () => {
+  mockState = { ...mockState, events: [{ daemon_seq: 1, stream_id: STREAM_ID, host: 'hostc', provider: 'claude',
+    session_id: 'assistant', session_name: 'assistant', kind: 'ASSIST',
+    timestamp: '2026-05-16T12:00:00Z', text: 'A reply', publish_kind: 'prose' }] };
+  const held = jest.spyOn(summaries, 'useSummaryScroll');
+  render(<AssistantScreen />);
+  await act(async () => { jest.advanceTimersByTime(300); });
+  const cover = jest.spyOn(held.mock.results.at(-1)!.value.scroll, 'cover');
+  const scrollTo = (y: number) => act(() => {
+    const list = screen.UNSAFE_getAllByType(FlatList).find(view => view.props.testID === 'transcript-list')!.props;
+    const event = { nativeEvent: { contentOffset: { x: 0, y } } };
+    list.onScrollBeginDrag(event);
+    list.onScroll(event);
+    list.onScrollEndDrag(event);
+  });
+  scrollTo(420);
+  fireEvent(screen.getByTestId('new-messages-strip'), 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 46 } } });
+  expect(cover).toHaveBeenLastCalledWith(46);
+  scrollTo(0);
+  expect(screen.queryByTestId('new-messages-strip')).toBeNull();
+  expect(cover).toHaveBeenLastCalledWith(0);
 });
 
 test('an ordinary session never accepts an embedded bottom item', async () => {

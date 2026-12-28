@@ -5942,6 +5942,8 @@ function ChatViewport({
   const settleReturn = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const measuredOffset = useRef(0);
   const { scroll: summaryScroll, spacer: summarySpacer } = useSummaryScroll(transcriptRef, measuredOffset, isAtBottomRef, NEAR_BOTTOM_OFFSET, setAtBottom);
+  const stripShown = !inspecting && !isAtBottom;
+  useEffect(() => { if (!stripShown) summaryScroll.cover(0); }, [stripShown, summaryScroll]);
   const { revealCard, cancelCard } = scroll;
   useEffect(() => {
     if (!homeQuestions || !isFocused || inspecting || threadDeck) return;
@@ -6201,7 +6203,7 @@ function ChatViewport({
           </ReadingHistory.Provider>
         )}
         {streamId && <CopyConfirmationToast streamId={streamId} targetId={copiedTargetId} />}
-        {!inspecting && !isAtBottom ? (
+        {stripShown ? (
           // One-tap scroll-to-bottom shown whenever the user has scrolled up.
           // When new messages have arrived while scrolled up, it also shows a
           // minimal unread count; otherwise it is just the jump-to-latest arrow.
@@ -6211,6 +6213,7 @@ function ChatViewport({
             style={[styles.newMessagesStrip, { backgroundColor: chrome.header, bottom: composerHeight + keyboardHeight },
               readOnly && { bottom: 0, paddingBottom: insets.bottom + 8 }]}
             pointerEvents="box-none"
+            onLayout={event => summaryScroll.cover(event.nativeEvent.layout.height)}
             testID="new-messages-strip"
           >
             <Pressable

@@ -22,6 +22,8 @@ export type SummaryScroll = {
   /** Move the transcript so that a bubble's top stays where it was. */
   shift: (dy: number) => void;
   onScroll: (listener: () => void) => () => void;
+  /** How much of the lower edge the strip behind the arrow button covers. */
+  cover: (height: number) => void;
   /** The lower edge of the visible transcript, in window coordinates. */
   bottom: (done: (y: number) => void) => void;
 };
@@ -44,6 +46,7 @@ export function useSummaryScroll(list: RefObject<List | null>, offset: MutableRe
     let generation = 0;
     let onResize: (() => void) | undefined;
     let wasFollowing = following.current;
+    let covered = 0;
     const cancel = () => { generation++; onResize = undefined; size.current.target = null; };
     const go = (next: number) => list.current?.scrollToOffset({ offset: next, animated: false });
     return {
@@ -83,9 +86,14 @@ export function useSummaryScroll(list: RefObject<List | null>, offset: MutableRe
       },
       onScroll: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       emit: () => listeners.forEach(listener => listener()),
+      cover: (height: number) => {
+        if (height === covered) return;
+        covered = height;
+        listeners.forEach(listener => listener());
+      },
       bottom: (done: (y: number) => void) => {
         const view = (list.current as unknown as { getNativeScrollRef?: () => Measured | null } | null)?.getNativeScrollRef?.();
-        view?.measureInWindow?.((_x, y, _width, height) => done(y + height));
+        view?.measureInWindow?.((_x, y, _width, height) => done(y + height - covered));
       },
     };
   }, [list, offset, following, nearBottom, landed]);
