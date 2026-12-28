@@ -9,6 +9,7 @@ const mockData = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.js
 const mockSocket = { ready: true, socketGeneration: 1, scopeGeneration: 1 };
 const mockRead = jest.fn();
 const mockFetchBlob = jest.fn();
+const mockCheckins = jest.fn(async () => ({ checkins: [] as object[] }));
 let mockLaneInventory: { lanes: { lane_id: string; title: string }[] } | null = null;
 let mockUuid = 0;
 const mockBind = jest.fn(async (): Promise<unknown> => ({ isCurrent: () => false }));
@@ -19,6 +20,7 @@ jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true, useNavigation: () => ({}) }));
 jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => String(++mockUuid) } }));
 jest.mock('../src/services/pentacleStream', () => ({
+  observePentacleStream: () => () => {}, readPromiseCheckins: () => mockCheckins(),
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
   subscribeAssistantOriginsChanged: () => () => {},
   usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: any) => unknown) => select({ sessions: [], notifications: [], workLanes: mockLaneInventory }), useThreadLaneInventoryCurrent: () => mockLaneInventory !== null,
@@ -1405,4 +1407,24 @@ test.each(['direct_message', 'direct_reply'] as const)('combined Status follows 
     expect(jump).toHaveBeenCalledTimes(1);
     expect(readSource).not.toHaveBeenCalled();
   } finally { live.mockRestore(); }
+});
+
+test('the visible receipt owns both the localized time and the overdue badge', async () => {
+  const entry = mockData.timeline.entries[0];
+  const id = JSON.stringify([entry.subject_kind, entry.subject_id, entry.subject_stream]);
+  mockCheckins.mockResolvedValueOnce({checkins:[{publication_key:entry.subject_id, overdue:true}]});
+  await open('Fixture thread waiting\n\nNext update by 2026-12-20T03:01:00Z');
+  const row = within(await screen.findByTestId('transcript-row-' + id));
+  expect(await row.findByText('Overdue')).toBeTruthy();
+  expect(row.getByTestId('check-in-' + id)).toBeTruthy();
+  const card = within(row.getByTestId('message-card-' + id));
+  const clock = new Intl.DateTimeFormat('en-US', {hour:'numeric',minute:'2-digit',hour12:true,
+    timeZoneName:'short'}).format(new Date('2026-12-20T03:01:00Z')).replace(/\s+/g, ' ');
+  expect(card.getByText(/Fixture thread waiting/)).toBeTruthy();
+  expect(card.getByText('Next update by ' + clock)).toBeTruthy();
+  expect(screen.getAllByText('Overdue')).toHaveLength(1);
+  const adjacent = screen.getAllByTestId(/^transcript-row-/).filter(node => node.props.testID !== 'transcript-row-' + id);
+  expect(adjacent).toHaveLength(1);
+  expect(within(adjacent[0]).queryByText('Overdue')).toBeNull();
+  expect(within(adjacent[0]).queryByText('Next update by ' + clock)).toBeNull();
 });

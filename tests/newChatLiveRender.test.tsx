@@ -1,6 +1,6 @@
 import React from 'react';
 import { ConnectedChat } from '../src/components/threads/ThreadChat';
-import { act, render, screen } from '@testing-library/react-native';
+import { act, render, screen, within } from '@testing-library/react-native';
 
 import SessionScreen from '../app/pentacle/session/[streamId]';
 import usePentacleToken from '../src/hooks/usePentacleToken';
@@ -161,6 +161,23 @@ async function seedSpawnedSession(provider: 'claude' | 'codex') {
   return socket;
 }
 
+/** A signed-in phone and the ready session a thread is bound to. */
+function connectBound(provider: 'claude' | 'codex', name: string) {
+  const fixture = { client_kind: 'pentacle-mobile', credential_id: '123e4567-e89b-12d3-a456-426614174002',
+    proof_key: Buffer.alloc(32, 7).toString('base64url'), version: 2 };
+  stream.setPentacleAuthToken('pentacle-auth-v2:' + Buffer.from(JSON.stringify(fixture)).toString('base64url'));
+  cleanupFns.push(() => stream.setPentacleAuthToken(null));
+  cleanupFns.push(stream.subscribePentacleStream(jest.fn()));
+  act(() => { jest.advanceTimersByTime(0); });
+  const socket = latestSocket();
+  socket.open();
+  socket.message({type:'welcome', auth:{operator:{protocol_version:2, scheme:'hmac-sha256-v2',
+    nonce:'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8', expires_at: Date.now()/1000 + 10}}});
+  const row = { ...session(provider), stream_id: 'hostc:' + provider + ':' + name, session_name: name,
+    bootstrap_state: 'ready', session_generation: 'target' };
+  return { socket, row };
+}
+
 beforeEach(() => {
   jest.useFakeTimers({ now: new Date('2026-05-13T12:00:00.000Z') });
   MockWebSocket.instances = [];
@@ -212,6 +229,142 @@ describe.each(['claude', 'codex'] as const)('new-chat live render for %s', (prov
     expect(screen.queryByTestId('composer-input')).toBeNull();
     expect(mockRouterPush).not.toHaveBeenCalled();
     expect(mockRouterReplace).not.toHaveBeenCalled();
+  });
+
+  test('a promise on the bound Chat stays on its one publication until the active generation changes', async () => {
+    const { socket, row } = connectBound(provider, 'check');
+    const binding = { threadId: 'thr-check', stream_id: row.stream_id, generation: row.session_generation };
+    const snapshot = async (generation: string) => act(async () => {
+      socket.message({type:'snapshot', sessions:[{...row, session_generation: generation}], events:[]});
+    });
+    const mounted = render(<ConnectedChat binding={binding} header={null} />);
+    await snapshot('target');
+    expect(stream.voiceTransportSnapshot().ready).toBe(true);
+    const key = 'thread-post:thr-check:link';
+    const text = 'Link will follow. Next update by 2030-01-01T10:00:00.123456Z';
+    const event = { stream_id: row.stream_id, message_id: 'publication:' + key,
+      kind: 'ASSIST_TEXT', provider: 'composite', publish_kind: 'prose', timestamp: '2026-05-13T12:00:01.000Z',
+      text, daemon_seq: provider === 'claude' ? 76 : 176, raw: { assistant_composite: true, publish_kind: 'prose' } };
+    await act(async () => socket.message({type: 'chat.event', event}));
+    const local = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', hour12: true,
+      timeZoneName: 'short' }).format(new Date('2030-01-01T10:00:00Z')).replace(/\s+/g, ' ');
+    const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date('2030-01-01T10:00:00Z'));
+    const displayed = 'Link will follow. Next update by ' + day + ', ' + local;
+    expect(screen.getByTestId('message-card-' + event.daemon_seq)).toBeTruthy();
+    expect(screen.getAllByText(displayed)).toHaveLength(1);
+    const reads = socket.sent.map(raw => JSON.parse(raw)).filter(f => f.type === 'assistant.owed.checkins');
+    expect(reads).toEqual([expect.objectContaining({thread_id: 'thr-check'})]);
+    await act(async () => socket.message({type: 'assistant.owed.checkins.ok', request_id: reads[0].request_id,
+      as_of: '2030-01-01T10:00:00Z', checkins: [{publication_key: key, overdue: true, due_at: '2030-01-01T10:00:00Z'}]}));
+    expect(screen.getAllByText('Overdue')).toHaveLength(1);
+    const update = { thread_id: 'thr-check', publication_key: 'thread-post:thr-check:delay',
+      author: 'fixture:successor', timestamp: '2026-05-13T12:01:00.000Z', text: 'Successor delay' };
+    const result = { ...update, timestamp: '2026-05-13T12:02:00.000Z',
+      publication_key: 'thread-post:thr-check:done', text: 'Successor result' };
+    mounted.rerender(<ConnectedChat binding={binding} header={null}
+      promiseReceipts={[update, update, {...update, thread_id: 'other', publication_key: 'wrong', text: 'Other thread'}]} />);
+    expect(screen.getAllByText('Successor delay')).toHaveLength(1);
+    expect(screen.queryByText('Other thread')).toBeNull();
+    const latest = () => socket.sent.map(raw => JSON.parse(raw)).filter(f => f.type === 'assistant.owed.checkins').at(-1);
+    expect(latest().request_id).not.toEqual(reads[0].request_id);
+    await act(async () => socket.message({type: 'assistant.owed.checkins.ok', request_id: latest().request_id,
+      as_of: '2030-01-01T11:00:00Z', checkins: [{publication_key: update.publication_key,
+        overdue: true, due_at: '2030-01-01T10:00:00Z'}]}));
+    expect(screen.getAllByText('Overdue')).toHaveLength(1);
+    const delayed = within(screen.getByTestId('transcript-row-thread-receipt:' + update.publication_key));
+    expect(delayed.getByText('Overdue')).toBeTruthy();
+    expect(delayed.getByText('Successor delay')).toBeTruthy();
+    mounted.rerender(<ConnectedChat binding={binding} header={null} promiseReceipts={[update, result]} />);
+    await act(async () => socket.message({type: 'assistant.owed.checkins.ok', request_id: latest().request_id,
+      as_of: '2030-01-01T12:00:00Z', checkins: []}));
+    expect(screen.getAllByText('Successor result')).toHaveLength(1);
+    expect(screen.getAllByText(displayed)).toHaveLength(1);
+    expect(screen.queryByText('Overdue')).toBeNull();
+    expect(screen.getByTestId('composer-input')).toBeTruthy();
+    expect(socket.sent.map(raw => JSON.parse(raw).type)).not.toContain('send');
+    await snapshot('replaced');
+    expect(screen.queryByText('Overdue')).toBeNull();
+    expect(screen.queryByText(displayed)).toBeNull();
+    expect(screen.queryByText('Successor delay')).toBeNull();
+    expect(screen.queryByText('Successor result')).toBeNull();
+  });
+
+  test('thread-only promise updates show in a bound Chat without messages of its own', async () => {
+    const { socket, row } = connectBound(provider, 'quiet');
+    const binding = { threadId: 'thr-quiet', stream_id: row.stream_id, generation: row.session_generation };
+    const sent = (type: string) => socket.sent.map(raw => JSON.parse(raw)).filter(frame => frame.type === type);
+    const answer = (checkins: object[]) => act(async () => socket.message({ type: 'assistant.owed.checkins.ok',
+      request_id: sent('assistant.owed.checkins').at(-1).request_id, as_of: '2026-05-13T12:30:00Z', checkins }));
+    const other = { thread_id: 'other', publication_key: 'thread-post:other:due', author: 'fixture:lead',
+      timestamp: '2026-05-13T12:01:00.000Z', text: 'Other thread' };
+    const due = { ...other, thread_id: 'thr-quiet', publication_key: 'thread-post:thr-quiet:due', text: 'Link will follow' };
+    const final = { ...due, publication_key: 'thread-post:thr-quiet:done', author: 'fixture:successor',
+      timestamp: '2026-05-13T12:31:00.000Z', text: 'Here is the link' };
+    const mounted = render(<ConnectedChat binding={binding} header={null} promiseReceipts={[other]} />);
+    await act(async () => { socket.message({ type: 'snapshot', sessions: [row], events: [] }); });
+    await act(async () => { jest.advanceTimersByTime(1_000); });
+    for (const frame of sent('request_stream_events')) await act(async () => socket.message({ type: 'request_stream_events.ok',
+      request_id: frame.request_id, stream_id: row.stream_id, events: [], complete: true }));
+    await act(async () => { jest.advanceTimersByTime(1_000); });
+    expect(screen.getByText('No messages yet.')).toBeTruthy();
+    expect(screen.queryByText('Other thread')).toBeNull();
+
+    mounted.rerender(<ConnectedChat binding={binding} header={null} promiseReceipts={[due]} />);
+    await answer([{ publication_key: due.publication_key, overdue: true, due_at: '2026-05-13T12:20:00Z' }]);
+    expect(screen.getAllByText('Link will follow')).toHaveLength(1);
+    expect(screen.getAllByText('Overdue')).toHaveLength(1);
+    expect(screen.queryByText('No messages yet.')).toBeNull();
+
+    mounted.rerender(<ConnectedChat binding={binding} header={null} promiseReceipts={[due, final]} />);
+    await answer([]);
+    expect(screen.getAllByText('Link will follow')).toHaveLength(1);
+    expect(screen.getAllByText('Here is the link')).toHaveLength(1);
+    expect(screen.queryByText('Overdue')).toBeNull();
+    expect(screen.queryByText('No messages yet.')).toBeNull();
+  });
+
+  test.each([
+    ['loading', 'LOADING CHAT…'],
+    ['offline', 'Offline. Reconnect to load this chat.'],
+    ['error', 'Could not load this chat.'],
+  ])('a promise update leaves the %s state of a bound Chat in place', async (state, words) => {
+    const { socket, row } = connectBound(provider, state);
+    const binding = { threadId: 'thr-' + state, stream_id: row.stream_id, generation: row.session_generation };
+    const update = { thread_id: binding.threadId, publication_key: 'thread-post:' + binding.threadId, author: 'fixture:lead',
+      timestamp: '2026-05-13T12:01:00.000Z', text: 'Link will follow' };
+    render(<ConnectedChat binding={binding} header={null} promiseReceipts={[update]} />);
+    await act(async () => { socket.message({ type: 'snapshot', sessions: [row], events: [] }); });
+    await act(async () => { jest.advanceTimersByTime(1_000); });
+    const reads = socket.sent.map(raw => JSON.parse(raw)).filter(frame => frame.type === 'request_stream_events');
+    expect(reads.length).toBeGreaterThan(0);
+    if (state === 'offline') await act(async () => { socket.close(); });
+    if (state === 'error') for (const { request_id } of reads) await act(async () => socket.message({
+      type: 'request_stream_events.error', request_id, error_code: 'internal_error' }));
+    expect(screen.getByText(words)).toBeTruthy();
+    expect(screen.queryAllByLabelText('Retry loading chat')).toHaveLength(state === 'error' ? 1 : 0);
+    expect(screen.queryByText('Link will follow')).toBeNull();
+  });
+
+  test('a thread-only update that starts a minute shows its clock beside unchanged native clocks', async () => {
+    const { socket, row } = connectBound(provider, 'clocks');
+    const binding = { threadId: 'thr-clocks', stream_id: row.stream_id, generation: row.session_generation };
+    const receipt = (key: string, timestamp: string) => ({ thread_id: 'thr-clocks', publication_key: key, author: 'fixture:lead', timestamp, text: key });
+    const mounted = render(<ConnectedChat binding={binding} header={null} />);
+    await act(async () => { socket.message({ type: 'snapshot', sessions: [row], events: [] }); });
+    const first = provider === 'claude' ? 86 : 186;
+    for (const [index, timestamp] of ['2026-05-13T12:00:01.000Z', '2026-05-13T13:05:01.000Z'].entries())
+      await act(async () => socket.message({ type: 'chat.event', event: { ...assistEvent(provider), stream_id: row.stream_id,
+        session_id: 'clocks', session_name: 'clocks', daemon_seq: first + index, timestamp, text: 'native ' + index } }));
+    await act(async () => { jest.advanceTimersByTime(1_000); });
+    const clocks = () => [...screen.getByTestId('transcript-list').props.data].reverse()
+      .map(({ text, timestampLabel }: { text: string; timestampLabel: string }) => [text, timestampLabel]);
+    const clock = (time: string) => new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const native = clocks();
+    expect(native).toEqual([['native 0', clock('2026-05-13T12:00:00Z')], ['native 1', clock('2026-05-13T13:05:00Z')]]);
+    mounted.rerender(<ConnectedChat binding={binding} header={null} promiseReceipts={[
+      receipt('same minute', '2026-05-13T12:00:30.000Z'), receipt('an hour later', '2026-05-13T13:00:10.000Z'),
+      receipt('with it', '2026-05-13T13:00:40.000Z')]} />);
+    expect(clocks()).toEqual([native[0], ['same minute', ''], ['an hour later', clock('2026-05-13T13:00:00Z')], ['with it', ''], native[1]]);
   });
 
   test('renders the first assistant event through the real stream before transcript timers flush', async () => {

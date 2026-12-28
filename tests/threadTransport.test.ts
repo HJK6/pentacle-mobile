@@ -75,6 +75,20 @@ test('earlier assistant history uses its own scoped ledger response and cursor',
   unsubscribe();
 });
 
+test('an unanswered check-in read keeps the connection', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  const read = stream.readPromiseCheckins('thread', 'thread-a').catch((error: Error) => error.message);
+  expect(socket.sent.at(-1)).toMatchObject({ type: 'assistant.owed.checkins', thread_id: 'thread-a' });
+  for (let second = 0; second < 90; second++) {
+    jest.advanceTimersByTime(1_000);
+    socket.message({ type: 'snapshot', sessions: [], events: [] });
+  }
+  expect(await read).toBe('Pentacle command timed out');
+  expect(socket.readyState).toBe(ThreadSocket.OPEN);
+  expect(ThreadSocket.instances).toHaveLength(1);
+  unsubscribe();
+});
+
 test('a refused rename or archive keeps the thread readable and reports its code', async () => {
   const { stream, socket, unsubscribe } = connect();
   const denied = jest.fn();

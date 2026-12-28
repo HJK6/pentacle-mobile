@@ -879,6 +879,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     ...thread,
     ...decoration,
     chat: show?.chat,
+    promiseReceipts: show?.chat && show.promise_receipts,
     linkedHistory: verified && authorized && show?.chat ? {
       threadId: thread.id, scope: status.scope, refresh: linkedRefresh, timeline: reader.timeline,
     } : undefined,
