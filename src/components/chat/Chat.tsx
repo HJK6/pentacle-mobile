@@ -2342,10 +2342,15 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => { leaveQuote(); return true; });
     return () => sub.remove();
   }, [quoteJump, labels, isFocused, leaveQuote, showOrigins, transcriptData]);
+  // The message of a link into this chat, until the list stands there.
+  const [linkTarget, setLinkTarget] = useState<QuoteTarget>();
   const links = useMemo(() => ({
     labels, reply:address.select,
     open: (threadId: string) => openExistingThread(threadId, router.push),
-    quote: (parent: Quote, id: string) => setQuoteJump({parent, id, offset:transcriptScrollOffsetRef.current, following:isAtBottomRef.current}),
+    quote: (parent: Quote, id: string) => {
+      setLinkTarget(undefined);
+      setQuoteJump({parent, id, offset:transcriptScrollOffsetRef.current, following:isAtBottomRef.current});
+    },
   }), [labels, router, address.select, isAtBottomRef]);
   const homeAnchor = quoteJump?.parent.messageId ?? (streamId === ASSISTANT_STREAM_ID && session?.capabilities?.protected_home_v1 === true
     && typeof params.homeMessageId === 'string' ? params.homeMessageId : undefined);
@@ -2397,7 +2402,9 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         progress.settled = true;
         setAtBottom(false);
         reader.set('walk', false);
-        transcriptRef.current.scrollToIndex({ index, viewPosition: 0.5, animated: false });
+        const done = () => setLinkTarget(current => current === target ? undefined : current);
+        const target: QuoteTarget = { id: transcriptData[index].id, landed: done, unavailable: done };
+        setLinkTarget(target);
       });
       return () => cancelAnimationFrame(frame);
     }
@@ -3131,6 +3138,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     if (!isFocused) {
       setTranscriptReady(false);
       setLoadingEarlier(false);
+      setLinkTarget(undefined);
       linkReturn.away = !isAtBottomRef.current && linkReturn.offset > NEAR_BOTTOM_OFFSET;
       linkReturn.anchor = linkReturn.away ? transcriptVisibleAnchorRef.current ?? linkReturn.partial : null;
       if (linkReturn.away) setAtBottom(false);
@@ -3753,7 +3761,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         secretViewsActive={confirmed && conversationVisible && isFocused && connectionSlice.connected && !connectionSlice.connecting
           && !questionOverlayOpen && !statusOverlayShown && !menuVisible && !renameVisible && !reportsVisible
           && !viewerGallery && !agentThreadTarget && !selectionOverlayOpen}
-        native={{ actions, quoteTarget, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
+        native={{ actions, quoteTarget: quoteTarget ?? linkTarget, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
           directChildForTranscript, ...(confirmed && { retryFromChat, discardFromChat }), onTranscriptViewableItemsChanged, threadBinding,
           openChild: child => setAgentThreadTarget({parentStreamId: streamId, parentGeneration: session?.session_generation ?? null, child}) }}
         newerLabel={newerLabel} waitingCount={waitingCount}
@@ -6044,8 +6052,8 @@ function ChatViewport({
             data={transcriptData}
             keyExtractor={(item) => item.id}
             renderItem={renderTranscriptItem}
-            onScrollToIndexFailed={({ index, averageItemLength }) => {
-              if (sourceAdapter.onIndexFailure()) return;
+            onScrollToIndexFailed={({ index, averageItemLength, highestMeasuredFrameIndex }) => {
+              if (sourceAdapter.onIndexFailure(highestMeasuredFrameIndex)) return;
               transcriptRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
             }}
             // The room above the oldest row lets a short chat hold an opened bubble's top.

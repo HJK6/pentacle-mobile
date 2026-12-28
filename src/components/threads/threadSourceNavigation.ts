@@ -8,7 +8,7 @@ import type { ThreadTimelineEntry } from '../../services/threadLedger';
 import type { OpenThreadQuestion } from '../../services/threadStatusContext';
 import { statusSourceKey, type StatusEvent, type StatusSource } from '../../services/threadStatus';
 
-export type QuoteTarget = { id: string; unavailable: () => void };
+export type QuoteTarget = { id: string; unavailable: () => void; landed?: () => void };
 export type SourceNavigator = {
   has: (source: StatusSource) => boolean;
   jump: (source: StatusSource) => Promise<boolean>;
@@ -100,7 +100,7 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
   useLayoutEffect(() => { if (!ref.current) visible.current.clear(); });
   const previousOffset = useRef<{ y: number; atBottom: boolean } | null>(null);
   const restoreTarget = useRef<number | null>(null);
-  const pending = useRef<{ id: string; retry: boolean; needsInset: boolean; placed: boolean; finish: (ok: boolean) => void } | null>(null);
+  const pending = useRef<{ id: string; retry: boolean; needsInset: boolean; placed: boolean; finish: (ok: boolean) => void; measured: (highest: number) => void } | null>(null);
   const [highlight, setHighlight] = useState<{ scope: object; id: string } | null>(null);
   const scope = navigation?.scope;
   const navigatorRef = navigation?.navigator;
@@ -110,7 +110,9 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
     pending.current?.finish(false);
     return new Promise<boolean>(resolve => {
       let frame: number, retryTimer: ReturnType<typeof setTimeout> | undefined;
-      let retries = 0;
+      let retries = 0, furthest = -1;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const wait = () => { clearTimeout(timeout); timeout = setTimeout(() => finish(false), 1500); };
       const finish = (ok: boolean) => {
         clearTimeout(timeout);
         clearTimeout(retryTimer);
@@ -134,8 +136,16 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
         if (retry && retries++ < 3 && pending.current?.finish === finish)
           retryTimer = setTimeout(attempt, 180);
       };
-      const timeout = setTimeout(() => finish(false), 1500);
-      pending.current = { id, finish, retry, needsInset: inset !== undefined, placed: inset === undefined };
+      // The list ends at the last row it has measured. As long as an attempt measures more, a far row comes nearer.
+      const measured = (highest: number) => {
+        if (furthest >= 0 && highest > furthest) {
+          retries = 0;
+          wait();
+        }
+        furthest = Math.max(furthest, highest);
+      };
+      wait();
+      pending.current = { id, finish, measured, retry, needsInset: inset !== undefined, placed: inset === undefined };
       frame = requestAnimationFrame(attempt);
     });
   }, [ref]);
@@ -143,7 +153,7 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
     if (!quote) return;
     let live = true;
     void scrollToRow(quote.id, () => live, true).then(ok => {
-      if (live && !ok) quote.unavailable();
+      if (live) (ok ? quote.landed : quote.unavailable)?.();
     });
     return () => { live = false; pending.current?.finish(false); };
   }, [quote, scrollToRow]);
@@ -231,9 +241,10 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
       const request = pending.current;
       return () => { live = false; request?.finish(false); };
     },
-    onIndexFailure: () => {
+    onIndexFailure: (highest = -1) => {
       if (!pending.current) return false;
       if (pending.current.retry) {
+        pending.current.measured(highest);
         // The estimate can reveal the row before the list has measured it.
         // Keep the saved inset pending until scrollToIndex can apply it.
         if (pending.current.needsInset) pending.current.placed = false;

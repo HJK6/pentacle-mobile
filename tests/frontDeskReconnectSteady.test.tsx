@@ -262,6 +262,29 @@ test('a link to a message that is not loaded reads at most three older pages, th
   expect(shownRows().length).toBeGreaterThan(0);
 });
 
+// Without a layout of its own the list knows no place beyond the rows it has measured, and each jump measures some more.
+test('a link to a held message far above jumps again until the list has measured that far', async () => {
+  let measured = 20;
+  const list = () => screen.UNSAFE_getAllByType(FlatList).find(view => view.props.testID === 'transcript-list')!.props;
+  const jump = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(({ index }) => {
+    if (index <= measured) return;
+    list().onScrollToIndexFailed({ index, averageItemLength: 40, highestMeasuredFrameIndex: measured });
+    measured += 15;
+  });
+  try {
+    await walkFor('row-99900', 40);
+    expect(olderReads(latestSocket())).toHaveLength(0);
+    expect(jump).toHaveBeenCalled();
+    const { index } = jump.mock.calls.at(-1)![0];
+    expect(measured).toBeGreaterThanOrEqual(index);
+    const arrived = jump.mock.calls.length;
+    act(() => { list().viewabilityConfigCallbackPairs[1].onViewableItemsChanged({
+      viewableItems: [{ item: list().data[index], index, isViewable: true }], changed: [] }); });
+    await act(async () => { jest.advanceTimersByTime(3000); });
+    expect(jump).toHaveBeenCalledTimes(arrived);
+  } finally { jump.mockRestore(); }
+});
+
 test('a reconnect does not restart a settled walk for the same link', async () => {
   const { first } = await walkFor('row-not-in-history');
   const walked = olderReads(first).length;
