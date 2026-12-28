@@ -6,6 +6,8 @@ import type { MobileQuestionDraft, MobileQuestionItem } from '../../MobileQuesti
 import { CardBlocks, CardIntro } from './TypedBlocks';
 import { CodeField, InputField } from './TypedFields';
 import TypedOptions from './TypedOptions';
+import { PlanLink } from './PlanReader';
+import type { PlanReview } from './usePlanReview';
 import ReviewCard, { type ReviewCardProps } from './ReviewCard';
 import LaterChips, { type LaterState } from './LaterChips';
 import SecretCard from './SecretCard';
@@ -28,6 +30,7 @@ export type TypedCardBodyProps = {
   // The secure decline is separate from the regular answer draft.
   onSendAnswer: (answer: MobileQuestionAnswer) => void;
   later: LaterState;
+  plan?: PlanReview | null;
   review: Omit<ReviewCardProps, 'question' | 'accent' | 'disabled' | 'testPrefix'>;
   // A secret entry card: what is typed on it lives here, never in `draft`.
   secret?: SecretEntryControls;
@@ -37,6 +40,9 @@ export type TypedCardBodyProps = {
 export default function TypedCardBody(props: TypedCardBodyProps) {
   const { question, draft, hasDraft, accent, disabled, onChange, onInputFocus, onInputBlur, onSendAnswer, later, review, secret, testPrefix } = props;
   const card = typedCardOf(question)!;
+  // Where the choices stand in the card's scroll view, for Answer in the open plan.
+  const place = React.useRef({ body: 0, choices: 0 }).current;
+  const measured = (part: Partial<typeof place>) => { Object.assign(place, part); props.plan?.onChoices(place.body + place.choices); };
   if (card.kind === 'review') {
     return <ReviewCard key={JSON.stringify([review.questionId, card.design?.revision_id])} {...review} question={question} accent={accent} disabled={disabled} testPrefix={testPrefix} />;
   }
@@ -65,16 +71,18 @@ export default function TypedCardBody(props: TypedCardBodyProps) {
   const title = question.header || question.prompt;
 
   return (
-    <View testID={`${testPrefix}-typed`} style={styles.stack}>
+    <View testID={`${testPrefix}-typed`} style={styles.stack} onLayout={props.plan ? event => measured({ body: event.nativeEvent.layout.y }) : undefined}>
       <Text testID={`${testPrefix}-prompt`} style={styles.prompt}>{title}</Text>
       <CardIntro deadline={card.deadline} body={introBody(card, question, title)} testPrefix={testPrefix} />
       <CardBlocks blocks={card.blocks} accent={accent} heading={card.kind === 'decision'} testPrefix={testPrefix} />
       {card.input && (card.input.type === 'code'
         ? <CodeField draft={draft} accent={accent} disabled={inputDisabled} placeholder={card.input.placeholder ?? 'Paste the code'} onChange={onChange} onFocus={onInputFocus} onBlur={onInputBlur} testPrefix={testPrefix} />
         : <InputField card={card} draft={draft} accent={accent} disabled={inputDisabled} onChange={onChange} onFocus={onInputFocus} onBlur={onInputBlur} testPrefix={testPrefix} />)}
+      {props.plan ? <PlanLink plan={props.plan} /> : null}
       {card.kind === 'action' && !card.input ? <LaterChips state={later} accent={accent} disabled={disabled} testPrefix={testPrefix} /> : null}
       {card.kind !== 'input' ? (
-        <TypedOptions question={question} draft={draft} hasDraft={hasDraft} accent={accent} disabled={disabled || hasValue} onChange={onChange} testPrefix={testPrefix} />
+        <TypedOptions question={question} draft={draft} hasDraft={hasDraft} accent={accent} disabled={disabled || hasValue} onChange={onChange}
+          onChoices={props.plan ? choices => measured({ choices }) : undefined} testPrefix={testPrefix} />
       ) : null}
       <CardBlocks blocks={card.blocks_after} accent={accent} heading={card.kind === 'decision'} testPrefix={`${testPrefix}-after`} />
       {placeholder ? (

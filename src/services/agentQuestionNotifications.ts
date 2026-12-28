@@ -410,7 +410,7 @@ function optionsForQuestion(question: ExtendedAgentQuestionPayload, createdAt: s
 
 // A typed question card is answered on the question deck card, where its own controls are drawn; other surfaces leave it there.
 export const isTypedQuestionModel = (model: DurableQuestionCardModel) =>
-  model.items.some((item) => !!(item.question as { typed_card?: unknown }).typed_card);
+  model.items.some((item) => !!(item.question as { typed_card?: unknown }).typed_card || Object.hasOwn(item.question, 'invalid_plan'));
 
 // The device zone the drawn texts are in. A caller that builds many models reads it once per pass.
 export function deviceTimeZone() {
@@ -473,6 +473,7 @@ function buildDurableQuestionCardModel(notification: PentacleNotification): Dura
         : questionSnoozeSupported(contractQuestion) ? { snoozed_until: contractQuestion.snoozed_until } : {}),
       min_select: 1,
       ...(card ? { typed_card: card } : {}),
+      ...(!card && rawCard && typeof rawCard === 'object' && Object.hasOwn(rawCard, 'plan') ? { invalid_plan: true } : {}),
       ...(secretKind ? { secret_kind: true } : {}),
     } as PentacleQuestion;
     return {

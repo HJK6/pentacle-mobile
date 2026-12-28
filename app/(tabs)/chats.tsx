@@ -92,6 +92,8 @@ import {
   type SmartQuestionAction,
 } from '../../src/services/questionSubmit';
 import { resetChatOpenNavigationIntents } from '../../src/services/chatOpenNavigationIntent';
+import { hasPlan } from '../../src/services/questionPlan';
+import { OpenPlanCard } from '../../src/components/questions/typed/PlanReader';
 import {
   agentQuestionSurfaceStreamId,
   agentQuestionProvider,
@@ -583,6 +585,10 @@ function questionSignature(action: SmartQuestionAction) {
   ].join('::');
 }
 
+function carriesPlan(action: SmartQuestionAction) {
+  return action.kind === 'durable' && action.model.items.some(item => hasPlan(item.question));
+}
+
 function sameSmartChatItem(item: SmartChatListItem, other: SmartChatListItem | undefined) {
   return item === other || Boolean(other &&
       item.streamId === other.streamId &&
@@ -617,6 +623,9 @@ function sameSmartChatItem(item: SmartChatListItem, other: SmartChatListItem | u
         item.isCompositeChat === other.isCompositeChat &&
         item.sessionGeneration === other.sessionGeneration &&
         item.agents === other.agents &&
+        // A refreshed notification revokes a plan read, even when its title and choices are unchanged.
+        item.openQuestions.every((action, i) => action === other.openQuestions[i]
+          || (!carriesPlan(action) && (!other.openQuestions[i] || !carriesPlan(other.openQuestions[i])))) &&
         item.openQuestions.map(questionSignature).join('\n') === other.openQuestions.map(questionSignature).join('\n') &&
         item.latestMessages.join('\n') === other.latestMessages.join('\n'));
 }
@@ -1721,7 +1730,9 @@ function QuestionPanel({
 }) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const plans = chat.openQuestions.filter(carriesPlan);
   const entries = useMemo<MobileQuestionEntry<SmartQuestionAction>[]>(() => chat.openQuestions.flatMap((action) => {
+    if (carriesPlan(action)) return [];
     const parent = questionForAction(action);
     return mobileQuestionItems(parent).map((question, itemIndex) => ({
       key: `${action.id}:${itemIndex}`,
@@ -1746,7 +1757,7 @@ function QuestionPanel({
     try {
       const submissions: QuestionSubmission[] = skipEntry && skipEntry.source.kind === 'durable'
         ? [{ action: skipEntry.source, items: [skipEntry.source.model.items[entries.filter(entry => entry.source.id === skipEntry.source.id).indexOf(skipEntry)]], answers: [{ text: QUESTION_SKIP_TEXT }] }]
-        : chat.openQuestions.map((action) => ({
+        : chat.openQuestions.filter(action => !plans.includes(action)).map((action) => ({
         action,
         ...(action.kind === 'durable' ? { items: action.model.items } : {}),
         answers: entries
@@ -1764,6 +1775,8 @@ function QuestionPanel({
 
   return (
     <View testID={`question-panel-${chat.streamId}`}>
+      {plans.map(action => action.kind === 'durable' && <OpenPlanCard key={action.id}
+        title={action.model.notification.title} notificationId={action.id} />)}
       <QuestionCardSurface
         entries={entries}
         activeIndex={clampedIndex}

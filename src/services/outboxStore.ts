@@ -92,10 +92,11 @@ export type OutboxEntry =
       kind: 'prompt_answer';
       frame: Record<string, unknown>;
       notificationId?: string;
+      optimisticId?: string;
     })
   // Older clients must leave a bound answer on disk instead of replaying it as an ordinary prompt.
   | (Base & { kind: 'thread_prompt_answer'; thread: import('./threadStatusContext').ThreadQuestionBinding;
-      frame: Record<string, unknown>; notificationId: string })
+      frame: Record<string, unknown>; notificationId: string; optimisticId?: string })
   | (Base & { kind: 'prompt_snooze'; frame: Record<string, unknown> })
   | (Base & {
       kind: 'notification_resolve';

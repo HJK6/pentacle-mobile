@@ -6,9 +6,11 @@ import { themedStyles } from '../../../constants/themes';
 import { agentQuestionSurfaceStreamId, durableQuestionCardModel, snoozedAgentQuestionUntil } from '../../services/agentQuestionNotifications';
 import { usePentacleStreamActions, usePentacleStreamSelector } from '../../services/pentacleStream';
 import { submitQuestionSubmission } from '../../services/questionSubmit';
+import { hasPlan } from '../../services/questionPlan';
 import { mobileQuestionItems, QuestionCardSurface, useMobileQuestionFlow } from '../MobileQuestions';
 
-function LaterQuestion({ notification, until }: { notification: PentacleNotification; until: string }) {
+type LaterProps = { onOpenPlan: (id: string) => void };
+function LaterQuestion({ notification, until, onOpenPlan }: LaterProps & { notification: PentacleNotification; until: string }) {
   const actions = usePentacleStreamActions();
   const [answerOpen, setAnswerOpen] = useState(false);
   const [index, setIndex] = useState(0);
@@ -24,6 +26,7 @@ function LaterQuestion({ notification, until }: { notification: PentacleNotifica
   const flow = useMobileQuestionFlow(entries);
   if (!model || !notification.question?.question_id) return null;
   const id = notification.question.question_id;
+  const plan = model.items.some(item => hasPlan(item.question));
 
   async function run(operation: () => Promise<unknown>) {
     if (working.current) return;
@@ -44,11 +47,11 @@ function LaterQuestion({ notification, until }: { notification: PentacleNotifica
         <Text style={styles.link}>Bring back now</Text>
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityState={{ expanded: answerOpen }} style={styles.button}
-        onPress={() => setAnswerOpen(value => !value)}>
+        onPress={() => plan ? onOpenPlan(notification.notification_id) : setAnswerOpen(value => !value)}>
         <Text style={styles.link}>{answerOpen ? 'Hide card' : 'Open card'}</Text>
       </Pressable>
     </View>
-    {answerOpen ? <QuestionCardSurface entries={entries} activeIndex={index} flow={flow} accent={Tokens.palette.green}
+    {answerOpen && !plan ? <QuestionCardSurface entries={entries} activeIndex={index} flow={flow} accent={Tokens.palette.green}
       submitting={busy} onIndexChange={setIndex}
       onSkip={() => { void run(() => submitQuestionSubmission(actions, agentQuestionSurfaceStreamId(notification), {
         action: { kind: 'durable', id: notification.notification_id, model },
@@ -64,7 +67,7 @@ function LaterQuestion({ notification, until }: { notification: PentacleNotifica
   </View>;
 }
 
-export default function LaterQuestionGroup() {
+export default function LaterQuestionGroup({ onOpenPlan }: LaterProps) {
   const notifications = usePentacleStreamSelector(state => state.notifications);
   const [open, setOpen] = useState(false);
   const snoozed = notifications.flatMap(notification => {
@@ -78,7 +81,7 @@ export default function LaterQuestionGroup() {
       <Text style={styles.title}>Later · {snoozed.length}</Text>
     </Pressable>
     {open ? snoozed.map(({ notification, until }) => (
-      <LaterQuestion key={notification.notification_id} notification={notification} until={until} />
+      <LaterQuestion key={notification.notification_id} notification={notification} until={until} onOpenPlan={onOpenPlan} />
     )) : null}
   </View>;
 }

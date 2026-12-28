@@ -13,6 +13,7 @@ type Props = {
   accent: string;
   disabled?: boolean;
   onChange: (draft: MobileQuestionDraft) => void;
+  onChoices?: (y: number) => void;
   testPrefix: string;
 };
 
@@ -25,7 +26,8 @@ function Marker({ on, accent, multi }: { on: boolean; accent: string; multi?: bo
 const RecommendedMark = ({ accent }: { accent: string }) => <Text style={[styles.rec, { color: accent }]}>{'  RECOMMENDED'}</Text>;
 
 // The answer area of a typed card: plain rows, grouped rows with chips, a number stepper, or picture tiles.
-export default function TypedOptions({ question, draft, hasDraft, accent, disabled, onChange, testPrefix }: Props) {
+export default function TypedOptions({ question, draft, hasDraft, accent, disabled, onChange, onChoices, testPrefix }: Props) {
+  const measure: import('react-native').ViewProps['onLayout'] = onChoices ? event => onChoices(event.nativeEvent.layout.y) : undefined;
   const card = typedCardOf(question)!;
   const options = typedOptions(question);
   const selected = typedSelection(question, draft, hasDraft);
@@ -41,7 +43,7 @@ export default function TypedOptions({ question, draft, hasDraft, accent, disabl
   if (pictured) {
     const picked = options.find((option) => selected.includes(option.index));
     return (
-      <View testID={`${testPrefix}-pictures`} style={styles.stack}>
+      <View testID={`${testPrefix}-pictures`} style={styles.stack} onLayout={measure}>
         <View style={styles.pics}>
           {options.map((option) => {
             const on = selected.includes(option.index);
@@ -76,7 +78,7 @@ export default function TypedOptions({ question, draft, hasDraft, accent, disabl
   }
 
   return (
-    <View testID={`${testPrefix}-options`} style={styles.stack}>
+    <View testID={`${testPrefix}-options`} style={styles.stack} onLayout={measure}>
       {rows.map((row) => {
         if (row.kind === 'group') {
           const active = row.options.find((option) => selected.includes(option.index));

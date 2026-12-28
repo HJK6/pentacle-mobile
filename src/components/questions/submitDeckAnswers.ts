@@ -56,6 +56,7 @@ export async function submitDeckAnswers({ actions, deck, answers }: {
         action,
         answers: [answers.get(entry.key) as MobileQuestionAnswer],
         items: [action.model.items[entry.question.index]],
+        ...(entry.planCurrent && { planCurrent: entry.planCurrent }),
         thread: entry.thread?.design ? {...entry.thread, viewId: reviewView(entry.thread.questionId, entry.thread.design)} : entry.thread,
       };
     } else {

@@ -44,6 +44,8 @@ import { consumeDesignAnswerReturn } from './designAnswerReturn';
 import VoiceAnswerBar, { VoicePageLabel } from './voice/VoiceAnswerBar';
 import { useVoiceAnswers, type RemovalGuardNavigation } from './voice/useVoiceAnswers';
 import TypedCardBody from './typed/TypedCardBody';
+import { PlanReader } from './typed/PlanReader';
+import { usePlanReview } from './typed/usePlanReview';
 import { ReportCard, ReportButtons, type ReviewControls } from './typed/ReportReview';
 import { useReportReview, type ReportDecision } from './typed/useReportReview';
 import { typedOptions } from './typed/typedAnswer';
@@ -52,7 +54,7 @@ import { KindIcon } from './typed/TypedIcons';
 import { isSecretQuestion, typedCardOf } from './typed/typedAnswer';
 import { secretCardOf, secretValues, useAppState, useSecretEntry } from './typed/secretEntry';
 import type { LaterState } from './typed/LaterChips';
-import { threadQuestionEntry } from './questionSelectors';
+import { laterPlanEntry, threadQuestionEntry } from './questionSelectors';
 import { sameThreadQuestion, type ThreadQuestionBinding } from '../../services/threadStatusContext';
 import { designDashboardHref } from '../../features/dashboards/designEmbed';
 
@@ -110,6 +112,9 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
   const actions = usePentacleStreamActions();
   const assistant = useAssistantIdentity();
   const allQuestions = usePentacleStreamSelector(selectQuestionDeck);
+  const [laterPlanId, setLaterPlanId] = useState(!embedded && !exactQuestionId ? notificationId : undefined);
+  const openedLater = usePentacleStreamSelector(state => laterPlanId ? laterPlanEntry(state, laterPlanId) : undefined,
+    (a, b) => a === b || (a?.action.kind === 'durable' && b?.action.kind === 'durable' && a.action.model === b.action.model));
   const laneQuestionKeys = usePentacleStreamSelector((state) => laneId
     ? selectQuestionDeck(state).filter((entry) => {
       const source = questionSourceLane(state, entry.streamId);
@@ -128,8 +133,9 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
       const bound = threadQuestionEntry(matches[0], threadQuestion);
       return bound ? [bound] : [];
     }
+    if (openedLater) return [...allQuestions, openedLater];
     return laneId ? allQuestions.filter((entry) => laneQuestionKeys.split('\n').includes(entry.key)) : allQuestions;
-  }, [threadDeck, allQuestions, laneId, laneQuestionKeys, exactQuestionId, notificationId, threadQuestion]);
+  }, [threadDeck, allQuestions, laneId, laneQuestionKeys, exactQuestionId, notificationId, threadQuestion, openedLater]);
   // While a send is in flight its submitted items stay pinned: each leaves the live deck the moment
   // its optimistic answer begins, and the flow would drop its draft. A failed item returns on discard
   // with its draft intact because it stayed pinned. Everything else stays live, so a question that
@@ -272,6 +278,9 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
   const onInputBlur = () => {
     if (focusedPage.current === currentKey) focusedPage.current = undefined;
   };
+  const connected = usePentacleStreamSelector((state) => state.connected);
+  const plan = usePlanReview(current, (!embedded || visibility.shown) && isFocused && appState !== 'background',
+    connected, scrollRef, embedded, cardStore);
   // A typed card is sent from its own footer, one card at a time: it never takes part in a
   // send-all, and an untouched recommendation on it is never sent from another card.
   const typedKeys = useMemo(() => new Set(deck.filter((entry) => typedCardOf(entry.question)).map((entry) => entry.key)), [deck]);
@@ -291,6 +300,11 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
   const canSkip = !!current?.questionId && !current.locked && current.action.kind === 'durable'
     && (!!onLaneDismiss || current.question.can_skip === true);
   const skip = () => { if (onLaneDismiss) dismiss(); else if (canSkip) void submit(true); };
+  const laterGroup = !embedded && !exactQuestionId && <LaterQuestionGroup onOpenPlan={id => {
+    setLaterPlanId(id);
+    setPageKey(id + ':0');
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }} />;
   const seeChat = (streamId: string) => performChatOpenNavigation(streamId, router);
   // P6 voice answers (docs/QUESTIONS_OVERLAY.md § Voice answers): one take across the durable
   // pages. Done and a confirmed discard both leave the overlay; neither answers anything.
@@ -308,6 +322,7 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
   // `review` reports that send's phases and holds its result line up before the card is let go.
   const submit = async (skip = false, only?: MobileQuestionAnswer, review?: (report: AnswerSendReport) => void): Promise<boolean> => {
     if (sending || sendingRef.current || (skip || only ? !current?.questionId || current.locked || current.action.kind !== 'durable' : sendCount === 0)) return false;
+    if ((skip || only) && plan && !plan.authorized()) return false;
     const selectedKeys = (skip || only) && current ? new Set([current.key]) : sendable;
     sendingRef.current = true;
     setSending(true);
@@ -317,15 +332,18 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
       selectedKeys.forEach((key) => { delete next[key]; });
       return next;
     });
-    const snapshot = deck;
+    const target = current && plan ? { ...current, planCurrent: plan.authorized } : current;
+    const snapshot = plan && target ? deck.map(row => row === current ? target : row) : deck;
     const answers = new Map<string, MobileQuestionAnswer>();
     flowEntries.forEach((entry) => { if (selectedKeys.has(entry.key)) answers.set(entry.key, skip ? { text: QUESTION_SKIP_TEXT } : only ?? flow.answerFor(entry)); });
     try {
-      const result = only && current
-        ? await sendOne(current, only, { report: review, hold: !!review })
+      const result = only && target
+        ? await sendOne(target, only, { report: review, hold: !!review })
         : await submitDeckAnswers({ actions, deck: snapshot, answers });
       if (!embedded && !mounted.current) return result.failed.length === 0 && result.legacyFailed.length === 0;
       if (result.failed.length > 0) {
+        const refused = result.failed.find(item => item.key === current?.key);
+        if (refused) plan?.refuse(refused.message);
         setItemErrors((previous) => ({
           ...previous,
           ...Object.fromEntries(result.failed.map((failure) => [failure.key, failure.message || FALLBACK_ERROR])),
@@ -396,7 +414,6 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
   const [laterFailure, setLaterFailure] = useState<{ key: string; message: string } | null>(null);
   const [reviewAnswered, setReviewAnswered] = useState<{ key: string; kind: 'approve' | 'answer' | ReportDecision; receipt?: string; phase: 'sending' | 'sent'; queued?: boolean } | null>(null);
   const snoozingRef = useRef(new Set<string>());
-  const connected = usePentacleStreamSelector((state) => state.connected);
   const report = useReportReview(current?.key, current && typedCardOf(current.question)?.report,
     connected, (!embedded || visibility.shown) && isFocused && appState !== 'background', current?.questionId);
   // Tracked by question: a snooze left running on one card never locks, or reports its error on, another.
@@ -514,7 +531,7 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
         <View testID="questions-empty" style={styles.empty}>
           <Text style={styles.emptyText}>{exactQuestionId ? 'Question unavailable' : 'No questions waiting'}</Text>
         </View>
-        {!embedded && !exactQuestionId ? <ScrollView keyboardShouldPersistTaps="handled"><LaterQuestionGroup /></ScrollView> : null}
+        {laterGroup ? <ScrollView keyboardShouldPersistTaps="handled">{laterGroup}</ScrollView> : null}
         {legacyBanner}
         {voiceBar ? <View style={styles.voiceDock}>{voiceBar}</View> : null}
       </View>
@@ -526,7 +543,10 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
   const accent = typedCard ? Tokens.palette.green : current.accent;
   const entry = flowEntries[index];
   const sourceText = questionSourceText(current, assistant.name);
-  const error = itemErrors[current.key];
+  const error = plan ? (plan.error ? undefined : plan.recoveredError) : itemErrors[current.key];
+  const typedDraft = plan?.draft ?? flow.draftFor(current.key);
+  const hasTypedDraft = plan ? !!plan.draft : flow.hasDraft(current.key);
+  const changeTyped = plan?.onChange ?? ((draft: MobileQuestionDraft) => flow.setDraft(current.key, draft));
   const pendingReview = reviewAnswered?.key === current.key ? reviewAnswered : null;
   const reportControls: ReviewControls | null = report && {
     review: report, disabled: current.locked || sending || laterBusy || !!pendingReview,
@@ -589,6 +609,7 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
             ref={scrollRef}
             key={current.key}
             testID="questions-scroll"
+            scrollEnabled={!plan?.reader}
             contentContainerStyle={styles.bodyContent}
             style={embedded ? styles.cardScroll : undefined}
             nestedScrollEnabled
@@ -600,11 +621,12 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
             ) : typedCard ? (
               <TypedCardBody
                 question={current.question}
-                draft={flow.draftFor(current.key)}
-                hasDraft={flow.hasDraft(current.key)}
+                plan={plan}
+                draft={typedDraft}
+                hasDraft={hasTypedDraft}
                 accent={accent}
-                disabled={current.locked || sending || laterBusy}
-                onChange={(draft) => flow.setDraft(current.key, draft)}
+                disabled={current.locked || sending || laterBusy || (!!plan && !plan.ready)}
+                onChange={changeTyped}
                 onInputFocus={onInputFocus} onInputBlur={onInputBlur}
                 onNoteGrowth={embedded ? () => scrollRef.current?.scrollToEnd({ animated: false }) : undefined}
                 onSendAnswer={(answer) => { void sendTyped(answer); }}
@@ -637,7 +659,7 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
             )}
             {error ? <Text testID="questions-item-error" style={styles.warning}>{error}</Text> : null}
             {voicePageState ? <VoicePageLabel state={voicePageState} /> : null}
-            {!embedded && !exactQuestionId ? <LaterQuestionGroup /> : null}
+            {laterGroup}
           </ScrollView>
         </KeyboardAvoidingView>
       </Animated.View>
@@ -667,15 +689,20 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
               <ReportButtons {...reportControls} />
             </>) : <TypedFooter
               question={current.question}
-              draft={flow.draftFor(current.key)}
-              hasDraft={flow.hasDraft(current.key)}
+              draft={typedDraft}
+              hasDraft={hasTypedDraft}
+              blocked={!!plan && (!plan.ready || current.locked)}
+              later={plan && current.questionId && !current.locked && questionSnoozeSupported(current.question)
+                ? <QuestionLaterAction key={current.key} questionId={current.questionId}
+                    title={current.question.header || current.question.prompt} accent={accent} disabled={sending} />
+                : undefined}
               accent={accent}
               sending={sending || laterBusy || secretSaving}
               answered={reviewAnswered?.key === current.key}
               canSkip={canSkip}
               onSkip={() => { if (currentSecret) secret.forget(); skip(); }}
               onSend={(answer, kind) => { void sendTyped(answer, kind); }}
-              onChange={(draft) => flow.setDraft(current.key, draft)}
+              onChange={changeTyped}
               secret={currentSecret ? {
                 canSave: !current.locked && !!current.questionId && secretValues(currentSecret.secret, secret.entry.values) !== null,
                 saving: secret.entry.saving,
@@ -758,7 +785,10 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
       {currentSecret && appState !== 'active' ? <View testID="questions-secret-mask" style={styles.secretMask} /> : null}
     </Animated.View>
   );
-  return embedded ? <>{receipt}{deckView}</> : deckView;
+  return <>{embedded && receipt}{deckView}
+    {plan?.reader && <PlanReader {...plan.reader}
+      title={current.question.header || current.question.prompt} source={sourceText} />}
+  </>;
 }
 
 const styles = themedStyles(() => ({
