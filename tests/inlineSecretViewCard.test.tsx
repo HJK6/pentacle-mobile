@@ -162,6 +162,7 @@ test('a guarded reply received while inactive becomes a receipt and never reads 
   expect(read).not.toHaveBeenCalled();
   expect(releaseGuard).toHaveBeenCalledWith(reply.guardId);
   expect(screen.getByText('Shown')).toBeTruthy();
+  expect(screen.getByText(/^Shown at /)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Hide' })).toBeNull();
 });
 
@@ -225,6 +226,7 @@ test('request expiration aborts a pending gesture and a server receipt stays ine
   expect(screen.getByText(/Expired/)).toBeTruthy();
   rerender(cards([{ ...pending, status: 'shown', resolvedAt: new Date(clock).toISOString() }]));
   expect(screen.getByText('Shown')).toBeTruthy();
+  expect(screen.getByText(/^Shown at /)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'See' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Hide' })).toBeNull();
 });
@@ -296,6 +298,7 @@ test.each(['Hide', 'deadline', 'inactive', 'background', 'blur', 'disconnect', '
       appState('active');
       expect(Boolean(shown())).toBe(false);
       expect(screen.getByText('Shown')).toBeTruthy();
+      expect(screen.getByText(/^Shown on this phone at /)).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'See' })).toBeNull();
     }
   },
