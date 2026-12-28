@@ -640,16 +640,49 @@ test('a crash at publication leaves the run published with its scratch still hel
   assert.equal(entries(home, 'ScratchImages').length, 1);
 });
 
-test('jointly legacy published evidence can discard scratch and later retire evidence', () => {
-  const publishedHome = crash(LIFECYCLE_WORKER, 'publication');
-  const scratch = runWorker(LEGACY_RETIREMENT_WORKER, publishedHome, 'scratch');
-  assert.equal(scratch.status, 0, scratch.stderr || scratch.stdout);
-  assert.deepEqual(JSON.parse(scratch.stdout), { state: 'scratch_discarded', scratch: false, evidence: true });
+function imageInventory(home) {
+  return ['ScratchImages', 'EvidenceImages'].map((kind) => entries(home, kind).sort().map((name) => {
+    const { dev, ino } = fs.lstatSync(path.join(support(home), kind, name));
+    return { name, dev, ino };
+  }));
+}
 
-  const retained = lifecycle('supervisor-success');
-  const evidence = runWorker(LEGACY_RETIREMENT_WORKER, retained.home, 'evidence');
-  assert.equal(evidence.status, 0, evidence.stderr || evidence.stdout);
-  assert.deepEqual(JSON.parse(evidence.stdout), { state: 'evidence_discarded', scratch: false, evidence: false });
+function retirement(scenario, variant, expectedError) {
+  const scratch = scenario === 'scratch';
+  const home = scratch ? crash(LIFECYCLE_WORKER, 'publication') : lifecycle('supervisor-success').home;
+  const run = onlyRun(home);
+  const images = imageInventory(home);
+  assert.deepEqual(images.map((group) => group.map(({ name }) => name)), [scratch ? [run.scratch_image] : [], [run.evidence_image]]);
+  const result = runWorker(LEGACY_RETIREMENT_WORKER, home, scenario, [variant]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const { before, inputs, error } = JSON.parse(result.stdout);
+  const fixture = JSON.parse(before);
+  assert.equal(fixture.state, scratch ? 'published' : 'scratch_discarded');
+  assert.equal(fixture.gate_code_sha, undefined);
+  assert.equal(fixture.gate_code_tree_clean, undefined);
+  assert.equal(inputs, variant === 'mismatch');
+  assert.ok(run.quiet_start.gate_code_sha);
+  assert.deepEqual(fixture.quiet_start, inputs ? run.quiet_start : undefined);
+  assert.equal(error, expectedError, `${variant} ${scenario} retirement returned ${error}`);
+  if (expectedError) {
+    assert.deepEqual(fs.readFileSync(path.join(support(home), 'State', 'runs', `${run.id}.json`)), Buffer.from(before));
+    assert.deepEqual(imageInventory(home), images);
+  } else {
+    assert.equal(onlyRun(home).state, 'evidence_discarded');
+    assert.deepEqual(imageInventory(home), [[], []]);
+  }
+}
+
+test('legacy evidence without a quiet-start claim can retire after retention', () => {
+  retirement('evidence', 'legacy', null);
+});
+
+test('legacy scratch without a quiet-start claim cannot be discarded', () => {
+  retirement('scratch', 'legacy', 'GATE_CHECKS_FAILED:[{"name":"quiet-start-binding","dependencies":[],"status":"failed","error":"QUIET_START_CLAIM"}]');
+});
+
+test('mismatched quiet-start claim blocks scratch and evidence retirement', () => {
+  for (const scenario of ['scratch', 'evidence']) retirement(scenario, 'mismatch', 'AUTHORITY_QUIET_CLAIM_BINDING');
 });
 
 test('a crash at the retention decision moves nothing', () => {
