@@ -6,6 +6,8 @@ import { Fonts, MACHINE_ORDER, MACHINES, Tokens } from '@/constants/Colors';
 import { themedStyles } from '@/constants/themes';
 import ArcaneRingFrame from './ArcaneRingFrame';
 import ProviderTag from './ProviderTag';
+import { ReplacePrompt } from './threads/ReplacePrompt';
+import { agentName } from '../services/threadReplace';
 import { providerDisplayName, providerModelDisplayName } from '../services/modelDisplay';
 import type { SpawnCatalog, SpawnProvider } from '../services/pentacleStream';
 import { getHostMachineName, getSpawnAccountSettings } from '../config/local';
@@ -28,6 +30,8 @@ export type SummonMachine = {
 };
 
 type Props = {
+  // Another agent for an open thread. The sheet names the present one and takes an optional prompt.
+  replace?: { from: string; prompt: () => string; onPrompt: (text: string) => void };
   visible: boolean;
   machines: SummonMachine[];
   catalog: SpawnCatalog | null;
@@ -55,12 +59,14 @@ type Props = {
     resolutionSource: 'profile_default' | 'explicit_override';
     // Absent when the host's saved default applies.
     account?: string;
+    prompt?: string;
   }) => void | Promise<void>;
 };
 
 const GRID_COLUMNS = 3;
 
 export default function SummonModal({
+  replace,
   visible,
   machines,
   catalog,
@@ -79,6 +85,9 @@ export default function SummonModal({
 }: Props) {
   useVoiceSurface({ page_id: 'agents', title: 'Summon' }, visible, { priority: 2, bottom: 24 });
   const [selected, setSelected] = useState<SummonMachine | null>(null);
+  const [prompt, setPrompt] = useState('');
+  const [dictating, setDictating] = useState(false);
+  const storedPrompt = replace?.prompt;
   const [preferredProvider, setProvider] = useState<SpawnProvider>('codex');
   const providers = catalog ? spawnPickerProviders(catalog, allowedProviders) : [];
   const provider = providers.includes(preferredProvider) ? preferredProvider
@@ -109,7 +118,8 @@ export default function SummonModal({
       setByProvider({});
       setAccountPick({});
       releasePending();
-    }
+    } else setPrompt(storedPrompt?.() ?? '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the stored words count when the sheet opens
   }, [visible]);
 
   // The parent finished the attempt (success closes the sheet; failure surfaces submitError and
@@ -176,6 +186,7 @@ export default function SummonModal({
     selected &&
     selection &&
     !pending &&
+    !dictating &&
     !catalogLoading &&
     catalog &&
     !catalogError &&
@@ -199,9 +210,9 @@ export default function SummonModal({
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.sheet} onPress={(event) => event?.stopPropagation?.()}>
+        <Pressable style={[styles.sheet, replace && styles.replaceSheet]} onPress={(event) => event?.stopPropagation?.()}>
           <View style={styles.handle} />
-          <Text style={styles.title}>{selected ? 'Configure agent' : 'Summon'}</Text>
+          <Text style={styles.title}>{replace ? 'Swap model' : selected ? 'Configure agent' : 'Summon'}</Text>
 
           {!selected ? (
             <View style={styles.grid}>
@@ -240,7 +251,7 @@ export default function SummonModal({
               ))}
             </View>
           ) : (
-            <ScrollView contentContainerStyle={styles.providerStack}>
+            <ScrollView contentContainerStyle={styles.providerStack} keyboardShouldPersistTaps={replace && 'handled'} automaticallyAdjustKeyboardInsets={!!replace}>
               <Text style={styles.sectionLabel}>Provider</Text>
               <View style={styles.choiceRow}>
               {providers.map((candidate) => (
@@ -334,6 +345,10 @@ export default function SummonModal({
                 </>
               ) : null}
 
+              {replace && catalog && selection ? <>
+                <ReplacePrompt value={prompt} disabled={pending} setBusy={setDictating} change={text => { setPrompt(text); replace.onPrompt(text); }} />
+                {replace.from ? <Text style={styles.from}>From {replace.from}</Text> : null}
+              </> : null}
               {submitError ? <Text testID="summon-submit-error" style={styles.errorText}>{submitError}</Text> : null}
               <Pressable
                 testID="summon-submit"
@@ -352,10 +367,12 @@ export default function SummonModal({
                     resolutionSource: profileDefault && profileDefault[0] === selection.model && profileDefault[1] === selection.effort
                       ? 'profile_default'
                       : 'explicit_override',
-                    account: accountForRequest(accounts, selected.host, provider, chosenAccount),
+                    // The present agent can run on any account, so a replacement always names the chosen one.
+                    account: replace ? chosenAccount ?? undefined : accountForRequest(accounts, selected.host, provider, chosenAccount),
+                    ...(replace && prompt.trim() && { prompt }),
                   })).catch(() => undefined).then(releasePending);
                 }}
-              ><Text style={styles.submitText}>{pending ? 'Starting…' : 'Start agent'}</Text></Pressable>
+              ><Text style={styles.submitText}>{pending ? 'Starting…' : replace ? `Swap to ${selection ? agentName(selection.model) : 'model'}` : 'Start agent'}</Text></Pressable>
               <Pressable style={styles.backButton} disabled={pending} onPress={() => { releasePending(); setAccountPick({}); setSelected(null); }}>
                 <Text style={[styles.backText, { color: selectedMeta.accent }]}>‹ back</Text>
               </Pressable>
@@ -385,6 +402,8 @@ const styles = themedStyles(() => ({
     paddingTop: 18,
     paddingBottom: 32,
   },
+  replaceSheet: { maxHeight: '92%' },
+  from: { color: Tokens.palette.muted, textAlign: 'center', fontFamily: Fonts.jetBrainsMono.medium, fontSize: 12 },
   handle: {
     width: 42,
     height: 4,

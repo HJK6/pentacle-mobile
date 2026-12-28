@@ -19,6 +19,8 @@ import { useThreadStatus, type WarmStatus } from './useThreadStatus';
 import type { ThreadStatusPage } from '../../services/threadStatus';
 import { canArchiveThread, shownLead } from '../../services/threadManage';
 import type { ThreadManage } from './ThreadMenu';
+import { canReplaceAgent, leadsByThread, readReplacement, type ReplaceChoice } from '../../services/threadReplace';
+import type { ThreadReplaceActions } from './ThreadReplace';
 import { confirmedThreadRequests, type ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** Injected fixture reads only; this component does not own a transport or credentials. */
@@ -36,7 +38,8 @@ export type FixtureThreadReader = {
   anchor?: (threadId: string, source: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>;
   status?: (threadId: string, decisions?: boolean, before?: number) => Promise<ThreadStatusPage>;
   refreshOverview?: () => void;
-  manage?: { rename: (threadId: string, title: string) => Promise<void>; archive: (threadId: string, lead: ThreadLead | null) => Promise<void> };
+  manage?: { rename: (threadId: string, title: string) => Promise<void>; archive: (threadId: string, lead: ThreadLead | null) => Promise<void>;
+    swapAgent: (threadId: string, lead: ThreadLead | null, choice: ReplaceChoice, requestId?: string) => Promise<void>; dismissReplace: (threadId: string, operationId: string) => Promise<void> };
 };
 
 function detailBinding(show: Detail) {
@@ -50,9 +53,11 @@ const NO_CONFIRMED: ReadonlySet<string> = new Set();
 // something happened, and as a whole every minute: the service orders rows by
 // when they happened, so one filed late can appear below the newest page.
 const CHECK_EVERY = 15_000;
+// While its agent changes, the thread says where that stands.
+const CHECK_REPLACEMENT_EVERY = 2_000;
 const READ_ALL_EVERY = 60_000;
 const OWN_REPLY_WAIT = 10 * 60_000;
-type Signal = 'sent' | 'changed' | 'question' | 'whole';
+type Signal = 'access' | 'sent' | 'changed' | 'question' | 'whole';
 
 // Keep the loaded boundaries while a replacement is outstanding. Messages name
 // their thread in the stream, events in the pointer. Questions name neither.
@@ -177,7 +182,12 @@ function provesResume(value: unknown, id: string, prior: ThreadLead, current: Th
 function detail(decoded: ThreadShow | null, id: string, { launch, filtered }: FixtureThreadReader,
   renew?: (chat: ThreadLead) => boolean): Detail | null | 'pending' {
   if (!decoded || (filtered && (decoded.merged_into !== null || decoded.canonical_thread_id !== id))) return null;
-  const { request_id: _requestId, ...show } = decoded;
+  const { request_id: _requestId, ...answer } = decoded;
+  // The elapsed time moves with every answer. Only the state is news.
+  const row = answer.replacement as Record<string, unknown> | undefined;
+  readReplacement(answer);
+  const show = row && 'elapsed_ms' in row ? { ...answer, replacement: { ...row, elapsed_ms: undefined } } : answer;
+  if (leadsByThread(show)) return show.merged_into === null && show.canonical_thread_id === id ? show as Detail : null;
   const chat = show.chat as Partial<ThreadLead> | null;
   const lead = show.lead as Partial<ThreadLead> | null;
   if (launch?.id === id) {
@@ -214,7 +224,7 @@ function transientReadFailure(error: unknown) {
 
 type ReadState = { combinedTarget?: string; combinedTitle?: string; threadId: string; reader: FixtureThreadReader; show: Detail | null; openingShow?: Detail; messagesReadyAt?: number; pages: ThreadTimeline[]; needsWhole?: boolean; coveredConfirmed?: ReadonlySet<string>; verifiedOn?: string | symbol; earlierRequest?: symbol; unavailable: boolean; accessDenied?: boolean; deniedOn?: string | symbol | null } | null;
 
-export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, mediaDraft, localProjectionPending = false, sendEnabled, sendPending, initialThreadId, intents, remote, onRefresh, delivery, refreshKey = 'fixture', listPending = false, listFailed = false, filingReads, listPosition, onReadDenied, chatScope }: { /** The account and protection mode an answer is kept for. Without it none is kept. */ chatScope?: string; onBack?: () => void; listPosition?: ThreadListPosition; onReadDenied?: (threadId: string) => void; filingReads?: ThreadFilingReads; refreshKey?: string | symbol | null; listPending?: boolean; listFailed?: boolean; localProjectionPending?: boolean; threads: readonly ThreadView[]; newThread?: NewThreadAction; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: LaneInventory; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; onRefresh?: (id: string) => void; delivery?: Delivery }) {
+export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, mediaDraft, localProjectionPending = false, sendEnabled, sendPending, initialThreadId, intents, remote, onRefresh, delivery, refreshKey = 'fixture', listPending = false, listFailed = false, filingReads, listPosition, onReadDenied, chatScope, onComposerChange }: { /** The account and protection mode an answer is kept for. Without it none is kept. */ chatScope?: string; onBack?: () => void; listPosition?: ThreadListPosition; onReadDenied?: (threadId: string) => void; filingReads?: ThreadFilingReads; refreshKey?: string | symbol | null; listPending?: boolean; listFailed?: boolean; localProjectionPending?: boolean; threads: readonly ThreadView[]; newThread?: NewThreadAction; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: LaneInventory; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; onRefresh?: (id: string) => void; delivery?: Delivery; onComposerChange?: (id: string, chat: ThreadLead | undefined, prior: ThreadLead | undefined) => void }) {
   const { palette } = useActiveTheme();
   const fixtureReads = useMemo(() => new ThreadFilingReads(), [reader, refreshKey]);
   const reads = filingReads ?? fixtureReads;
@@ -472,6 +482,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     let joining = reconnected;
     let away = AppState.currentState === 'background';
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const every = () => readReplacement(proven.current)?.state === 'running' ? CHECK_REPLACEMENT_EVERY : CHECK_EVERY;
     const mine = () => {
       const reading = active.current;
       return !stopped && reading?.threadId === id && reading.reader === reader
@@ -500,7 +511,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       const reading = active.current!;
       const whole = !paging() && due.all <= started;
       const extras = !joining && (whole || due.extras <= started);
-      due.check = started + CHECK_EVERY;
+      due.check = started + every();
       if (extras || whole) due.extras = started + READ_ALL_EVERY;
       // A fresh authorization check supersedes an unfinished initial show.
       if (!reading.show && !paging()) epoch.current += 1;
@@ -574,6 +585,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         handlers.current.onReadFailure?.(id);
       } finally {
         checking = false;
+        due.check = Math.min(due.check, started + every());
         if (!done && (isCurrent(version) || !active.current?.needsWhole)) {
           const retry = retryAt(started);
           if (due.newest <= retry) due.newest = retry;
@@ -708,6 +720,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     wake.current = arm;
     signalRead.current = kind => {
       const now = Date.now();
+      if (kind === 'access') { due.check = now; arm(); return; }
       due.newest = Math.min(due.newest, kind === 'sent' || kind === 'whole' ? now : Math.max(now, free));
       if (kind === 'question') due.extras = Math.min(due.extras, due.newest);
       arm();
@@ -819,6 +832,22 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       if (active.current?.threadId === id) (onBack ?? (() => select(null)))();
     },
   } : undefined;
+  const op = managing && readReplacement(managing);
+  const replace: ThreadReplaceActions | undefined = reader.manage && managing && (canReplaceAgent(managing) || (op && op.state !== 'complete')) ? {
+    op: op && op.state !== 'complete' ? op : null, canStart: canReplaceAgent(managing),
+    start: async (choice, requestId) => { await reader.manage!.swapAgent(managing.thread_id, shownLead(managing), choice, requestId); signal('access'); },
+    retry: async () => { if (op?.choice) { await reader.manage!.swapAgent(managing.thread_id, shownLead(managing), op.choice); signal('access'); } },
+    dismiss: async () => { if (op) { await reader.manage!.dismissReplace(managing.thread_id, op.id); signal('access'); } },
+  } : undefined;
+  // The words follow the composer that takes them: the agent's own chat, or the thread.
+  const faced = useRef<{ id: string; chat?: ThreadLead }>(undefined);
+  const face = authorized && selected?.show ? { id: selected.threadId, chat: selected.show.chat, replacement: !!selected.show.replacement } : undefined;
+  useEffect(() => {
+    if (!face) return;
+    const prior = faced.current;
+    faced.current = { id: face.id, chat: face.chat };
+    if (prior?.id === face.id && !!prior.chat !== !!face.chat) onComposerChange?.(face.id, face.chat, prior.chat);
+  }, [face?.id, face?.chat?.stream_id, face?.chat?.generation]);
   // A filtered-out destination exists only in the detail view. Never add it to the list or chooser.
   let visible = threads;
   const denied = selected?.unavailable && (reader.filtered || selected.accessDenied || !!selected.combinedTarget);
@@ -868,7 +897,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     pages: selected?.threadId === thread.id ? selected.pages : undefined,
     coveredConfirmed: selected?.threadId === thread.id ? selected.coveredConfirmed : undefined,
   }; });
-  return <ThreadBrowser listState={listFailed ? 'failed' : listPending ? 'loading' : undefined} onBack={onBack} listPosition={listPosition} status={reader.status && selected ? { ...status, messagesReadyAt: selected.messagesReadyAt } : undefined} milestones={milestones} statusContext={context} manage={manage}
+  return <ThreadBrowser listState={listFailed ? 'failed' : listPending ? 'loading' : undefined} onBack={onBack} listPosition={listPosition} status={reader.status && selected ? { ...status, messagesReadyAt: selected.messagesReadyAt } : undefined} milestones={milestones} statusContext={context} manage={manage} replace={replace}
     readSource={authorized && reader.anchor && selected ? async source => {
       const version = epoch.current;
       try {

@@ -17,6 +17,8 @@ export type SpawnIntentSelection = {
   // The `account` that goes on the wire, absent when the host default applies. The daemon's
   // idempotency hash covers it, so a changed account must not reuse a held key.
   account?: string;
+  // The words for a replacement. Its service hashes them with the choice.
+  prompt?: string;
 };
 
 // How the previous attempt on an intent ended, which decides whether its id may be replayed.
@@ -40,6 +42,7 @@ export function spawnIntentSignature(selection: SpawnIntentSelection): string {
     selection.effort,
     selection.catalogVersion,
     selection.account ?? '',
+    ...(selection.prompt ? [selection.prompt] : []),
   ].join('|');
 }
 

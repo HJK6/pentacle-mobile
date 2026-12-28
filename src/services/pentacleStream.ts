@@ -15,6 +15,9 @@ import { confirmedThreadRequests } from './threadTurnPresentation';
 import { invalidateThreadReview, matchesThreadQuestion, sameThreadQuestion, subscribeThreadReviewInvalidation, type ThreadQuestionBinding } from './threadStatusContext';
 import { decodeThreadList, decodeThreadShow, threadReadAccessDenied, threadShowRequest, decodeThreadAppend, decodeThreadAppendStatus, threadTimelineRequest, type ThreadLead, type ThreadShow } from './threadLedger';
 import { THREAD_ARCHIVE, THREAD_RENAME, type threadArchiveRequest, type threadRenameRequest } from './threadManage';
+import { THREAD_REPLACE, THREAD_REPLACE_DISMISS, type dismissReplaceRequest, type replaceRequest } from './threadReplace';
+
+const THREAD_CHANGES: readonly unknown[] = [THREAD_RENAME, THREAD_ARCHIVE, THREAD_REPLACE, THREAD_REPLACE_DISMISS];
 import {
   carryColdOutboxPreviews,
   earlierLocalMessageIds,
@@ -5221,7 +5224,7 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
           // still has to authorize the thread through its own show and reads.
           const homeMiss = expected === 'thread_ledger.assistant.home.resolve' && code === 'thread_not_found';
           // A refused change says nothing about reading. The next read proves that itself.
-          const change = expected === THREAD_RENAME || expected === THREAD_ARCHIVE;
+          const change = THREAD_CHANGES.includes(expected);
           if (!homeMiss && !change && pending.threadAccess && threadReadAccessDenied(error)) denyThreadAccess(pending.threadAccess);
           pending.reject(error);
         } else {
@@ -7420,7 +7423,7 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string, acc
       && type !== 'thread_ledger.assistant.home.resolve' && type !== 'thread_ledger.assistant.home.history'
       && type !== 'thread_ledger.thread.start.v2' && type !== 'thread_ledger.thread.start.status.v2'
       && type !== 'thread_ledger.thread.append.v2' && type !== 'thread_ledger.thread.append.status.v2' && type !== 'thread_ledger.thread.pending.v2'
-      && type !== THREAD_RENAME && type !== THREAD_ARCHIVE) throw new Error('Invalid thread request');
+      && !THREAD_CHANGES.includes(type)) throw new Error('Invalid thread request');
   const snapshot = voiceTransportSnapshot();
   if (!snapshot.ready) throw new Error('Thread authorization unavailable');
   if (pendingRequests.has(id)) throw new Error('Thread request ID already in use');
@@ -7495,8 +7498,8 @@ export function readThreadLedger(payload: Record<string, unknown>, id: string): 
   return threadLedgerRpc(payload, id);
 }
 
-/** Rename or archive one thread. The service checks the revision and the agent named in the request. */
-export async function manageThread(payload: ReturnType<typeof threadRenameRequest> | ReturnType<typeof threadArchiveRequest>, id: string): Promise<void> {
+/** Rename, archive or give another agent to one thread. The service checks the revision and the agent named in the request. */
+export async function manageThread(payload: ReturnType<typeof threadRenameRequest | typeof threadArchiveRequest | typeof replaceRequest | typeof dismissReplaceRequest>, id: string): Promise<void> {
   const reply = await threadLedgerRpc(payload, id) as { thread_id?: unknown };
   if (reply?.thread_id !== payload.thread_id) throw new Error('Thread request unavailable');
 }

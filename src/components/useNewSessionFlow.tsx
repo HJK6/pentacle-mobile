@@ -15,15 +15,23 @@ type SpawnSelection = {
   objective?: string;
   // The alias to put on the wire; absent when the host's saved default applies.
   account?: string;
+  prompt?: string;
+};
+
+/** The same sheet for an open thread: it asks for another agent instead of starting a session. */
+export type ReplaceFlow = {
+  from: string; prompt: () => string; onPrompt: (text: string) => void;
+  start: (choice: Omit<SpawnSelection, 'objective'> & { host: string; catalogVersion: string; idempotencyKey: string }) => Promise<void>;
 };
 
 // The one new-session flow (summon sheet, spawn catalog, idempotent spawn intent). Shared by
 // the Chats + button and the assistant home drawer's + button (docs/assistant_home_contracts.md).
 // The caller renders `modal` once and calls `start()`; a spawned session is handed to `onOpened`.
-export function useNewSessionFlow({ machines, onOpened, threadIntent }: {
+export function useNewSessionFlow({ machines, onOpened, threadIntent, replace }: {
   machines: SummonMachine[];
   onOpened: (id: string, chat?: ThreadLead) => void;
   threadIntent?: SpawnIntentKeeper;
+  replace?: ReplaceFlow;
 }) {
   const actions = usePentacleStreamActions();
   const [spawning, setSpawning] = useState<{ host: string; provider: SpawnProvider } | null>(null);
@@ -95,6 +103,7 @@ export function useNewSessionFlow({ machines, onOpened, threadIntent }: {
       effort: selection.effort,
       catalogVersion: spawnCatalog.catalog_version,
       account: selection.account,
+      ...(selection.prompt && { prompt: selection.prompt }),
     };
     try {
       const result = await executeSpawnIntent<{ id: string; chat?: ThreadLead }>(
@@ -117,10 +126,12 @@ export function useNewSessionFlow({ machines, onOpened, threadIntent }: {
             objective: selection.objective,
             idempotencyKey,
           };
+          if (replace) return replace.start({ ...launch, prompt: selection.prompt }).then(() => ({ id: '' }));
           return threadIntent ? spawnChatThread(launch) : actions.spawnSessionV2(launch).then(result => ({ id: result.session.stream_id }));
         },
       );
       setSummonVisible(false);
+      if (replace) return;
       if (result.chat) onOpenedRef.current(result.id, result.chat);
       else onOpenedRef.current(result.id);
     } catch (error) {
@@ -162,6 +173,7 @@ export function useNewSessionFlow({ machines, onOpened, threadIntent }: {
       catalog={spawnCatalog}
       catalogLoading={spawnCatalogLoading}
       catalogError={spawnCatalogError}
+      replace={replace}
       allowedProviders={threadIntent ? THREAD_SPAWN_PROVIDERS : undefined}
       accounts={accounts}
       accountsLoading={accountsLoading}
@@ -189,6 +201,7 @@ export function useNewSessionFlow({ machines, onOpened, threadIntent }: {
   return {
     start,
     spawning,
+    visible: summonVisible,
     canStart: Boolean(activeMachines.length && spawning === null),
     modal,
   };

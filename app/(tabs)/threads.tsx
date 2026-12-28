@@ -25,6 +25,9 @@ import { createThreadListPosition } from '../../src/services/threadViewModels';
 import { mergeRemoteTurns, threadTurnAccepted, type RemoteTurn } from '../../src/services/threadTurnPresentation';
 import { createThreadSendBinding, manageThread, readThreadLedger, readLatestThreadTimeline, voiceTransportSnapshot } from '../../src/services/pentacleStream';
 import { repeatsArchive, threadArchiveRequest, threadManageRefusal, threadRenameRequest } from '../../src/services/threadManage';
+import { dismissReplaceRequest, leadsByThread, replaceRequest } from '../../src/services/threadReplace';
+import { draftText, setDraft as setChatDraft } from '../../src/services/composerDrafts';
+import { moveStagedAttachments } from '../../src/services/composerAttachments';
 import type { ThreadIntentEntry, ThreadOutboxIntent } from '../../src/services/outboxStore';
 import type { ThreadReadStatus } from '../../src/services/threadSendCoordinator';
 
@@ -79,6 +82,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     pending.retire();
   }, []);
   const draftResumeIds = useRef<Record<string, string>>({});
+  const carriedDraft = useRef<{ id: string; stream: string } | null>(null);
   const [intents, setIntents] = useState<readonly ThreadIntentEntry[]>([]);
   const [localProjectionPending, setLocalProjectionPending] = useState(false);
   const [remote, setRemote] = useState<RemoteTurn[]>([]);
@@ -219,6 +223,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       },
       refreshOverview: () => { void refreshOverviewRef.current(); },
       manage: {
+        swapAgent: (id, lead, choice, requestId = newId()) => scopedRead(() => manageThread(replaceRequest(id, lead, choice), requestId)),
+        dismissReplace: (id, operationId) => scopedRead(() => manageThread(dismissReplaceRequest(id, operationId), newId())),
         rename: (id, title) => scopedRead(() => manageThread(threadRenameRequest(id, title), newId())),
         archive: async (id, lead) => {
           const show = decodeThreadShow(await read(threadShowRequest(id)), id);
@@ -351,7 +357,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   }, [updateIntents, readPending, retireInput]);
   const onShow = useCallback((id: string, show: ThreadShow | null) => {
     // A refused Chat binding must never fall back to a writable ledger composer.
-    if (selectedRef.current !== id || show?.chat || launch?.id === id) return;
+    if (selectedRef.current !== id || show?.chat || (launch?.id === id && !leadsByThread(show))) return;
     if (!show) { select(id); return; }
     const current = voiceTransportSnapshot();
     if (!current.ready) { showRef.current = null; setBinding(null); return; }
@@ -387,8 +393,16 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
         if (!next.isCurrent() || bindingRef.current !== next || selectedRef.current !== id) return;
       }
       state = next.snapshot(); if (!state) return;
-      const text = state.threadDrafts[id] ?? '';
+      let text = state.threadDrafts[id] ?? '';
       let revision = state.threadDraftRevisions?.[id];
+      const carried = carriedDraft.current?.id === id ? draftText(carriedDraft.current.stream) : '';
+      if (carried) {
+        // What was written to the replaced agent goes on here, and leaves its chat once it is kept.
+        text = [text, carried].filter(Boolean).join('\n'); revision = newId();
+        await next.setDraft(text, revision, state.threadDraftMedia?.[id]);
+        setChatDraft(carriedDraft.current!.stream, '');
+      }
+      carriedDraft.current = null;
       if (text && !revision) { revision = newId(); await next.setDraft(text, revision); }
       if (!next.isCurrent() || bindingRef.current !== next || selectedRef.current !== id) return;
       if (revision) draftRevisions.current[id] = revision;
@@ -409,6 +423,26 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       if (selection.current === generation && selectedRef.current === id && showRef.current === target) setLocalProjectionPending(false);
     });
   }, [select, reconcile, launch]);
+  // Another agent takes over: the words and photos follow the composer that takes them now.
+  const stagingKey = (id: string) => accountScope ? JSON.stringify(['thread-reply', accountScope, id]) : undefined;
+  const onComposerChange = (id: string, chat: ThreadLead | undefined, prior: ThreadLead | undefined) => {
+    if (selectedRef.current !== id) return;
+    const key = stagingKey(id);
+    if (chat) {
+      if (key) moveStagedAttachments(key, chat.stream_id, false);
+      const words = drafts[id];
+      if (!words || !bindingRef.current?.isCurrent()) return;
+      setChatDraft(chat.stream_id, current => [current, words].filter(Boolean).join('\n'));
+      edit(id, '');
+    } else if (prior) {
+      if (key) moveStagedAttachments(prior.stream_id, key, true);
+      if (!bindingRef.current?.isCurrent()) { carriedDraft.current = { id, stream: prior.stream_id }; return; }
+      const words = draftText(prior.stream_id);
+      if (!words) return;
+      edit(id, [drafts[id], words].filter(Boolean).join('\n'));
+      setChatDraft(prior.stream_id, '');
+    }
+  };
   const edit = useCallback((id: string, text: string, images = savedMedia?.attachments) => {
     const current = bindingRef.current;
     if (!current?.isCurrent() || selectedRef.current !== id) return;
@@ -653,9 +687,9 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
         ? undefined : entryId}
       newThread={opening?.spawn ? { intent, onCreated: openCreated } : undefined}
       threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent}
-      onSelection={select} onBack={onBack} onShow={onShow} onRefresh={refresh} localProjectionPending={localProjectionPending} drafts={drafts}
+      onComposerChange={onComposerChange} onSelection={select} onBack={onBack} onShow={onShow} onRefresh={refresh} localProjectionPending={localProjectionPending} drafts={drafts}
       onDraftChange={binding?.isCurrent() ? edit : undefined} intents={intents} remote={remote} onSend={send}
-      mediaDraft={{stagingKey: accountScope && selected ? JSON.stringify(['thread-reply', accountScope, selected]) : undefined,
+      mediaDraft={{stagingKey: selected ? stagingKey(selected) : undefined,
         revision: uploadRevision(), currentRevision: uploadRevision,
         enabled: recordEnabled && supportsThreadMedia(showRef.current?.show), saved: savedMedia,
         remove: index => { if (selected) edit(selected, drafts[selected] ?? '', savedMedia?.attachments?.filter((_, i) => i !== index)); }}}

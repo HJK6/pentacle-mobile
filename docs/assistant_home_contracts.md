@@ -216,6 +216,14 @@ the thread again. It repeats the same request while the thread is unchanged, and
 thread that was reopened since gets a new one. A secret shown in the conversation
 hides while the menu, the new name or the question is open, as it does behind Status.
 
+Swap model stands before Status. It opens the machine grid and the agent sheet with an
+optional prompt and sends one `thread.replace.v1`. The phone then only shows what
+`thread.show` reports, every two seconds while the change runs. Its row takes the place
+of Working above the composer and counts from the service's start time. Messages sent
+meanwhile are saved on the thread and wait for the new agent. The draft and its photos
+follow the composer between the agent's chat and the thread. A failed change offers Try
+again and ×. The button needs `replacement_protocol: "thread_replace_v1"`.
+
 ## Answering questions
 
 Approved embedded-card design: `mobile/Pentacle Questions Embedded.html`, version 11, frames 01–02.

@@ -8,6 +8,15 @@ import { Icon } from './ThreadList';
 
 export type ThreadManage = { canDelete: boolean; rename: (title: string) => Promise<void>; archive: () => Promise<void> };
 
+/** Says while something of the thread's header lies over its conversation. */
+export function useCover(covered: boolean, onCover: (covered: boolean) => void) {
+  useEffect(() => {
+    if (!covered) return;
+    onCover(true);
+    return () => onCover(false);
+  }, [covered, onCover]);
+}
+
 /** Rename and Delete of the open thread. The caller owns the requests, leaves the thread once it is archived
  * and hides what may not be read behind the menu, the name and the question. */
 export function ThreadMenu({ title, manage, onCover }: { title: string; manage: ThreadManage; onCover: (covered: boolean) => void }) {
@@ -17,12 +26,7 @@ export function ThreadMenu({ title, manage, onCover }: { title: string; manage: 
   const [renaming, setRenaming] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
-  const covered = menu || renaming !== null || asking;
-  useEffect(() => {
-    if (!covered) return;
-    onCover(true);
-    return () => onCover(false);
-  }, [covered, onCover]);
+  useCover(menu || renaming !== null || asking, onCover);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const run = async (action: 'rename' | 'archive', work: () => Promise<void>) => {
