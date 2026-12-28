@@ -21,7 +21,7 @@ import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
 import { selectSessionDetail, decodeThreadTimelineKey, QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart, type ThreadTimelineKey } from 'pentacle-chat-core';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
 import { useChatTimeZone } from '../../../src/services/chatTimeZone';
-import { useComposerDraft, draftRevision, releaseDraft, restoreDraft, submitDraft, settleDraft } from '../../../src/services/composerDrafts';
+import { useComposerDraft, draftRevision, markDraftLeaving, releaseDraft, restoreDraft, submitDraft, settleDraft } from '../../../src/services/composerDrafts';
 import { consumeStagedAttachments, stagingGeneration, useStagedAttachments } from '../../../src/services/composerAttachments';
 import { countWaitingRows, getPentacleStreamState, holdPentacleChatRows, olderReadRoomIn, requestStatusLog, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
 import { presentEarlierLocalMessages } from '../../../src/services/coldOutboxPresentation';
@@ -6315,6 +6315,7 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send, repl
       const key = JSON.stringify([epoch, streamId, revision]);
       if (claimedDrafts.has(key)) throw new Error('A message is already sending. Please wait.');
       claimedDrafts.add(key);
+      const left = streamId && send ? markDraftLeaving(streamId) : undefined;
       // Text, a reply's caption and the words of a message with a document stay beside the draft until the outgoing record is durable.
       const keepsWords = !assets.length || !!replyTo || (assets.some(isDocumentAsset) && !!value.trim());
       const submitted = streamId && send && keepsWords ? submitDraft(streamId, value.trim()) : undefined;
@@ -6325,7 +6326,7 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send, repl
           if (current()) { edit(''); admitted(); }
           if (epoch === stagingGeneration()) consumeStagedAttachments(staging);
         }, current, submitted);
-      } finally { claimedDrafts.delete(key); }
+      } finally { claimedDrafts.delete(key); left?.(); }
       return;
     }
     if (!assets.length) return record.send(record.value, admitted, media?.saved);

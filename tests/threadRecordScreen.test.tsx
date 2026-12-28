@@ -7383,6 +7383,32 @@ describe('ordinary desk thread reading and sending', () => {
     expect(before).toBe(line);
   });
 
+  test.each([false, true])('a message on its way when the agent changes is not offered again, unless it is refused (%s)', async refused => {
+    await mountJourney('registered');
+    fireEvent.changeText(input(), 'Send me once');
+    await tick(300);
+    holdNextShow = true;
+    fireEvent.press(sendButton());
+    await waitFor(() => expect(heldShowFrame?.thread_id).toBe(thread_id));
+    const checked = show;
+    await cleanupAsync();
+    show = ledBy(agentB, swapped);
+    await open();
+    // The kept chat of the first agent shows until the thread has answered.
+    await tick(300);
+    expect(input().props.value).toBe('');
+    fireEvent.changeText(input(), 'Next words');
+    // The check of the message reads more than once.
+    if (!refused) show = checked;
+    await act(async () => socket.message({ ...show, request_id: heldShowFrame!.request_id }));
+    await tick(1000);
+    expect(frames('send').map(frame => frame.text)).toEqual(refused ? [] : ['Send me once']);
+    expect(input().props.value).toBe(refused ? 'Next words\nSend me once' : 'Next words');
+    await tick(300);
+    expect(mockStore.snapshot().threadDrafts[thread_id]).toBe(refused ? 'Next words\nSend me once' : 'Next words');
+    expect(mockStore.snapshot().drafts[threadChatDraftKey(thread_id)] ?? '').toBe('');
+  });
+
   // Process death after Send: a fresh store reads a copy of the disk after every completed write.
   describe('send then edit survives a kill', () => {
     const line = 'Original words', edit = 'New words', unrelated = 'Independent home draft';
