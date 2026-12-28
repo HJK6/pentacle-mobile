@@ -7131,6 +7131,8 @@ function withFailure(e: OutboxEntry, error: string, id: string): OutboxEntry {
   return e.kind === 'text' || e.kind === 'photo' ? { ...e, error, unsent: certainlyUnsent(id) || undefined } : { ...e, error };
 }
 const returningSends = new Set<string>();
+// In the box again, by the account's scope. Their records go once the draft can be saved.
+const handedBack = new Map<string, number>();
 /**
  * While a thread is open without the chat of the agent a message was for, nobody sees that message's row there.
  * One that certainly was not sent goes back into the thread's draft with its photos, its row and its record go.
@@ -7149,13 +7151,19 @@ export function returnUnsentMessages(threadId: string, openChat: string | undefi
     const id = String(e.frame.optimistic_id), scope = outboxStore.scopeHash();
     returningSends.add(id);
     try {
-      const images = e.kind === 'photo' ? await outboxStore.copyImages(e) : [];
-      if (scope !== outboxStore.scopeHash() || !outboxStore.get(e.id)) return;
-      // The words are saved before their record goes.
-      await toDraft(String(e.frame.text ?? e.frame.message ?? ''), images);
+      if (handedBack.get(id) !== voiceScopeGeneration) {
+        const images = e.kind === 'photo' ? await outboxStore.copyImages(e) : [];
+        if (scope !== outboxStore.scopeHash() || !outboxStore.get(e.id)) return;
+        await toDraft(String(e.frame.text ?? e.frame.message ?? ''), images);
+        handedBack.set(id, voiceScopeGeneration);
+      }
+      // The words are saved before their record goes, and the record before its row.
+      await outboxStore.saveDrafts();
       if (scope !== outboxStore.scopeHash()) return;
+      if (e.kind === 'text') await outboxStore.remove(e.id);
       await discardFailedOptimisticSend(id);
       await outboxStore.remove(e.id);
+      handedBack.delete(id);
     } finally { returningSends.delete(id); }
   };
   const look = () => { if (!ended) for (const e of waiting()) void giveBack(e).catch(() => undefined); };
@@ -9312,7 +9320,7 @@ function waitForRetryConnection(optimisticId: string, sendRequestId: string): Pr
 // One Retry of a photo at a time. A second tap shares it until it is settled, also while the row still shows the failure.
 const photoRetries = new Map<string, Promise<boolean>>();
 export function retryOptimisticSend(optimisticId: string): Promise<boolean> {
-  if (returningSends.has(optimisticId)) return Promise.resolve(false);
+  if (returningSends.has(optimisticId) || handedBack.get(optimisticId) === voiceScopeGeneration) return Promise.resolve(false);
   const running = photoRetries.get(optimisticId);
   if (running) return running;
   const retry = retryFailedSend(optimisticId);

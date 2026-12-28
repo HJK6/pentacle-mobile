@@ -531,8 +531,11 @@ export class OutboxStore {
     const images: ProcessedAsset[] = [];
     for (const { staged_path, mime, width, height, bytes } of attachments) {
       const fileName = `returned-${this.io.uuid()}.${mime.split('/')[1] ?? 'jpeg'}`, uri = this.io.cacheRoot + fileName;
-      await this.io.copy(staged_path, uri);
       images.push({ uri, fileName, mimeType: mime, width: width ?? null, height: height ?? null, bytes });
+      try { await this.io.copy(staged_path, uri); } catch (error) {
+        for (const image of images) await this.io.remove(image.uri).catch(() => undefined);
+        throw error;
+      }
     }
     return images;
   }
@@ -572,6 +575,13 @@ export class OutboxStore {
     if (!latest) return Promise.resolve();
     this.pendingFor(key).set(key, latest);
     return this.restore().then(() => this.writeDraft(key, scopeHash));
+  }
+  /** Settles once every composer draft of this account is on disk. */
+  async saveDrafts() {
+    const scopeHash = this.scope;
+    if (!scopeHash) throw new VoiceStorageError('auth_needed');
+    for (const key of [...this.pendingDrafts.keys(), ...this.pendingThreadDrafts.keys()].filter((k) => k.startsWith(scopeHash + '/')))
+      await this.queueDraftWrite(key, scopeHash);
   }
   private submit(key: string, scopeHash: string, entry: Submitted) {
     this.submissions.set(key, [...(this.submissions.get(key) ?? []), entry]);

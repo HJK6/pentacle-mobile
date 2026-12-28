@@ -461,9 +461,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     returning.current = returnUnsentMessages(id, chat ? agents[0] : undefined, async (words, images) => {
       while (draftLeaving(key)) await draftLeaving(key);
       if (outboxStore.scopeHash() !== scope) throw new Error('Account changed');
-      const saved = returnToDraft(key, words, images);
+      returnToDraft(key, words, images);
       take();
-      await saved;
     });
     // After a cold start the saved drafts can arrive later than the thread.
     if (scope && !outboxStore.snapshot().ready) void outboxStore.restore().then(take).catch(() => undefined);
