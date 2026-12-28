@@ -74,3 +74,20 @@ test('earlier assistant history uses its own scoped ledger response and cursor',
   await expect(pending).resolves.toEqual(reply);
   unsubscribe();
 });
+
+test('a refused rename or archive keeps the thread readable and reports its code', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  const denied = jest.fn();
+  stream.subscribeChatDenial(denied);
+  const frame = { type: 'thread_ledger.thread.archive.v1', thread_id: 'thread-a', expected_revision: 'r1', expected_lead: null } as const;
+  const pending = stream.manageThread(frame, 'archive-a');
+  void pending.catch(() => {});
+  expect(socket.sent.at(-1)).toMatchObject({ ...frame, request_id: 'archive-a' });
+  socket.message({ type: `${frame.type}.error`, request_id: 'archive-a', thread_id: 'thread-a', error_code: 'thread_direct_unauthorized' });
+  await expect(pending).rejects.toMatchObject({ code: 'thread_direct_unauthorized' });
+  expect(denied).not.toHaveBeenCalled();
+  const rename = stream.manageThread({ type: 'thread_ledger.thread.rename', thread_id: 'thread-a', title: 'New' }, 'rename-a');
+  socket.message({ type: 'thread_ledger.thread.rename.ok', request_id: 'rename-a', thread_id: 'thread-a', title: 'New' });
+  await expect(rename).resolves.toBeUndefined();
+  unsubscribe();
+});

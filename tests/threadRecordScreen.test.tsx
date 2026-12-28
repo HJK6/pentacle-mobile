@@ -142,6 +142,8 @@ let lookup: Record<string, unknown>;
 // Answers each record lookup in turn when set; undefined falls back to lookup.
 let lookupReply: ((frame: Record<string, any>) => Record<string, unknown> | undefined) | undefined;
 let page: (after?: number) => Record<string, unknown>;
+const archive = 'thread_ledger.thread.archive.v1';
+let archiveReply: Record<string, unknown> | undefined;
 let socket: ThreadSocket;
 let ThreadRoute: typeof import('../app/pentacle/thread/[threadId]').default;
 function respond(frame: Record<string, any>) {
@@ -176,6 +178,7 @@ function respond(frame: Record<string, any>) {
     case status: return { type: status + '.ok', thread_id, original_request_id: frame.original_request_id, ...(lookupReply?.(frame) ?? lookup) };
     case pending: return { type: pending + '.ok', thread_id, ...page(frame.after_key) };
     case append: return appendReply ? appendReply(frame) : receipt;
+    case archive: return archiveReply;
   }
 }
 const frames = (type: string) => socket.sent.filter((frame) => frame.type === type);
@@ -702,6 +705,38 @@ async function pickAgent() {
   await act(async () => { fireEvent.press(submit); fireEvent.press(submit); });
   expect(frames(spawn)).toHaveLength(1);
 }
+
+test('a draft survives a cancelled, a refused, an unanswered and a completed Delete', async () => {
+  show = { ...capable, archive_protocol: 'thread_archive_v1' };
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  await open();
+  fireEvent.changeText(composer(), 'Draft stays');
+  const answer = async (button: number) => {
+    fireEvent.press(screen.getByTestId('thread-menu-button'));
+    fireEvent.press(screen.getByRole('button', { name: 'Delete thread' }));
+    await act(async () => { alert.mock.calls.at(-1)![2]![button].onPress!(); });
+  };
+  const kept = () => { expect(composer().props.value).toBe('Draft stays'); expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Draft stays'); };
+  await answer(0);
+  expect(frames(archive)).toHaveLength(0);
+  kept();
+  archiveReply = { type: archive + '.error', error_code: 'thread_pending_reply', message: 'Waiting' };
+  await answer(1);
+  await waitFor(() => expect(alert).toHaveBeenLastCalledWith('Thread not deleted', expect.stringContaining('still waits')));
+  kept();
+  archiveReply = undefined;
+  await answer(1);
+  // Only until the request gives up. A longer silence also ends the connection.
+  for (let s = 0; s < 40 && alert.mock.calls.at(-1)![0] !== 'Delete not confirmed'; s++)
+    await act(async () => { await jest.advanceTimersByTimeAsync(1_000); });
+  expect(alert).toHaveBeenLastCalledWith('Delete not confirmed', expect.any(String));
+  kept();
+  archiveReply = { type: archive + '.ok', thread_id, state: 'finished', agent: 'none' };
+  await answer(1);
+  await waitFor(() => expect(screen.getByRole('header', { name: 'Threads' })).toBeTruthy());
+  expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Draft stays');
+  alert.mockRestore();
+});
 
 test('canceling the Chat picker creates no thread or session', async () => {
   list = { ...wire.list, chat_spawn:true };

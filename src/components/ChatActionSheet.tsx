@@ -8,6 +8,7 @@ import { themedStyles } from '@/constants/themes';
 type Props = {
   visible: boolean;
   title?: string;
+  subject?: 'chat' | 'thread';
   reportCount?: number;
   reportUnreadCount?: number;
   onSelectText?: () => void;
@@ -18,12 +19,12 @@ type Props = {
 };
 
 /**
- * Bottom action sheet for a single chat: Rename / Delete / Cancel.
+ * Bottom action sheet for a single chat or thread: Rename / Delete / Cancel.
  * Matches the SummonModal slide-up aesthetic. The caller owns what each
  * action does (rename modal, delete confirm) and is responsible for closing.
  */
-export default function ChatActionSheet({ visible, reportCount = 0, reportUnreadCount = 0, onSelectText, onReports, onRename, onDelete, onClose }: Props) {
-  useVoiceSurface({ page_id: 'other', title: 'Chat actions' }, visible, { priority: 2, bottom: 24 });
+export default function ChatActionSheet({ visible, subject = 'chat', reportCount = 0, reportUnreadCount = 0, onSelectText, onReports, onRename, onDelete, onClose }: Props) {
+  useVoiceSurface({ page_id: 'other', title: subject === 'chat' ? 'Chat actions' : 'Thread actions' }, visible, { priority: 2, bottom: 24 });
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose} testID="chat-action-sheet">
@@ -69,7 +70,7 @@ export default function ChatActionSheet({ visible, reportCount = 0, reportUnread
             style={[styles.row, { borderColor: `${Tokens.palette.green}55` }]}
             onPress={onRename}
             accessibilityRole="button"
-              accessibilityLabel="Rename chat"
+              accessibilityLabel={`Rename ${subject}`}
           >
             <Text style={[styles.glyph, { color: Tokens.palette.green }]}>✎</Text>
             <Text style={styles.rowLabel}>Rename</Text>
@@ -83,7 +84,7 @@ export default function ChatActionSheet({ visible, reportCount = 0, reportUnread
               style={[styles.row, { borderColor: `${Tokens.palette.red}66` }]}
               onPress={onDelete}
               accessibilityRole="button"
-                accessibilityLabel="Delete chat"
+                accessibilityLabel={`Delete ${subject}`}
             >
               <Text style={[styles.glyph, { color: Tokens.palette.red }]}>🗑</Text>
               <Text style={[styles.rowLabel, styles.destructiveLabel]}>Delete</Text>

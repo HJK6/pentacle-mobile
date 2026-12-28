@@ -11,6 +11,7 @@
 // content-version cache key forces a new selector output on append.
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
+import { Alert } from 'react-native';
 
 import SessionScreen from '../app/pentacle/session/[streamId]';
 import usePentacleToken from '../src/hooks/usePentacleToken';
@@ -692,3 +693,31 @@ test('live-update case regression: a progressive prefix-extension at the same da
   });
 });
 
+test('a secret in a thread hides behind its menu, a new name and the Delete question', async () => {
+  const { ThreadBrowser } = require('../src/components/threads/ThreadBrowser');
+  const Inline = require('../src/components/chat/InlineSecretViewCards'), card = Inline.default, active: boolean[] = [];
+  jest.spyOn(Inline, 'default').mockImplementation((props: any) => { active.push(props.active); return card(props); });
+  const question = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  cleanupFns.push(stream.subscribePentacleStream(jest.fn()), () => jest.restoreAllMocks());
+  act(() => { jest.advanceTimersByTime(0); });
+  const socket = latestSocket(), chat = { stream_id: SECRET_VIEW_STREAM_ID, generation: SECRET_VIEW_GENERATION };
+  await act(async () => {
+    socket.open();
+    socket.message({ type: 'snapshot', sessions: [{ ...session({ stream_id: chat.stream_id }), session_generation: chat.generation, bootstrap_state: 'ready' }],
+      events: [{ ...assistEvent(101, 'first reply'), session_id: chat.stream_id, stream_id: chat.stream_id }] });
+  });
+  const status = { scope: { reader: 'r', threadId: 'thread-a', binding: 'b' }, current: { current: { checks: [] }, log: { entries: [] } }, read: jest.fn(async () => {}) };
+  render(<ThreadBrowser threads={[{ id: 'thread-a', title: 'A thread', color: '#fff', lightColor: '#000', mark: 'M0 0', messages: [], chat, verified: true, lane: 'Lane' }]}
+    selectedThreadId="thread-a" status={status} manage={{ canDelete: true, rename: jest.fn(async () => {}), archive: jest.fn(async () => {}) }} />);
+  await act(async () => { jest.advanceTimersByTime(16); socket.message({ type: 'notification', notification: secretViewNotification() }); });
+  const settle = () => act(() => { jest.advanceTimersByTime(500); });
+  settle();
+  expect(active.at(-1)).toBe(true);
+  const press = (id: string) => { fireEvent.press(screen.getByTestId(id)); settle(); };
+  press('thread-menu-button'); expect(active.at(-1)).toBe(false);
+  press('chat-action-rename'); expect(active.at(-1)).toBe(false);
+  fireEvent.press(screen.getByLabelText('Cancel rename')); settle(); expect(active.at(-1)).toBe(true);
+  press('thread-menu-button'); press('chat-action-delete'); expect(active.at(-1)).toBe(false);
+  act(() => question.mock.calls.at(-1)![2]![0].onPress!()); settle(); expect(active.at(-1)).toBe(true);
+  press('thread-status-chip'); expect(active.at(-1)).toBe(false);
+});

@@ -23,7 +23,8 @@ import { ChatOpening } from '../../src/components/chat/Opening';
 import { decodeThreadShow, hasThreadAppendTarget, threadShowRequest, threadTimelineRequest, type ThreadLead, type ThreadShow } from '../../src/services/threadLedger';
 import { createThreadListPosition } from '../../src/services/threadViewModels';
 import { mergeRemoteTurns, threadTurnAccepted, type RemoteTurn } from '../../src/services/threadTurnPresentation';
-import { createThreadSendBinding, readThreadLedger, readLatestThreadTimeline, voiceTransportSnapshot } from '../../src/services/pentacleStream';
+import { createThreadSendBinding, manageThread, readThreadLedger, readLatestThreadTimeline, voiceTransportSnapshot } from '../../src/services/pentacleStream';
+import { repeatsArchive, threadArchiveRequest, threadManageRefusal, threadRenameRequest } from '../../src/services/threadManage';
 import type { ThreadIntentEntry, ThreadOutboxIntent } from '../../src/services/outboxStore';
 import type { ThreadReadStatus } from '../../src/services/threadSendCoordinator';
 
@@ -88,6 +89,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const selection = useRef(0);
   const lookupOffset = useRef(0);
   const statusInFlight = useRef(new Set<string>());
+  // An archive without an answer. Asking again sends the same request, which the service carries out once.
+  const archives = useRef(new Map<string, { id: string; frame: ReturnType<typeof threadArchiveRequest> }>());
   const appliedScope = useRef('');
   const [submitting, setSubmitting] = useState<readonly { requestId: string; token: number }[]>([]);
   const [error, setError] = useState('');
@@ -96,6 +99,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   refreshOverviewRef.current = refreshOverview;
   // Retire the old selection before the browser's passive effect starts the new socket's show read.
   useLayoutEffect(() => {
+    if (appliedScope.current !== viewScope) archives.current.clear();
     if (appliedScope.current !== viewScope || !focused) {
       selectedRef.current = null;
       setSelected(null);
@@ -214,6 +218,28 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
         return page;
       },
       refreshOverview: () => { void refreshOverviewRef.current(); },
+      manage: {
+        rename: (id, title) => scopedRead(() => manageThread(threadRenameRequest(id, title), newId())),
+        archive: async (id, lead) => {
+          const show = decodeThreadShow(await read(threadShowRequest(id)), id);
+          if (!show || show.merged_into !== null) throw new Error('Thread unavailable');
+          let pending = archives.current.get(id);
+          if (show.state === 'finished' || (pending && !repeatsArchive(pending.frame, show))) {
+            archives.current.delete(id);
+            pending = undefined;
+          }
+          if (show.state === 'finished') return;
+          if (!pending) archives.current.set(id, pending = { id: newId(), frame: threadArchiveRequest(show, lead) });
+          const { id: requestId, frame } = pending;
+          try {
+            await scopedRead(() => manageThread(frame, requestId));
+            archives.current.delete(id);
+          } catch (error) {
+            if (threadManageRefusal(error)) archives.current.delete(id);
+            throw error;
+          }
+        },
+      },
       latest: id => scopedRead(() => readLatestThreadTimeline(id, newId())),
     };
   }, [authScope, viewScope]);
