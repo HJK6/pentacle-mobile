@@ -2625,10 +2625,10 @@ function armPendingRequestTimeout(requestId: string, pending: PendingRequest) {
     if (pending.streamEventsStreamId && !pending.streamEventsHadResumeCursor) noteNewestReadFailed(pending.streamEventsStreamId);
     // The background question read leaves socket liveness to the watchdog.
     // The account read is advisory: a daemon that predates it never answers, and that must not
-    // cost the operator their connection.
+    // cost the operator their connection. The same holds for the check-in marks.
     if (sendStillPending || pending.requestPrefix === 'prompt-list' || pending.requestPrefix === 'prompt-list-notifications'
       || pending.requestPrefix === 'account-status' || pending.requestPrefix === STATUS_LOG_READ
-      || pending.requestPrefix === ORIGIN_REFRESH) return;
+      || pending.requestPrefix === ORIGIN_REFRESH || pending.requestPrefix === 'thread-rpc:assistant.owed.checkins') return;
     if (pending.socket.readyState === WebSocket.OPEN) {
       closeSocketAfterCommandTimeout(pending.generation, pending.socket);
     }
@@ -7480,7 +7480,7 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string, acc
     || (type === 'prompt.status' && typeof payload.question_id === 'string' && !!payload.question_id.trim()
       && Object.keys(payload).every(key => ['type', 'question_id', 'request_id'].includes(key)));
   if (typeof id !== 'string' || !id.trim() || (payload.request_id !== undefined && payload.request_id !== id)) throw new Error('Invalid thread request ID');
-  if (!promptRead && type !== 'thread_ledger.thread.spawn' && type !== 'thread_ledger.thread.list' && type !== 'thread_ledger.thread.show' && type !== 'thread_ledger.thread.status' && type !== 'thread_ledger.timeline' && type !== 'thread_ledger.thread.append.v1' && type !== 'thread_ledger.thread.append.status'
+  if (!promptRead && type !== 'assistant.owed.checkins' && type !== 'thread_ledger.thread.spawn' && type !== 'thread_ledger.thread.list' && type !== 'thread_ledger.thread.show' && type !== 'thread_ledger.thread.status' && type !== 'thread_ledger.timeline' && type !== 'thread_ledger.thread.append.v1' && type !== 'thread_ledger.thread.append.status'
       && type !== 'thread_ledger.assistant.home.resolve' && type !== 'thread_ledger.assistant.home.history'
       && type !== 'thread_ledger.thread.start.v2' && type !== 'thread_ledger.thread.start.status.v2'
       && type !== 'thread_ledger.thread.append.v2' && type !== 'thread_ledger.thread.append.status.v2' && type !== 'thread_ledger.thread.pending.v2'
@@ -7532,6 +7532,12 @@ export async function spawnChatThread(choice: Parameters<typeof spawnPentacleSes
     throw new Error('Could not confirm the new thread. Retry to check the same launch.');
   }
   return { id: thread_id, chat: { stream_id: chat.stream_id, generation: chat.generation } };
+}
+
+export async function readPromiseCheckins(kind: 'thread' | 'home', id: string) {
+  const target = kind === 'home' ? { home_stream_id: id } : { thread_id: id };
+  const result = await threadLedgerRpc({ type: 'assistant.owed.checkins', ...target }, requestId('checkins'));
+  return result as { as_of: string; checkins: { publication_key: string; due_at: string; overdue: boolean }[] };
 }
 
 /** Read access never grants append authority. */
@@ -11710,8 +11716,8 @@ export function getPentacleStreamState() {
   return homeView(state);
 }
 
-// Dashboard preferences follow the existing stream without acquiring a connection.
-function observeHomeProfile(listener: () => void) {
+/** Follows the existing stream without acquiring a connection. */
+export function observePentacleStream(listener: () => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
@@ -11719,7 +11725,7 @@ function observeHomeProfile(listener: () => void) {
 const currentHomeProfile = () => state.homeProfile;
 
 export function useHomeProfile() {
-  return useSyncExternalStore(observeHomeProfile, currentHomeProfile, currentHomeProfile);
+  return useSyncExternalStore(observePentacleStream, currentHomeProfile, currentHomeProfile);
 }
 
 // ---------------------------------------------------------------------------

@@ -1,3 +1,4 @@
+import type { ThreadPromiseReceipt } from '../../hooks/usePromiseCheckins';
 import { ThreadMark } from './ThreadMark';
 import { ThreadMenu, type ThreadManage } from './ThreadMenu';
 import { ComposerStatusRow, ReplaceRow, SwapButton, WaitingForAgent, type ThreadReplaceActions } from './ThreadReplace';
@@ -30,7 +31,7 @@ import type { ThreadStatusController } from './useThreadStatus';
 import { threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** View data is supplied by the caller. It is not an authorization or wire contract. */
-export type ThreadMessageView = ThreadMedia & { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string; timestamp?: string; author?: string; source?: Readonly<Record<string, unknown>>; sourceKey?: string; ledgerKey?: ThreadTimelineKey; requestId?: string; localIntent?: boolean; dashboardLink?: DashboardLink; summary?: PentacleMessageSummary };
+export type ThreadMessageView = ThreadMedia & { id: string; messageId?: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string; timestamp?: string; author?: string; source?: Readonly<Record<string, unknown>>; sourceKey?: string; ledgerKey?: ThreadTimelineKey; requestId?: string; localIntent?: boolean; dashboardLink?: DashboardLink; summary?: PentacleMessageSummary };
 export type ThreadView = {
   id: string;
   title: string;
@@ -51,6 +52,7 @@ export type ThreadView = {
   activityOrder: number;
   unread?: boolean;
   chat?: ThreadLead;
+  promiseReceipts?: readonly ThreadPromiseReceipt[];
   linkedHistory?: LinkedHistorySource;
   accentTarget?: ThreadLead;
   /** The detail was read again on this connection; only then may the header name the lead's model. */
@@ -142,7 +144,7 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
   if (selected) {
     const chrome = { ...hostChrome(session?.host || '', session?.session_kind), title: selected.title };
     const conversation = (header: React.ReactNode, navigation?: ThreadSourceNavigation, uncovered = true, visible = uncovered && !covered) => selected.chat
-      ? <ConnectedChat key={selected.id} linkedHistory={selected.linkedHistory} unconfirmed={selected.unconfirmed} binding={{...selected.chat, threadId: selected.id}} header={header} sourceNavigation={navigation} conversationVisible={visible} />
+      ? <ConnectedChat key={selected.id} linkedHistory={selected.linkedHistory} promiseReceipts={selected.promiseReceipts} unconfirmed={selected.unconfirmed} binding={{...selected.chat, threadId: selected.id}} header={header} sourceNavigation={navigation} conversationVisible={visible} />
       : <View testID="thread-transcript-shell" style={[styles.screen, { backgroundColor: p.ink }]}>
         {/* Chat paints from the screen origin. The tab has already reserved the top inset. */}
         <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop }]}><Starfield /></View>

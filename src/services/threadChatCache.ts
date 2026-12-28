@@ -1,3 +1,4 @@
+import type { ThreadPromiseReceipt } from '../hooks/usePromiseCheckins';
 import type { ThreadLead, ThreadShow } from './threadLedger';
 import { subscribeChatDenial, subscribeVoiceTransport, voiceTransportSnapshot } from './pentacleStream';
 import { threadListCache } from './threadListCache';
@@ -6,7 +7,7 @@ import { threadListCache } from './threadListCache';
 // shows the messages the app still holds at once. Nothing may be sent from it: only a live answer allows that.
 // One account on one server, under one protection mode. Nothing is written to disk.
 
-export type ChatShow = ThreadShow & { chat?: ThreadLead };
+export type ChatShow = ThreadShow & { chat?: ThreadLead; promise_receipts?: ThreadPromiseReceipt[] };
 
 export function createThreadChatCache(transport = { subscribe: subscribeVoiceTransport, snapshot: voiceTransportSnapshot, denied: subscribeChatDenial,
   listRefused: threadListCache.subscribeRefusal }) {

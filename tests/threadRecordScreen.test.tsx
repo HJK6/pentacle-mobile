@@ -46,8 +46,9 @@ jest.mock('../app/pentacle/session/[streamId]', () => {
   const mock = {
     hostChrome: (host: string, kind?: string | null) =>
       jest.requireActual('../app/pentacle/session/[streamId]').hostChrome(host, kind),
-    SessionScreen: ({streamId, header}: any) => React.createElement(View, null, header,
-      React.createElement(Text, {testID:'chat-stream'}, streamId)),
+    SessionScreen: ({streamId, header, promiseReceipts}: any) => React.createElement(View, null, header,
+      React.createElement(Text, {testID:'chat-stream'}, streamId),
+      promiseReceipts?.map((r: any) => React.createElement(Text, {key:r.publication_key}, r.text))),
   };
   return new Proxy(mock, {get(target, key) {
     return mockJourney ? jest.requireActual('../app/pentacle/session/[streamId]')[key] : Reflect.get(target, key);
@@ -925,6 +926,26 @@ test('Back to the list after launching a new Chat does not replay a previous lin
   expect([...frames(start), ...frames(append), ...frames('send')]).toEqual([]);
   fireEvent.press(screen.getByLabelText('Open Existing'));
   await waitFor(() => expect(composer().props.editable).toBe(true));
+});
+
+test('a returning registered Chat receives successor receipts only from the current show', async () => {
+  const chat = {stream_id:'hostc:original', generation:'same'};
+  const receipt = {thread_id, publication_key:'thread-post:' + thread_id + ':delay',
+    timestamp:'2030-01-01T10:00:00Z', author:'hostc:replacement', text:'Follow-up by successor'};
+  show = {...capable, lead:chat, lead_qualifies:true, chat, promise_receipts:[receipt]};
+  await act(async () => socket.message({type:'snapshot',events:[],sessions:[
+    {stream_id:chat.stream_id, session_generation:chat.generation, host:'hostc', provider:'codex',
+      session_name:'original', title:'Existing', bootstrap_state:'ready'}]}));
+  render(<ThreadsScreen initialThreadId={thread_id} />);
+  expect(await screen.findByText(receipt.text)).toBeTruthy();
+  expect(screen.getByTestId('chat-stream').props.children).toBe(chat.stream_id);
+  show = {...show, chat:{...chat, generation:'stale'}};
+  const count = frames('thread_ledger.thread.show').length;
+  await act(async () => jest.advanceTimersByTimeAsync(15_000));
+  expect(frames('thread_ledger.thread.show').length).toBeGreaterThan(count);
+  expect(screen.queryByText(receipt.text)).toBeNull();
+  expect(screen.queryByTestId('chat-stream')).toBeNull();
+  expect([...frames(append), ...frames('send')]).toEqual([]);
 });
 
 test('Back leaves a deep link closed across a socket change', async () => {

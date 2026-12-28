@@ -22,6 +22,7 @@ function rendered(text: string) {
   expect(matches).toHaveLength(1);
   return matches[0];
 }
+const overdue = (text: string) => !!within(screen.getByTestId(`transcript-row-${rendered(text).id}`)).queryByText('Overdue');
 
 const sourceRow = (id: string, kind: string, entryKind: string, text: string, fullText: boolean, sourceMissing: boolean) => ({
   subject_id: id, subject_kind: kind, subject_stream: 'fixture:source', entry_kind: entryKind,
@@ -710,4 +711,199 @@ test.each(['cosmic', 'dark', 'light'] as const)('the %s list uses theme attentio
     const Starfield = require('../src/components/Starfield').default;
     expect(screen.UNSAFE_getByType(Starfield.type).children).toHaveLength(theme === 'cosmic' ? 1 : 0);
   } finally { view.unmount(); setActiveTheme(prior); }
+});
+
+test('only the current server-marked publication is overdue and reconnect clears a settled promise', async () => {
+  const { act } = require('@testing-library/react-native');
+  const stream = require('../src/services/pentacleStream');
+  let generation = 1;
+  let reconnect!: () => void;
+  const snapshot = jest.spyOn(stream, 'voiceTransportSnapshot').mockImplementation(() => ({
+    ready: true, socketGeneration: generation, scopeGeneration: 2,
+  }));
+  const subscribe = jest.spyOn(stream, 'observePentacleStream').mockImplementation((...args: unknown[]) => {
+    reconnect = args[0] as () => void;
+    return () => {};
+  });
+  const read = jest.spyOn(stream, 'readPromiseCheckins').mockResolvedValueOnce({
+    as_of: '2030-01-01T00:00:00Z',
+    checkins: [{ publication_key: 'p1', due_at: '2030-01-01T00:00:00Z', overdue: true }],
+  }).mockResolvedValue({ checkins: [] });
+  try {
+    const rows = ['p1', 'p2'].map(key => sourceRow(key, 'publication', 'publication', key, true, false));
+    render(<ThreadBrowser threads={[{ ...threads[0], pages: [page(rows)] }]} />);
+    fireEvent.press(screen.getByLabelText('Open Garden notes'));
+    await waitFor(() => expect(screen.getByText('Overdue')).toBeTruthy());
+    expect(overdue('p1')).toBe(true);
+    expect(overdue('p2')).toBe(false);
+    expect(read).toHaveBeenCalledWith('thread', 'thread-a');
+    await act(async () => { reconnect(); });
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => { generation++; reconnect(); });
+    await waitFor(() => expect(screen.queryByText('Overdue')).toBeNull());
+  } finally {
+    read.mockRestore(); snapshot.mockRestore(); subscribe.mockRestore();
+  }
+});
+
+test('read-only earlier history reads markers only from its verified composite', async () => {
+  const { Chat } = require('../src/components/chat/Chat');
+  const { ASSISTANT_STREAM_ID } = require('../src/services/assistantIdentity');
+  const { hostChrome } = require('../app/pentacle/session/[streamId]');
+  const stream = require('../src/services/pentacleStream');
+  const snapshot = jest.spyOn(stream, 'voiceTransportSnapshot').mockImplementation(() => ({ ready: true }));
+  const subscribe = jest.spyOn(stream, 'observePentacleStream').mockImplementation(() => () => {});
+  const read = jest.spyOn(stream, 'readPromiseCheckins').mockResolvedValue({
+    as_of: '2030-01-01T00:00:00Z',
+    checkins: [{ publication_key: 'earlier', due_at: '2030-01-01T00:00:00Z', overdue: true }],
+  });
+  try {
+    // A publication key belongs to its stream, so the same key elsewhere takes no mark.
+    const foreign = sourceRow('earlier', 'publication', 'publication', 'Another promise', true, false);
+    const row = { ...foreign, subject_stream: ASSISTANT_STREAM_ID, opening_words: 'Prior promise', text: 'Prior promise' };
+    const view = render(<Chat source={{ readOnly: true, messages: [], pages: [page([row, foreign])], inlineHome: new Set() }}
+      actions={{}} extras={{ chrome: hostChrome('fixture') }} />);
+    await waitFor(() => expect(screen.getByText('Overdue')).toBeTruthy());
+    expect(overdue('Prior promise')).toBe(true);
+    expect(overdue('Another promise')).toBe(false);
+    expect(read).toHaveBeenCalledWith('home', ASSISTANT_STREAM_ID);
+    expect(screen.queryByLabelText('Message input')).toBeNull();
+    view.unmount();
+  } finally {
+    read.mockRestore(); snapshot.mockRestore(); subscribe.mockRestore();
+  }
+});
+
+
+test('a transient check-in timeout preserves a known flag only on the same authorized socket', async () => {
+  const { renderHook, act } = require('@testing-library/react-native');
+  const stream = require('../src/services/pentacleStream');
+  const { usePromiseCheckins } = require('../src/hooks/usePromiseCheckins');
+  jest.useFakeTimers();
+  const snapshot = jest.spyOn(stream, 'voiceTransportSnapshot').mockReturnValue({
+    ready: true, socketGeneration: 1, scopeGeneration: 2,
+  });
+  const subscribe = jest.spyOn(stream, 'observePentacleStream').mockReturnValue(() => {});
+  const read = jest.spyOn(stream, 'readPromiseCheckins').mockResolvedValueOnce({
+    as_of: '2030-01-01T00:00:00Z', checkins: [{ publication_key: 'p1', overdue: true }],
+  }).mockRejectedValueOnce(new Error('Pentacle command timed out'))
+    .mockRejectedValueOnce(new Error('Thread authorization changed'));
+  try {
+    const view = renderHook(() => usePromiseCheckins('thread', 'thread-a', ['p1']));
+    await act(async () => {});
+    expect(view.result.current.has('p1')).toBe(true);
+    await act(async () => { jest.advanceTimersByTime(30000); });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(view.result.current.has('p1')).toBe(true);
+    await act(async () => { jest.advanceTimersByTime(30000); });
+    expect(view.result.current.has('p1')).toBe(false);
+    view.unmount();
+  } finally {
+    read.mockRestore(); subscribe.mockRestore(); snapshot.mockRestore(); jest.useRealTimers();
+  }
+});
+
+test('a definitive refusal ends the check-in reads until the connection or the publications change', async () => {
+  const { renderHook, act } = require('@testing-library/react-native');
+  const stream = require('../src/services/pentacleStream');
+  const { usePromiseCheckins } = require('../src/hooks/usePromiseCheckins');
+  jest.useFakeTimers();
+  const state = { ready: true, socketGeneration: 1 };
+  const snapshot = jest.spyOn(stream, 'voiceTransportSnapshot').mockImplementation(() => ({ ...state }));
+  const subscribe = jest.spyOn(stream, 'observePentacleStream').mockReturnValue(() => {});
+  const refused = (code: string) => Object.assign(new Error('Thread request unavailable'), { code });
+  const read = jest.spyOn(stream, 'readPromiseCheckins').mockResolvedValueOnce({
+    as_of: '2030-01-01T00:00:00Z', checkins: [{ publication_key: 'p1', overdue: true }],
+  }).mockRejectedValueOnce(refused('thread_ledger_unavailable')).mockRejectedValue(refused('thread_promise_unavailable'));
+  const wait = () => act(async () => { await jest.advanceTimersByTimeAsync(120_000); });
+  try {
+    const view = renderHook((keys: string[]) => usePromiseCheckins('thread', 'a', keys), { initialProps: ['p1'] });
+    await act(async () => {});
+    expect([...view.result.current]).toEqual(['p1']);
+    await wait();
+    // The transient answer is asked again once. The definitive one is not.
+    expect(read).toHaveBeenCalledTimes(3);
+    expect([...view.result.current]).toEqual([]);
+    await act(async () => { view.rerender(['p1', 'p2']); });
+    await wait();
+    expect(read).toHaveBeenCalledTimes(4);
+    state.socketGeneration++;
+    await act(async () => { view.rerender(['p1', 'p2']); });
+    await wait();
+    expect(read).toHaveBeenCalledTimes(5);
+    view.unmount();
+  } finally {
+    read.mockRestore(); subscribe.mockRestore(); snapshot.mockRestore(); jest.useRealTimers();
+  }
+});
+
+test.each(['thread','home'] as const)('same-socket %s history growth retains only visible overdue receipts', async kind => {
+  const { renderHook, act } = require('@testing-library/react-native');
+  const stream = require('../src/services/pentacleStream');
+  const { usePromiseCheckins } = require('../src/hooks/usePromiseCheckins');
+  jest.useFakeTimers();
+  const state = {ready:true, scopeGeneration:1, socketGeneration:1};
+  const snapshot = jest.spyOn(stream,'voiceTransportSnapshot').mockImplementation(() => ({...state}));
+  const subscribe = jest.spyOn(stream,'observePentacleStream').mockReturnValue(() => {});
+  const read = jest.spyOn(stream,'readPromiseCheckins').mockResolvedValueOnce({
+    as_of:'2030-01-01T00:00:00Z', checkins:[{publication_key:'p1',overdue:true}],
+  }).mockRejectedValue(new Error('Pentacle command timed out'));
+  try {
+    const view = renderHook((keys: string[]) => usePromiseCheckins(kind,'a',keys), {initialProps:['p1']});
+    await act(async () => {});
+    expect([...view.result.current]).toEqual(['p1']);
+    for (const [keys, expected] of [[['p1','p2'],['p1']], [['p2'],[]], [['p1','p2'],['p1']]]) {
+      await act(async () => { view.rerender(keys); });
+      expect([...view.result.current]).toEqual(expected);
+    }
+    state.scopeGeneration++;
+    await act(async () => { view.rerender(['p1']); });
+    expect([...view.result.current]).toEqual([]);
+    view.unmount();
+  } finally {
+    read.mockRestore(); subscribe.mockRestore(); snapshot.mockRestore(); jest.useRealTimers();
+  }
+});
+
+test.each(['thread','home'] as const)('a late %s marker response loses to a delay, settlement and logout', async kind => {
+  const { renderHook, act } = require('@testing-library/react-native');
+  const stream = require('../src/services/pentacleStream');
+  const { usePromiseCheckins } = require('../src/hooks/usePromiseCheckins');
+  const state = {ready:true, serverIdentity:'host', credentialId:'a', scopeGeneration:1, socketGeneration:1};
+  const snapshot = jest.spyOn(stream,'voiceTransportSnapshot').mockImplementation(() => ({...state}));
+  let refresh!: () => void;
+  const subscribe = jest.spyOn(stream,'observePentacleStream').mockImplementation((...args: unknown[]) => {
+    refresh = args[0] as () => void;
+    return () => {};
+  });
+  const due = {as_of:'2030-01-01T00:00:00Z', checkins:[{publication_key:'p1',overdue:true}]};
+  let settle!: (response: typeof due) => void;
+  const read = jest.spyOn(stream,'readPromiseCheckins').mockResolvedValueOnce(due)
+    .mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }))
+    .mockResolvedValueOnce({...due, checkins:[{publication_key:'p2',overdue:false,due_at:'2030-01-02T00:00:00Z'}]})
+    .mockResolvedValueOnce(due).mockResolvedValueOnce({...due,checkins:[]})
+    .mockResolvedValueOnce(due).mockRejectedValue(new Error('Pentacle command timed out'));
+  try {
+    const view = renderHook((keys: string[]) => usePromiseCheckins(kind,'a',keys), {initialProps:['p1']});
+    await act(async () => {});
+    expect([...view.result.current]).toEqual(['p1']);
+    const change = async (keys: string[]) => { await act(async () => { view.rerender(keys); }); };
+    await change(['p1','other']);
+    await change(['p1','p2']);
+    await act(async () => { settle(due); });
+    expect([...view.result.current]).toEqual([]);
+    await change(['p1']);
+    expect([...view.result.current]).toEqual(['p1']);
+    await change(['p1','final']);
+    expect([...view.result.current]).toEqual([]);
+    await change(['p1']);
+    expect([...view.result.current]).toEqual(['p1']);
+    await act(async () => { state.credentialId='b'; refresh(); });
+    expect([...view.result.current]).toEqual([]);
+    await act(async () => { state.ready=false; refresh(); });
+    expect([...view.result.current]).toEqual([]);
+    view.unmount();
+  } finally {
+    read.mockRestore(); subscribe.mockRestore(); snapshot.mockRestore();
+  }
 });

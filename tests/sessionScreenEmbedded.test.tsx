@@ -81,6 +81,7 @@ jest.mock('../src/services/pentacleStream', () => ({
   returnUnsentMessages: () => () => undefined,
   voiceTransportSnapshot: () => mockTransport,
   subscribeVoiceTransport: (callback: () => void) => { mockTransportListeners.add(callback); return () => mockTransportListeners.delete(callback); },
+  observePentacleStream: () => () => {},
   subscribeAssistantOriginsChanged: () => () => {},
   useThreadLaneInventoryCurrent: () => mockLaneCurrent,
   readThreadLedger: (...args: unknown[]) => mockRead(...args),
