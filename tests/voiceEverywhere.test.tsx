@@ -165,10 +165,23 @@ test.each(['starting', 'stopping'] as const)('%s is projected truthfully and the
   await act(async () => { await pressVoiceHeader(); });
   expect(mockSend).not.toHaveBeenCalled();
 });
+test('thread voice stop hides discard while send is saving', () => {
+  mockCapture = capture('take-1', 'stopping');
+  const view = render(<><VoiceRecordingOverlay /><Page chat entityId="hosta:original" /></>);
+  expect(view.getByText('SAVING…')).toBeTruthy();
+  expect(view.queryByLabelText('Stop and send')).toBeNull();
+  expect(view.queryByLabelText('Discard recording')).toBeNull();
+});
 function take(status: string, dispatched = false) {
   return { recordingId: 'take-1', streamId: 'hosta:original', durationS: 12, status,
     draft: { originLabel: 'Original chat' }, manifest: { ...(dispatched ? { dispatchIntent: {} } : {}), audio: { bytes: 100 }, upload: { nextOffset: 50 } } };
 }
+test('a voice take with a committed Send request has no duplicate Send or Discard controls', () => {
+  mockDelivery = { ...mockDelivery, takes: [{ ...take('unsent'), sendRequestedAt: Date.now() }] };
+  const view = render(<><VoiceRecordingOverlay /><Page chat entityId="hosta:original" /></>);
+  expect(view.queryByLabelText('Send recording')).toBeNull();
+  expect(view.queryByLabelText('Discard recording')).toBeNull();
+});
 test.each(['hosta:original', ASSISTANT_STREAM_ID])('destination %s suppresses passive progress and restores the composer on committed navigation', streamId => {
   const pending = { ...take('transcribing'), streamId };
   mockDelivery = { ...mockDelivery, takes: [pending] };

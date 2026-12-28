@@ -48,8 +48,10 @@ export default function GlobalVoiceBar({ anchored = false, docked = false, surfa
   const isRecording = recording?.status === 'recording';
   const interrupted = recording?.status === 'paused';
   const failed = value.failureNotice;
-  const canSend = !!recording && !['starting','stopping'].includes(recording.status) || take?.status === 'unsent';
-  const canDiscard = !!recording || take?.status === 'unsent';
+  const canSend = !!recording && !['starting','stopping'].includes(recording.status)
+    || take?.status === 'unsent' && take.sendRequestedAt == null;
+  const canDiscard = !!recording && recording.status !== 'stopping'
+    || take?.status === 'unsent' && take.sendRequestedAt == null;
   const discard = () => take ? discardRetainedVoiceTake(take) : run(() => discardVoiceTake(id));
   const tone = interrupted || failed ? Tokens.palette.amber : Tokens.palette.green;
   const originLabel = recording?.originLabel || take?.draft?.originLabel || receipt?.originLabel || '';
