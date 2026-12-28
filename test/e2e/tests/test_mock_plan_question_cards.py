@@ -10,7 +10,7 @@ from e2e.scenarios import mock_plan_question_cards as scenario
 
 def test_reader_checks_require_every_placement_and_native_movement():
     sample = dict(scroll=157, table=145, back_delta=0.5, draft=True, jump=True,
-                  returned=True, large_text=True, status=True, identity=True)
+                  returned=True, large_text=True, status=True, identity=True, reconnect=True)
     choice = dict(before_choice_y=440, after_choice_y=35, choice_height=48, viewport_height=420)
     evidence = {key: {**sample, **choice} for key in ("home", "thread", "pending")}
     assert scenario.complete(evidence)
@@ -67,7 +67,7 @@ def test_answer_requires_a_measured_move_from_outside_the_card_viewport():
     def trial(before, after):
         # All other checks passed, including a visible Approve option after Answer.
         sample = dict(scroll=157, table=145, back_delta=.5, draft=True, jump=True,
-                      returned=True, large_text=True, status=True, identity=True,
+                      returned=True, large_text=True, status=True, identity=True, reconnect=True,
                       before_choice_y=440, after_choice_y=35, choice_height=48, viewport_height=420)
         proof = {place: dict(sample) for place in scenario.PLACES}
         proof["thread"].update(before_choice_y=before, after_choice_y=after)
@@ -109,3 +109,53 @@ def test_new_reader_status_proves_a_transition():
         daemon.status_reads.append("plan-00000000-0000-4000-8000-000000000002")
 
     scenario.check_return(SimpleNamespace(tap=tap, wait_absent=lambda _: True), daemon, "answer")
+
+
+def listed(*rows):
+    # Kind, identifier, words and frame as the device lists them: plain text has no identifier, scroll areas are absent.
+    app = dict(type="Application", role="AXApplication", frame=dict(x=0, y=0, width=402, height=874))
+    return [app] + [dict(type=kind, AXUniqueId=name, AXLabel=words, frame=dict(zip(("x", "y", "width", "height"), at)))
+                    for kind, name, words, at in rows]
+
+
+def card_page(shift=0):
+    return listed(("Button", "questions-close", "Close questions", (335, 220, 34, 34)),
+                  ("StaticText", None, "Approve the trail map?", (33, 288 - shift, 336, 24)),
+                  ("Button", "questions-plan-open", "Read full plan, Trail map", (33, 659 - shift, 336, 45)),
+                  ("GenericElement", "questions-option-1", "Approve", (33, 716 - shift, 336, 50)),
+                  ("Button", "questions-skip", "Skip", (33, 611, 76, 44)),
+                  ("Button", "assistant-tab-button", "ASSISTANT", (0, 803, 80, 37)))
+
+
+def reader_page(left=0):
+    return listed(("Button", "questions-plan-back", "Back", (14, 72, 40, 42)),
+                  ("Heading", None, "Trail map", (14, 145, 374, 36)),
+                  *(("StaticText", None, words, (14 + 170 * i - left, 199, 170, 48)) for i, words in enumerate(scenario.TABLE)),
+                  ("Heading", None, "Section 1", (14, 760, 374, 30)),
+                  ("Heading", None, "Section 2", (14, 770, 374, 30)),
+                  ("Button", "assistant-tab-button", "ASSISTANT", (0, 803, 80, 37)))
+
+
+def page(elements):
+    from types import SimpleNamespace
+    return SimpleNamespace(elements=lambda: elements)
+
+
+def test_card_and_reader_are_measured_from_the_controls_the_device_lists():
+    assert scenario.area(card_page(), "card") == dict(x=0, y=267, width=402, height=332)
+    assert scenario.area(reader_page(), "reader") == dict(x=0, y=125, width=402, height=668)
+    assert scenario.area(reader_page(), "table") == dict(x=14, y=199, width=374, height=48)
+    with pytest.raises(RuntimeError, match="questions-plan-back"):
+        scenario.area(card_page(), "reader")
+
+
+def test_only_what_lies_wholly_in_its_area_counts_as_shown():
+    title = ("StaticText", "Approve the trail map?")
+    assert scenario.within(page(card_page()), title, "card")
+    assert not scenario.within(page(card_page()), "questions-plan-open", "card")
+    assert scenario.within(page(card_page(130)), "questions-plan-open", "card")
+    assert not scenario.within(page(card_page(130)), "questions-option-1", "card")
+    assert scenario.choice_position(page(card_page(130))) == (319, 50, 332)
+    assert not scenario.within(page(reader_page()), ("StaticText", "Note"), "table")
+    assert scenario.within(page(reader_page(816)), ("StaticText", "Note"), "table")
+    assert scenario.headings(page(reader_page())) == {0: 145, 1: 760}

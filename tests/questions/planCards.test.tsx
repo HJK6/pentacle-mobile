@@ -1,5 +1,5 @@
 import React from 'react';
-import { ScrollView } from 'react-native';
+import { Modal, ScrollView, StyleSheet, View } from 'react-native';
 import { renderHook, within } from '@testing-library/react-native';
 import { createHash } from 'crypto';
 import { readFileSync } from 'fs';
@@ -7,6 +7,7 @@ import { join } from 'path';
 import { QUESTION_SKIP_TEXT, QUESTION_SNOOZE_PRESETS } from 'pentacle-chat-core';
 import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
 import QuestionsScreen from '../../src/components/questions/QuestionsScreen';
+import { withPlanFrame } from '../../src/components/questions/typed/PlanFrame';
 import { createQuestionCardStore } from '../../src/components/questions/questionCardStore';
 import { selectQuestionDeck, threadQuestionEntry } from '../../src/components/questions/questionSelectors';
 import { submitDeckAnswers } from '../../src/components/questions/submitDeckAnswers';
@@ -15,6 +16,7 @@ import { outboxStore } from '../../src/services/outboxStore';
 import { verifiedPlan } from '../../src/services/questionPlan';
 import { useVoiceAnswers } from '../../src/components/questions/voice/useVoiceAnswers';
 import { installVoiceAnswersCarrier, resetVoiceAnswersForTests } from '../../src/components/questions/voice/voiceAnswersBinding';
+import { getActiveTheme } from '../../constants/themes';
 import fixture from '../fixtures/plan_fixtures_v1.json';
 import { act, checked, deckOf, fireEvent, fixtureCard, flush, harness, inOrder, joined, notify, press, render, resetHarness, screen } from './typedHarness';
 import { delivery, status, threadId } from './planFixture';
@@ -34,6 +36,7 @@ jest.mock('../../src/services/pentacleStream', () => {
   return {
     ...jest.requireActual('../../src/services/pentacleStream'),
     readThreadLedger: (...args: unknown[]) => mockRead(...args),
+    voiceTransportSnapshot: () => ({ ...jest.requireActual('../../src/services/pentacleStream').voiceTransportSnapshot(), ready: mockTransport.ready }),
     getPentacleStreamState: () => h().state,
     usePentacleStreamActions: () => h().actions,
     usePentacleStreamSelector: (select: (state: any) => unknown) => {
@@ -48,6 +51,7 @@ jest.mock('../../src/services/pentacleStream', () => {
 
 const mockRead = jest.fn();
 const mockFocus = { on: true };
+const mockTransport = { ready: true };
 const mockStart = jest.fn();
 const { first, replacement, examples } = fixture;
 
@@ -87,6 +91,7 @@ function expectLocked() {
 beforeEach(() => {
   resetHarness();
   mockFocus.on = true;
+  mockTransport.ready = true;
   mockRead.mockReset();
   mockStart.mockReset().mockResolvedValue('recording');
   harness.actions.beginOptimisticQuestionAnswer.mockReturnValue('queued');
@@ -102,6 +107,36 @@ test('the contract file is byte-identical to the service fixture', () => {
   const bytes = readFileSync(join(__dirname, '../fixtures/plan_fixtures_v1.json'));
   expect(createHash('sha256').update(bytes).digest('hex')).toBe('78f4f333c7bf03cb7dc2e8f6d52f8f40d22614f299e4d49164ef2ea8b7a4407d');
   expect(delivery(first).question.card).toEqual(fixture.list_card);
+});
+
+test('the opened plan covers the page, whatever level the parts of the page have', async () => {
+  const Page = withPlanFrame(() => <View testID="page-part" style={{ zIndex: 190 }}><QuestionDeckCard embedded /></View>);
+  // A level counts against the plan only as far out as no parent closes it off.
+  const outermost = (id: string) => {
+    let found: ReturnType<typeof StyleSheet.flatten> = {};
+    for (let node: any = screen.getByTestId(id, { includeHiddenElements: true }); node; node = node.parent) {
+      const style = typeof node.type === 'string' && StyleSheet.flatten(node.props.style);
+      if (style && style.zIndex !== undefined) found = style;
+    }
+    return found as { zIndex?: number; overflow?: string };
+  };
+  render(<Page />);
+  await settle();
+  expect(outermost('page-part').overflow).toBeUndefined();
+  await press('questions-plan-open');
+  expect(outermost('questions-plan-reader').zIndex ?? 0).toBeGreaterThan(outermost('page-part').zIndex ?? 0);
+  expect(outermost('page-part').overflow).toBe('hidden');
+  await press('questions-plan-back');
+  expect(screen.queryByTestId('questions-plan-reader')).toBeNull();
+  expect(outermost('page-part').overflow).toBeUndefined();
+});
+
+test('a plan over the full list fills the system areas with the page colour', async () => {
+  show('all');
+  await settle();
+  await press('questions-plan-open');
+  const modal = screen.UNSAFE_getAllByType(Modal).find(item => within(item).queryByTestId('questions-plan-reader'))!;
+  expect(StyleSheet.flatten(modal.props.children.props.style).backgroundColor).toBe(getActiveTheme().palette.ink);
 });
 
 test.each(['home', 'thread', 'all'] as const)('%s opens the same full plan and returns to the same unsent draft', async placement => {
@@ -307,6 +342,96 @@ test('a lost connection leaves the open plan readable and Back returns to the dr
   await act(async () => { harness.state = { ...harness.state, connected: false }; notify(); await flush(); });
   await press('questions-typed-send');
   expect(answers()).toEqual([expect.objectContaining({ questionId: first.question_id, planRevision: revision, selections: ['approve'] })]);
+});
+
+test('an open plan stands through a reconnect that is not yet allowed to read', async () => {
+  show();
+  await settle();
+  await press('questions-option-1');
+  await press('questions-plan-open');
+  const scroller = screen.getByTestId('questions-plan-scroll');
+  const set = (connected: boolean, ready: boolean) => act(async () => {
+    mockTransport.ready = ready;
+    harness.state = { ...harness.state, connected };
+    notify();
+    await flush();
+  });
+  const allowed = mockRead.getMockImplementation()!;
+  mockRead.mockImplementation(async (...args) => {
+    if (!mockTransport.ready) throw new Error('Thread authorization unavailable');
+    return allowed(...args);
+  });
+  await set(false, false);
+  await set(true, false);
+  expect(screen.getByTestId('questions-plan-scroll')).toBe(scroller);
+  const reads = mockRead.mock.calls.length;
+  await set(true, true);
+  expect(mockRead.mock.calls.length).toBeGreaterThan(reads);
+  expect(screen.getByTestId('questions-plan-scroll')).toBe(scroller);
+  await press('questions-plan-back');
+  expect(checked('questions-option-1')).toBe(true);
+  expect(screen.getByTestId('questions-typed-send')).toBeEnabled();
+});
+
+test('a plan open in a thread comes back at its place with the card, a closed one stays closed', async () => {
+  const link = { threadId, questionId: first.question_id, notificationId: first.notification_id };
+  const store = createQuestionCardStore();
+  const card = () => <QuestionDeckCard embedded threadDeck={{ links: [link], entries: [threadQuestionEntry(selectQuestionDeck(harness.state)[0], link)!], store }} />;
+  render(<View>{card()}</View>);
+  await settle();
+  const renew = async () => {
+    screen.rerender(<View>{null}</View>);
+    await settle();
+    expect(screen.queryByTestId('questions-plan-reader')).toBeNull();
+    screen.rerender(<View>{card()}</View>);
+    await settle();
+  };
+  await press('questions-plan-open');
+  fireEvent.scroll(screen.getByTestId('questions-plan-scroll'), { nativeEvent: { contentOffset: { x: 0, y: 96 } } });
+  await renew();
+  expect(screen.getByTestId('questions-plan-scroll').props.contentOffset.y).toBe(96);
+  await press('questions-plan-back');
+  await renew();
+  expect(screen.queryByTestId('questions-plan-reader')).toBeNull();
+});
+
+test.each(['home', 'all'] as const)('%s: a new connection ends the earlier proof before it may read, also when it drops again', async placement => {
+  show(placement);
+  await settle();
+  await press('questions-option-1');
+  const set = (connected: boolean, ready: boolean) => act(async () => {
+    mockTransport.ready = ready;
+    harness.state = { ...harness.state, connected };
+    notify();
+    await flush();
+  });
+  await set(false, false);
+  expect(screen.getByTestId('questions-typed-send')).toBeEnabled();
+  await set(true, false);
+  expectLocked();
+  await set(false, false);
+  expectLocked();
+  await press('questions-typed-send');
+  expect(answers()).toEqual([]);
+  await set(true, true);
+  expect(checked('questions-option-1')).toBe(true);
+  expect(screen.getByTestId('questions-typed-send')).toBeEnabled();
+});
+
+test('a drop in the middle of a read leaves the open plan, and only the next proof opens the choices', async () => {
+  show();
+  await settle();
+  await press('questions-plan-open');
+  let cut!: () => void;
+  mockRead.mockImplementationOnce(() => new Promise((_resolve, reject) => { cut = () => reject(new Error('Pentacle stream disconnected')); }));
+  await act(async () => { load(first); notify(); await flush(); });
+  await act(async () => { mockTransport.ready = false; cut(); await flush(); });
+  await act(async () => { harness.state = { ...harness.state, connected: false }; notify(); await flush(); });
+  expect(screen.getByTestId('questions-plan-reader')).toHaveTextContent(/North loop/);
+  expectLocked();
+  await act(async () => { mockTransport.ready = true; harness.state = { ...harness.state, connected: true }; notify(); await flush(); });
+  expect(screen.getByTestId('questions-plan-reader')).toHaveTextContent(/North loop/);
+  expect(screen.getByTestId('questions-option-1')).toBeEnabled();
 });
 
 test('a plan that arrives after its page was left does not open, there or on return', async () => {

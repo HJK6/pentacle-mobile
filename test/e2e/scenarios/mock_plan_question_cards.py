@@ -19,6 +19,9 @@ NAME = "mock_plan_question_cards"
 PLACES = ("home", "thread", "pending")
 TARGET = "extra-extra-extra-large"
 PENDING_LINK = "pentacle://pentacle/questions"
+# The device lists buttons, choices and inputs by identifier, plain text only by its words, and scroll areas not at all.
+TABLE = ("Track", "Distance", "Time", "Owner", "Status", "Weather", "Note")
+TITLE_LINE = 27
 
 
 @contextmanager
@@ -34,6 +37,11 @@ def bound_fixture(config):
         async with serve(daemon.handler, "127.0.0.1", 0, close_timeout=2) as server:
             port = server.sockets[0].getsockname()[1]
             daemon.endpoint = f"ws://127.0.0.1:{port}"
+            loop = asyncio.get_running_loop()
+
+            async def close_all():
+                await asyncio.gather(*(ws.close(1012) for ws in list(daemon.clients)))
+            daemon.drop = lambda: asyncio.run_coroutine_threadsafe(close_all(), loop).result(timeout=8)
             ready.set_result(daemon.endpoint)
             while not stop.is_set():
                 await asyncio.sleep(.05)
@@ -51,7 +59,11 @@ def bound_fixture(config):
     worker = threading.Thread(target=serve_owned, name="synthetic-plan", daemon=True)
     worker.start()
     try:
-        yield {**config, "ws_url": ready.result(timeout=8), "_plan_fixture": daemon}
+        bound = {**config, "ws_url": ready.result(timeout=8), "_plan_fixture": daemon}
+        # React Native measures text once at launch, so the size is set before the app starts.
+        udid = config.get("PENTACLE_GATE_BOUND_SIMULATOR_UDID") or config.get("PENTACLE_SIMULATOR_UDID")
+        with large_text({**config, "SIMULATOR_UDID": udid}):
+            yield bound
     finally:
         daemon.endpoint = None
         stop.set()
@@ -82,7 +94,7 @@ def complete(evidence):
         return type(n) in (int, float) and math.isfinite(n)
 
     def valid(row):
-        return (all(row.get(k) is True for k in ("draft", "jump", "returned", "large_text", "status", "identity"))
+        return (all(row.get(k) is True for k in ("draft", "jump", "returned", "large_text", "status", "identity", "reconnect"))
                 and all(measured(row.get(k)) and row[k] >= 32 for k in ("scroll", "table"))
                 and measured(row.get("back_delta")) and 0 <= row["back_delta"] <= 2
                 and brought_into_view(row))
@@ -130,48 +142,90 @@ def frame(elements, name):
     return hits[0]
 
 
-def swipe(ui, identifier, start, end):
-    ui.check_foreground()
-    elements = ui.elements()
-    area = frame(elements, identifier)
-    roots = [r["frame"] for r in elements if r.get("role") == "AXApplication"]
+def bottom(rect):
+    return rect["y"] + rect["height"]
+
+
+def area(elements, name):
+    """The part of the screen a scroll area shows, from the controls and spacing around it."""
+    roots = [e["frame"] for e in elements if e.get("role") == "AXApplication"]
     if len(roots) != 1:
         raise RuntimeError("unknown application bounds")
     root = roots[0]
-    bottom = min([root["y"] + root["height"]] + [e["frame"]["y"] for e in elements
-                 if e.get("type") == "Keyboard" and e.get("frame", {}).get("height", 0) > 0])
-    left = max(area["x"], root["x"])
-    top = max(area["y"], root["y"])
-    width = min(area["x"] + area["width"], root["x"] + root["width"]) - left
-    height = min(area["y"] + area["height"], bottom) - top
-    if width < 32 or height < 32:
+    left, right = root["x"], root["x"] + root["width"]
+    if name == "card":
+        top, end = bottom(frame(elements, "questions-close")) + 13, frame(elements, "questions-skip")["y"] - 12
+    elif name == "reader":
+        top = bottom(frame(elements, "questions-plan-back")) + 11
+        tabs = [e["frame"]["y"] for e in elements if e.get("AXUniqueId") == "assistant-tab-button"]
+        end = min([bottom(root)] + [y - 10 for y in tabs])
+    elif name == "table":
+        cells = [e["frame"] for e in elements if e.get("type") == "StaticText" and e.get("AXLabel") in TABLE]
+        if len(cells) != len(TABLE):
+            raise RuntimeError("missing or ambiguous table header")
+        top, end = cells[0]["y"], bottom(cells[0])
+        left, right = left + 14, right - 14
+    else:
+        raise ValueError(name)
+    if end - top < 24:
+        raise RuntimeError(f"{name} has no room")
+    return dict(x=left, y=top, width=right - left, height=end - top)
+
+
+def swipe(ui, name, start, end):
+    ui.check_foreground()
+    elements = ui.elements()
+    box = area(elements, name)
+    # The keyboard may lie over the lower part.
+    floor = min([bottom(box)] + [e["frame"]["y"] for e in elements
+                if e.get("type") == "Keyboard" and e.get("frame", {}).get("height", 0) > 0])
+    height = floor - box["y"]
+    if height < 24:
         raise RuntimeError("gesture target obstructed")
-    points = [str(int(value)) for x, y in (start, end) for value in (left + width * x, top + height * y)]
+    points = [str(int(value)) for x, y in (start, end)
+              for value in (box["x"] + box["width"] * x, box["y"] + height * y)]
     ui._command("swipe", *points, "--duration", ".65")
-    time.sleep(.65)
+    settled(ui)
     ui.check_foreground()
 
 
+def settled(ui):
+    """Wait until nothing on the screen moves any more."""
+    previous = None
+    for _ in range(12):
+        frames = [e.get("frame") for e in ui.elements()]
+        if frames == previous:
+            return
+        previous = frames
+        time.sleep(.2)
+    raise RuntimeError("the screen keeps moving")
+
+
 def within(ui, name, container):
+    """The one element of this identifier, or (type, words), that lies wholly in the container."""
     elements = ui.elements()
-    hits = ui.visible(elements, name)
-    if len(hits) != 1:
-        return None
-    rect, bounds = hits[0]["frame"], frame(elements, container)
-    for axis, length in (("x", "width"), ("y", "height")):
-        if rect[axis] < bounds[axis] - 1 or rect[axis] + rect[length] > bounds[axis] + bounds[length] + 1:
-            return None
-    return hits[0]
+    bounds = area(elements, container)
+
+    def matches(e):
+        if isinstance(name, tuple):
+            return (e.get("type"), e.get("AXLabel")) == name
+        return name in (e.get("AXIdentifier"), e.get("AXUniqueId"))
+
+    def inside(rect):
+        return all(rect[at] >= bounds[at] - 1 and rect[at] + rect[size] <= bounds[at] + bounds[size] + 1
+                   for at, size in (("x", "width"), ("y", "height")))
+    hits = [e for e in elements if matches(e) and e.get("frame") and e["frame"]["height"] > 0 and inside(e["frame"])]
+    return hits[0] if len(hits) == 1 else None
 
 
 def reveal(ui, name, *, earlier=False):
-    for attempt in range(6):
-        item = within(ui, name, "questions-scroll")
+    for attempt in range(12):
+        item = within(ui, name, "card")
         if item:
             return item
-        if attempt < 5:
+        if attempt < 11:
             a, b = (.27, .73) if earlier else (.73, .27)
-            swipe(ui, "questions-scroll", (.56, a), (.56, b))
+            swipe(ui, "card", (.56, a), (.56, b))
     raise RuntimeError(f"cannot reveal {name} in card")
 
 
@@ -186,44 +240,36 @@ def snapshot(cap, place, label):
 
 def headings(ui):
     elements = ui.elements()
-    bounds = frame(elements, "questions-plan-scroll")
+    bounds = area(elements, "reader")
     visible = {}
     for index in range(14):
-        name = f"questions-plan-heading-{index}"
-        items = ui.visible(elements, name)
-        if len(items) != 1:
-            continue
-        pos = items[0]["frame"]
-        if bounds["y"] <= pos["y"] and pos["y"] + pos["height"] <= bounds["y"] + bounds["height"]:
-            visible[index] = pos["y"]
+        words = f"Section {index}" if index else "Trail map"
+        items = [e["frame"] for e in elements if (e.get("type"), e.get("AXLabel")) == ("Heading", words)]
+        if len(items) == 1 and bounds["y"] <= items[0]["y"] and bottom(items[0]) <= bottom(bounds):
+            visible[index] = items[0]["y"]
     return visible
 
 
 def exercise_reader(ui, cap, place):
-    first = "questions-plan-table-0-head-0"
-    last = "questions-plan-table-0-head-6"
-    table = "questions-plan-table-0"
-    if "Trail map" not in text(ui.wait("questions-plan-heading-0")):
+    title = within(ui, ("Heading", "Trail map"), "reader")
+    if not title:
         raise RuntimeError("wrong plan title")
-    left = ui.wait(first)
-    if "Track" not in text(left) or within(ui, last, table):
+    # The title's line grows with the text size only when the app really drew large text.
+    large = title["frame"]["height"] >= TITLE_LINE * 1.3
+    if not within(ui, ("StaticText", TABLE[0]), "table") or within(ui, ("StaticText", TABLE[-1]), "table"):
         raise RuntimeError("missing wide table overflow")
     snapshot(cap, place, "top")
     movement = 0
-    for _ in range(6):
+    for _ in range(8):
         # A shared header cell must physically move between frames.
-        a = ui.elements()
-        swipe(ui, table, (.84, .5), (.20, .5))
-        b = ui.elements()
-        for index in range(7):
-            key = f"{table}-head-{index}"
-            try:
-                delta = frame(a, key)["x"] - frame(b, key)["x"]
-            except RuntimeError:
-                continue
-            movement = max(movement, delta)
-        right = within(ui, last, table)
-        if right and "Note" in text(right):
+        def columns():
+            return {e["AXLabel"]: e["frame"]["x"] for e in ui.elements()
+                    if e.get("type") == "StaticText" and e.get("AXLabel") in TABLE}
+        a = columns()
+        swipe(ui, "table", (.84, .5), (.20, .5))
+        b = columns()
+        movement = max([movement] + [a[key] - b[key] for key in a.keys() & b.keys()])
+        if within(ui, ("StaticText", TABLE[-1]), "table"):
             break
     else:
         raise RuntimeError("last column not readable")
@@ -231,7 +277,8 @@ def exercise_reader(ui, cap, place):
     vertical = 0
     for _ in range(3):
         before = headings(ui)
-        swipe(ui, "questions-plan-scroll", (.58, .69), (.58, .43))
+        # From the lowest part of the plan: nothing of the page may lie over it.
+        swipe(ui, "reader", (.58, .95), (.58, .62))
         after = headings(ui)
         for key in before.keys() & after.keys():
             vertical = max(vertical, before[key] - after[key])
@@ -240,7 +287,7 @@ def exercise_reader(ui, cap, place):
     if not after or vertical < 32 or movement < 32:
         raise RuntimeError("reader or table did not move")
     snapshot(cap, place, "reading")
-    return vertical, movement, after
+    return vertical, movement, after, large
 
 
 def check_return(ui, daemon, action, *, opening=False):
@@ -252,8 +299,8 @@ def check_return(ui, daemon, action, *, opening=False):
 
     ui.tap("questions-plan-" + action)
     if opening:
-        ui.wait("questions-plan-scroll")
-    elif not ui.wait_absent("questions-plan-scroll"):
+        ui.wait("questions-plan-back")
+    elif not ui.wait_absent("questions-plan-back"):
         raise RuntimeError("reader remained open")
     deadline = time.monotonic() + 10
     while not proved() and time.monotonic() < deadline:
@@ -262,36 +309,60 @@ def check_return(ui, daemon, action, *, opening=False):
         raise RuntimeError("missing status check or unexpected write")
 
 
+def check_reconnect(ui, daemon):
+    """An open plan is at its place again once a dropped connection is back. Home never takes it away."""
+    before, hellos, seen = headings(ui), daemon.hellos, set(daemon.status_reads)
+    daemon.drop()
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if daemon.hellos > hellos and any(read.startswith("plan-") and read not in seen for read in daemon.status_reads):
+            if before and ui.visible(ui.elements(), "questions-plan-back") and headings(ui) == before:
+                settled(ui)
+                return headings(ui) == before
+        time.sleep(.1)
+    raise RuntimeError("the plan did not come back after a reconnect")
+
+
 def choice_position(ui):
     elements = ui.elements()
-    choice, card = frame(elements, "questions-option-1"), frame(elements, "questions-scroll")
+    choice, card = frame(elements, "questions-option-1"), area(elements, "card")
     return choice["y"] - card["y"], choice["height"], card["height"]
 
 
 def hide_choices(ui):
     """Leave Read full plan in view with every choice below the card's edge."""
-    for _ in range(6):
+    for _ in range(8):
         offset, _height, viewport = choice_position(ui)
-        if offset >= viewport and within(ui, "questions-plan-open", "questions-scroll"):
+        if offset >= viewport and within(ui, "questions-plan-open", "card"):
             return offset
-        swipe(ui, "questions-scroll", (.56, .44), (.56, .56))
+        # Aim for the gap between the plan and the first choice. A drag moves the card ten points less than the finger.
+        move = viewport + 5 - offset
+        move = max(-.7 * viewport, min(.7 * viewport, move + (10 if move > 0 else -10))) / viewport
+        swipe(ui, "card", (.56, .5 - move / 2), (.56, .5 + move / 2))
     raise RuntimeError("choices remain in view beside the plan")
 
 
 def open_pending(config, ui):
     command = scenario_simctl_command("openurl", config["SIMULATOR_UDID"], PENDING_LINK, config=config)
     subprocess.run(command, capture_output=True, text=True, check=True, timeout=20)
-    # The system may ask before it follows a link of its own scheme.
-    if not ui.present("questions-counter", timeout=6) and ui.present(label="Open"):
-        ui.tap(label="Open")
-    ui.wait("questions-counter")
+    # The system may ask before it follows a link of its own scheme. Its question is not part of the app.
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        elements = ui.elements()
+        if ui.visible(elements, "questions-skip") and not ui.visible(elements, "threads-tab-button"):
+            return ui.check_foreground()
+        ask = [e["frame"] for e in elements if (e.get("type"), e.get("AXLabel")) == ("Button", "Open")]
+        if len(ask) == 1:
+            ui._command("tap", *(str(int(ask[0][at] + ask[0][size] / 2)) for at, size in (("x", "width"), ("y", "height"))))
+        time.sleep(.3)
+    raise RuntimeError("All pending did not open")
 
 
 def inspect_place(config, ui, cap, place):
     daemon = config["_plan_fixture"]
     if place == "home":
         ui.wait(label="Questions, 1 pending")
-        if not ui.present("questions-scroll", timeout=2):
+        if not ui.present("questions-skip", timeout=5):
             ui.tap(label="Questions, 1 pending")
     elif place == "thread":
         ui.tap("threads-tab-button")
@@ -301,13 +372,12 @@ def inspect_place(config, ui, cap, place):
         ui.tap("thread-detail-back")
         open_pending(config, ui)
 
-    ui.wait("questions-scroll")
-    initial = text(reveal(ui, "questions-prompt", earlier=True))
-    if daemon.status["envelope"]["title"] not in initial:
-        raise RuntimeError("wrong decision")
+    ui.wait("questions-skip")
+    title = ("StaticText", daemon.status["envelope"]["title"])
+    reveal(ui, title, earlier=True)
     if "Read full plan" not in text(reveal(ui, "questions-plan-open")):
         raise RuntimeError("expected full plan control missing")
-    note = "map " + place
+    note = "Map " + place  # iOS starts a line with a capital
     reveal(ui, "questions-own")
     ui.tap("questions-own")
     ui._command("text", note)
@@ -318,10 +388,10 @@ def inspect_place(config, ui, cap, place):
     reads = sum(read.startswith("plan-") for read in daemon.status_reads)
     snapshot(cap, place, "draft")
     check_return(ui, daemon, "open", opening=True)
-    vertical, horizontal, reading = exercise_reader(ui, cap, place)
+    vertical, horizontal, reading, large = exercise_reader(ui, cap, place)
     check_return(ui, daemon, "back")
     # Observe the returned card without a corrective scroll.
-    restored = within(ui, "questions-plan-open", "questions-scroll")
+    restored = within(ui, "questions-plan-open", "card")
     if not restored:
         raise RuntimeError("Back lost the card position")
     delta = abs(y - restored["frame"]["y"])
@@ -332,17 +402,19 @@ def inspect_place(config, ui, cap, place):
     again = headings(ui)
     anchor = min(reading)
     same = anchor in again and abs(reading[anchor] - again[anchor]) <= 2
+    # In a thread the card is made anew after this, so Back was measured before.
+    stood = check_reconnect(ui, daemon)
+    snapshot(cap, place, "reconnected")
     check_return(ui, daemon, "answer")
-    jumped = within(ui, "questions-option-1", "questions-scroll")
+    jumped = within(ui, "questions-option-1", "card")
     after, height, viewport = choice_position(ui)
     snapshot(cap, place, "answer")
     draft = note in text(reveal(ui, "questions-own"))
     return dict(scroll=vertical, table=horizontal, back_delta=delta, draft=draft,
                 jump=bool(jumped and "Approve" in text(jumped)), returned=same,
-                large_text=size(config) == TARGET, status=sum(read.startswith("plan-") for read in daemon.status_reads) >= reads + 4,
+                large_text=large and size(config) == TARGET, reconnect=stood, status=sum(read.startswith("plan-") for read in daemon.status_reads) >= reads + 4,
                 before_choice_y=before, after_choice_y=after, choice_height=height, viewport_height=viewport,
-                identity=daemon.writes == 0 and daemon.status["envelope"]["title"] in text(
-                    reveal(ui, "questions-prompt", earlier=True)),
+                identity=daemon.writes == 0 and bool(reveal(ui, title, earlier=True)),
                 reader_heading=anchor, reader_y=reading[anchor], resumed_y=again.get(anchor))
 
 
@@ -355,15 +427,14 @@ def run(config, stream, cap=None):
         if not await_event(stream, EventSpec("chat:ws_open", timeout_s=30)):
             raise RuntimeError("fixture connection timed out")
         ui = NativeUI(config)
-        stage = "text size"
-        with large_text(config):
-            for stage in PLACES:
-                proof[stage] = inspect_place(config, ui, cap, stage)
-            stage = "restore text size"
+        for stage in PLACES:
+            proof[stage] = inspect_place(config, ui, cap, stage)
         stage = "coverage"
         if not complete(proof) or daemon.writes:
             raise RuntimeError("incomplete reader coverage")
         return Verdict(NAME, "PASS", extras={"placements": proof, "writes": daemon.writes}).finish()
     except Exception as exc:
-        return Verdict(NAME, "FAIL", error=f"{stage}: {type(exc).__name__}",
+        # Only our own fixed words are repeated. Other errors can carry a command line.
+        why = str(exc) if type(exc) is RuntimeError else type(exc).__name__
+        return Verdict(NAME, "FAIL", error=f"{stage}: {why}",
                        extras={"placements": proof, "writes": daemon.writes, "reads": daemon.reads}).finish()

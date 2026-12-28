@@ -39,14 +39,18 @@ export function usePlanReview(entry: QuestionDeckEntry | undefined, visible: boo
   const id = entry?.questionId;
   const threadId = entry?.thread?.threadId;
   const scope = usePentacleStreamSelector(() => revision ? voiceTransportSnapshot?.()?.scopeGeneration : undefined);
+  // A new connection stands a moment before it may read.
+  const ready = usePentacleStreamSelector(() => revision ? voiceTransportSnapshot?.()?.ready : undefined);
+  const readable = connected !== false && ready !== false;
   // Even a refresh of the same row needs a new grant. A stale promise cannot
   // open the reader, turn controls back on or move a newer card's scroll view.
   const binding = useMemo(() => visible && notification && id && revision
     ? { questionId: id, notificationId: notification.notification_id, planRevision: revision, threadId }
     : undefined, [visible, notification, id, revision, threadId, scope]);
   const [check, setCheck] = useState<Check>();
-  // The reader belongs to the question it was opened on, never to the card's place.
-  const [openKey, setOpenKey] = useState<string>();
+  // The reader belongs to the question it was opened on, never to the card's place. A thread takes its card
+  // away while a connection is renewed, so this is kept with the draft.
+  const [openKey, setOpenKey] = useQuestionCardField<string | undefined>('planOpen', undefined, embedded, store);
   const latest = useRef(binding);
   latest.current = binding;
   const attempt = useRef(0);
@@ -78,23 +82,29 @@ export function usePlanReview(entry: QuestionDeckEntry | undefined, visible: boo
       setCheck({ key, binding, markdown, proved: true });
       if (open) setOpenKey(key);
     } catch {
-      if (current()) {
-        setOpenKey(undefined);
-        setCheck({ key, binding, proved: false, error: PLAN_UNAVAILABLE });
+      if (!current()) return;
+      if (voiceTransportSnapshot?.()?.ready === false) {
+        // A read cut by a drop is not an answer. The next ready connection reads again.
+        setCheck(old => old?.binding === binding && !old.proved ? { ...old, error: PLAN_UNAVAILABLE } : old);
+        return;
       }
+      setOpenKey(undefined);
+      setCheck({ key, binding, proved: false, error: PLAN_UNAVAILABLE });
     }
   }, [binding, key]);
 
   useEffect(() => {
     setOpenKey(old => old === key ? old : undefined);
     if (!binding) { setCheck(undefined); return; }
-    if (connected === false) {
-      setCheck(old => old?.binding === binding && old.proved ? { ...old } : { key, binding, proved: false, error: PLAN_UNAVAILABLE });
+    if (!readable) {
+      // Only a lost connection keeps the grant. A new one ends it, also before it may read.
+      setCheck(old => connected === false && old?.binding === binding && old.proved ? { ...old }
+        : { key, binding, proved: false, markdown: old?.key === key ? old.markdown : undefined, error: PLAN_UNAVAILABLE });
     } else {
       void refresh({ keep: false });
     }
     return () => { attempt.current++; };
-  }, [binding, key, connected, refresh]);
+  }, [binding, key, connected, readable, refresh]);
 
   const current = check?.key === key ? check : undefined;
   const heading = useMemo(() => current?.markdown ? planHeading(current.markdown) : '', [current?.markdown]);
@@ -103,7 +113,7 @@ export function usePlanReview(entry: QuestionDeckEntry | undefined, visible: boo
   const authorized = () => !!binding && latest.current === binding && token === attempt.current
     && current?.binding === binding && current.proved;
   const position = positions.get(key) ?? { y: 0 };
-  const close = () => { setOpenKey(undefined); if (connected !== false) void refresh(); };
+  const close = () => { setOpenKey(undefined); if (readable) void refresh(); };
   return {
     revision, ready: authorized(), authorized,
     error: current?.error,
@@ -120,7 +130,7 @@ export function usePlanReview(entry: QuestionDeckEntry | undefined, visible: boo
       }
     },
     retry: () => { void refresh(); },
-    open: () => { Keyboard.dismiss(); if (connected === false) setOpenKey(key); else void refresh({ open: true }); },
+    open: () => { Keyboard.dismiss(); if (!readable) setOpenKey(key); else void refresh({ open: true }); },
     onChoices: (y: number) => { choicesY.current = y; },
     heading,
     reader: openKey === key && current?.markdown ? {

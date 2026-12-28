@@ -28,6 +28,7 @@ class PlanFixture(MockDaemon):
         super().__init__(Namespace(host="mock-host", recent_limit=500, credential_registry=None))
         self.writes = self.reads = 0
         self.status_reads = []
+        self.hellos = 0
         self.status, self.markdown = plan_text()
         self.revision = hashlib.sha256(self.markdown.encode()).hexdigest()
         qid, nid = self.status["question_id"], self.status["notification_id"]
@@ -39,7 +40,7 @@ class PlanFixture(MockDaemon):
         envelope = self.status["envelope"]
         envelope.update(question_id=qid, producer_stream_id=nav.STREAM, state="open", created_at=created)
         # Enough words above the plan row to scroll every choice out of the card.
-        envelope["body"] += "".join(f"\n\nStop {i}. Compare the printed sign with the map." for i in range(1, 9))
+        envelope["body"] += "".join(f"\n\nStop {i}. Compare the printed sign with the map." for i in range(1, 13))
         envelope["card"]["plan"] = {"revision": self.revision, "markdown": self.markdown}
         self.listing = copy.deepcopy(self.status)
         reduced = self.listing["envelope"]
@@ -71,6 +72,7 @@ class PlanFixture(MockDaemon):
             if msg.get("client") != "pentacle-mobile":
                 await ws.close()
                 return
+            self.hellos += 1
             return await super()._dispatch(ws, msg)
         if self.clients[ws].get("client_kind") != "pentacle-mobile":
             return
@@ -95,3 +97,7 @@ class PlanFixture(MockDaemon):
                     "thread_ledger.thread.list", "thread_ledger.thread.show", "thread_ledger.thread.status",
                     "thread_ledger.timeline"}:
             return await super()._dispatch(ws, msg)
+        if request:
+            # An unanswered request ends the connection after a minute.
+            return await self._send(ws, dict(type=kind + ".error", request_id=request,
+                                             ok=False, error_code="unsupported"))
