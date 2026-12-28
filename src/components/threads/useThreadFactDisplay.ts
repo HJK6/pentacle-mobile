@@ -4,7 +4,7 @@ import { filingRows, type RowFilings } from './ThreadFilingCards';
 import { sourceIdentity, type ChatMarker, type SourceRows, type ThreadSourceNavigation } from './threadSourceNavigation';
 import { traceThreadStatus } from './threadStatusTrace';
 
-const OPEN_WAIT_MS = 250;
+export const OPEN_WAIT_MS = 250;
 
 // The first usable list ends the wait for this pane, even if a later read
 // changes scope. A covered or loading session already has its own placeholder.

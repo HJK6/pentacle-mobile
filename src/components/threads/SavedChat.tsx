@@ -1,0 +1,93 @@
+import React, { useEffect, useReducer, useRef, useSyncExternalStore } from 'react';
+import { FlatList, StyleSheet, Text, View } from 'react-native';
+import { Fonts } from '../../../constants/Colors';
+import { useActiveTheme } from '../../../constants/themes';
+import { useChatTimeZone } from '../../services/chatTimeZone';
+import { peekEventsForStream, selectSessionDetail, type PentacleStreamState } from 'pentacle-chat-core';
+import { selectStreamEventsLoadState, subscribeVoiceTransport, usePentacleStreamSelectorWhen, voiceTransportSnapshot } from '../../services/pentacleStream';
+import { useSavedChat, type SavedChat as Saved, type SavedMessage } from '../../services/savedThreads';
+import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
+import Starfield from '../Starfield';
+import { OPEN_WAIT_MS } from './useThreadFactDisplay';
+
+const DAY = 24 * 60 * 60_000;
+/** The clock, and the day when it was not within the last one. */
+function savedTime(at: number | string | undefined, now = Date.now()) {
+  const date = new Date(at ?? NaN);
+  if (!Number.isFinite(date.getTime())) return '';
+  const clock = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return now - date.getTime() < DAY ? clock : `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${clock}`;
+}
+
+/** Saved messages as plain text. Nothing can be sent, opened or answered from here. */
+function SavedChat({ chat, header }: { chat: Saved; header: React.ReactNode }) {
+  const { palette: p } = useActiveTheme();
+  const ready = useSyncExternalStore(subscribeVoiceTransport, () => voiceTransportSnapshot().ready, () => false);
+  const zone = useChatTimeZone();
+  const renderItem = ({ item }: { item: SavedMessage }) => <View style={[styles.row, item.mine ? styles.mine : styles.theirs,
+    item.mine && { backgroundColor: p.greenWash, borderColor: p.line }]}>
+    <Text style={[styles.text, { color: p.text }]}>{item.text}</Text>
+    {item.at ? <Text style={[styles.time, { color: p.muted }]}>{savedTime(item.at)}</Text> : null}
+  </View>;
+  return <View testID="saved-chat" style={[StyleSheet.absoluteFill, { backgroundColor: p.ink }]}>
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}><Starfield /></View>
+    {header}
+    <Text testID="saved-chat-state" accessibilityLiveRegion="polite" style={[styles.state, { color: p.dim }]}>
+      {`Saved ${savedTime(chat.at)}. ${ready ? 'Loading newer messages…' : 'Not connected.'}`}
+    </Text>
+    <FlatList inverted data={[...chat.rows].reverse()} extraData={zone} keyExtractor={(_, index) => String(chat.rows.length - index)}
+      renderItem={renderItem} contentContainerStyle={styles.list} />
+  </View>;
+}
+
+/**
+ * Whether the chat of this agent has rows, or the answer that it has none. To replace saved text its agent has to
+ * be ready, too, and the rows have to be ones that the chat draws.
+ */
+function useLiveRows(streamId: string | undefined, chat: ThreadLead | null | undefined, replaces: boolean, enabled: boolean) {
+  return usePentacleStreamSelectorWhen(enabled && !!streamId, state => !!streamId && (!replaces || !chat || chatSessionReady(state.sessions, chat))
+    && (selectStreamEventsLoadState(state, streamId).currentGenerationComplete || (peekEventsForStream(state as PentacleStreamState, streamId).length > 0
+      && (!replaces || !!selectSessionDetail(state as PentacleStreamState, streamId, { includeDraft: false })?.transcriptItems.length))));
+}
+
+/**
+ * Saved messages lie over the live screen while it loads behind them, out of reach, and leave with its first
+ * rows. They do not come back in the same visit.
+ */
+export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading = false, off = false, header, children }: {
+  thread: string; /** The agent whose chat this is. */ chat?: ThreadLead | null; streamId?: string; /** The live screen has nothing to show yet. */ loading?: boolean;
+  /** The service has said something else about this thread. */ off?: boolean; header: React.ReactNode; children: (covered: boolean) => React.ReactNode;
+}) {
+  const saved = useSavedChat(thread);
+  // A chat whose rows the app still holds is live from its first frame.
+  const passed = useRef<boolean | undefined>(undefined);
+  const rows = useLiveRows(streamId, chat, !!saved, !passed.current);
+  const ready = !loading && (!streamId || rows);
+  passed.current ??= ready;
+  const [, pass] = useReducer((count: number) => count + 1, 0);
+  // With nothing saved there is nothing to replace. Otherwise the live screen first ends its own short wait
+  // behind the saved text, so no loading sign comes between the two.
+  if (off || (ready && !saved)) passed.current = true;
+  const covered = !!saved && !passed.current;
+  useEffect(() => {
+    if (!covered || !ready) return;
+    const timer = setTimeout(() => { passed.current = true; pass(); }, OPEN_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [covered, ready]);
+  return <View style={styles.fill}>
+    <View style={styles.fill} pointerEvents={covered ? 'none' : 'auto'} accessibilityElementsHidden={covered}
+      importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>{children(covered)}</View>
+    {covered ? <SavedChat chat={saved} header={header} /> : null}
+  </View>;
+}
+
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+  state: { fontFamily: Fonts.rajdhani.medium, fontSize: 14, paddingHorizontal: 14, paddingVertical: 6 },
+  list: { paddingHorizontal: 14, paddingVertical: 10, gap: 14 },
+  row: { gap: 4 },
+  mine: { alignSelf: 'flex-end', maxWidth: '86%', borderWidth: 1, borderTopLeftRadius: 10, borderBottomRightRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
+  theirs: { alignSelf: 'stretch' },
+  text: { fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 22 },
+  time: { fontFamily: Fonts.rajdhani.medium, fontSize: 12 },
+});

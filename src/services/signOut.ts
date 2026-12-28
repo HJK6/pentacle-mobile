@@ -11,7 +11,7 @@ import { USER_PREFERENCES_STORAGE_KEY } from './userPreferences';
 const MARKER = 'sign-out-v1';
 const DOCUMENTS = ['outbox-v1/', 'voice-takes-v1/'];
 const CACHES = ['pentacle-chat-attachments/', 'pentacle-image-share/', 'pentacle-file-delivery/',
-  'composer-documents/', 'ImagePicker/', 'ImageManipulator/'];
+  'composer-documents/', 'ImagePicker/', 'ImageManipulator/', 'saved-threads-v1/'];
 const CAPTURED_VOICE = /^pentacle-voice-.*\.m4a$/;
 const RECORDING_WAIT_MS = 2000;
 const RESTART_WAIT_MS = 5000;

@@ -3960,9 +3960,31 @@ function clearRefusedHome() {
   setState(mutatePentacleEventBuckets(cleared, { type: 'evict-stream', streamId: home }));
 }
 
+const accessRefusals = new Set<() => void>();
+/** The service refuses this phone or its credential. Told before anything else hears of it, so what was kept is gone first. */
+export function subscribeAccessRefusal(listener: () => void) {
+  accessRefusals.add(listener);
+  return () => { accessRefusals.delete(listener); };
+}
+function announceAccessRefusal() {
+  // One that fails stops nothing.
+  for (const refused of accessRefusals) try { refused(); } catch (error) { console.warn('A listener to the refused access failed', error); }
+}
+/** The service gives these codes to any request of a phone that it does not accept. They are not about what was asked for. */
+const refusesPhone = (code: unknown) => code === 'operator_credential_revoked' || code === 'operator_auth_invalid' || code === 'authentication_required';
+
+const historyDenials = new Set<(streamId: string) => void>();
+/** The service refuses the history of one chat. */
+export function subscribeHistoryDenial(listener: (streamId: string) => void) {
+  historyDenials.add(listener);
+  return () => { historyDenials.delete(listener); };
+}
+function announceHistoryDenial(streamId: string) { for (const denied of historyDenials) denied(streamId); }
+
 /** The service does not accept this phone. It answers an expired challenge the same way, so the phone keeps trying. */
 function refuseAccess(generation: number, socket: WebSocket, reason: string, closed?: { code?: number; wasClean?: boolean }) {
   if (!socketGenerationMatches(generation) || socket !== ws) return;
+  announceAccessRefusal();
   serviceHold = 'refused';
   invalidateAssistantThreadOrigins();
   clearRefusedHome();
@@ -5209,6 +5231,7 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
           const refused = openingRefusal(message, message.request_id);
           if (refused) { pending.resolve(refused); return; }
           const code = typeof message.error_code === 'string' ? message.error_code : 'thread_request_failed';
+          if (refusesPhone(code)) announceAccessRefusal();
           if (expected === 'thread_ledger.thread.spawn') {
             // Only a terminal rejection frees the launch key. A slow or lost confirmation may have created the agent.
             const rejected = ['spawn_failed', 'spawn_catalog_version_conflict', 'spawn_queue_timeout', 'spawn_queue_evicted'].includes(code);
@@ -5544,8 +5567,10 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
   }
 
   if (message.type === 'auth.error') {
+    const revoked = message.error === 'revoked' || message.error === 'credential_revoked';
+    if (revoked) announceAccessRefusal();
     invalidateAssistantThreadOrigins();
-    if (message.error === 'revoked' || message.error === 'credential_revoked') clearRefusedHome();
+    if (revoked) clearRefusedHome();
     updateState({
       connected: false,
       connecting: false,
@@ -6295,6 +6320,7 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
 
   if ((message.type === 'request_stream_events.chunk' || message.type === 'request_stream_events.ok' ||
        message.type === 'request_stream_events.error') && typeof message.request_id === 'string') {
+    if (refusesPhone(message.error_code)) announceAccessRefusal();
     const pending = pendingRequests.get(message.request_id);
     if (pending?.assistantOrigins && message.stream_id === assistantInventory?.stream_id &&
         message.session_generation !== undefined && message.session_generation !== assistantInventory?.session_generation)
@@ -6312,8 +6338,10 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
         settlePendingRequest(message.request_id)?.reject(new Error(limited ? ORIGIN_LIMITED : 'Thread origins unavailable'));
         if (pending.assistantOrigins?.identity === assistantHomeIdentityEpoch &&
             (message.stream_id === undefined || message.stream_id === assistantInventory?.stream_id) &&
-            message.type === 'request_stream_events.error' && historyAccessDenied(message.error_code))
+            message.type === 'request_stream_events.error' && historyAccessDenied(message.error_code)) {
+          if (assistantInventory) announceHistoryDenial(assistantInventory.stream_id);
           invalidateAssistantThreadOrigins();
+        }
       } else if (message.type === 'request_stream_events.chunk') {
         pending.streamEvents = [...(pending.streamEvents ?? []), ...events];
         refreshPendingRequestTimeout(message.request_id);
@@ -6579,8 +6607,9 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
       if (!result.matched || !token) {
         if (streamEventsRequestOwnsWindow(message.request_id, token)) return;
       } else {
-        if (pending.assistantOrigins?.identity === assistantHomeIdentityEpoch && historyAccessDenied(message.error_code))
-          invalidateAssistantThreadOrigins();
+        const denied = historyAccessDenied(message.error_code);
+        if (denied) announceHistoryDenial(token.streamId);
+        if (pending.assistantOrigins?.identity === assistantHomeIdentityEpoch && denied) invalidateAssistantThreadOrigins();
         setState(applyStreamEventsFinalState(state, token, result));
       }
       settlePendingRequest(message.request_id);

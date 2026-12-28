@@ -18,6 +18,7 @@ export function createThreadChatCache(transport = { subscribe: subscribeVoiceTra
   const chats = new Map<string, { ticket: number; show?: ChatShow }>();
   const account = () => { const now = transport.snapshot(); return `${now.serverIdentity}|${now.credentialId}|${now.scopeGeneration}${now.hold === 'refused' ? '|refused' : ''}`; };
   let seen: string | undefined;
+  const observers = new Set<(threadId: string, chat?: ThreadLead) => void>();
   function clear() { cleared = counter += 1; chats.clear(); }
   function drop(threadId: string) { chats.set(threadId, { ticket: counter += 1 }); }
   return {
@@ -40,7 +41,10 @@ export function createThreadChatCache(transport = { subscribe: subscribeVoiceTra
     keep(ticket: number, from: string | undefined, threadId: string, show?: ChatShow) {
       if (from === undefined || from !== scope || ticket < cleared || ticket < (chats.get(threadId)?.ticket ?? 0)) return;
       chats.set(threadId, { ticket, show: show?.chat && show });
+      for (const observer of observers) observer(threadId, show?.chat);
     },
+    /** For what is kept beside this: each accepted answer, with the agent it names or none. */
+    observe(observer: (threadId: string, chat?: ThreadLead) => void) { observers.add(observer); },
     drop,
     clear,
   };

@@ -7,6 +7,7 @@ import { readThreadLedger, subscribeAssistantOriginsChanged, subscribeVoiceTrans
 import { laneSwatch, sameFiling } from '../../services/threadLaneColors';
 import { threadBrowseRequest, threadQualifiedLead, type ThreadOverview } from '../../services/threadLedger';
 import { threadChatCache } from '../../services/threadChatCache';
+import { savedThreads } from '../../services/savedThreads';
 import { threadListCache, withoutAttention } from '../../services/threadListCache';
 import { savedLaneDecoration, threadOverviewViews } from '../../services/threadViewModels';
 import { voiceScopeHash } from '../../services/voiceTakeStore';
@@ -51,9 +52,10 @@ export function useThreadListRead({ focused, showing }: {
     session => session.stream_id === ASSISTANT_STREAM_ID && session.capabilities?.protected_home_v1 === true));
   const stamp = `${transport.scopeGeneration}:${transport.socketGeneration}:${protectedHome === true}`;
   const authScope = threadViewScope(transport);
-  const protection = useRef({ authScope, enabled: protectedHome === true });
-  if (transport.ready || protection.current.authScope !== authScope)
-    protection.current = { authScope, enabled: protectedHome === true };
+  // Before the first connection the saved threads say how Home was protected, so a thread opened from them stays open.
+  const enabled = transport.ready ? protectedHome === true : protectedHome === true || savedThreads.protectedHome() === true;
+  const protection = useRef({ authScope, enabled });
+  if (transport.ready || protection.current.authScope !== authScope) protection.current = { authScope, enabled };
   const viewScope = JSON.stringify([authScope, protection.current.enabled]);
   // Before the connection is ready the protection is not known yet; once it is, a copy confirmed under the other mode is retired.
   useEffect(() => {

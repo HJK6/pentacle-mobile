@@ -32,6 +32,7 @@ jest.mock('../src/services/pentacleStream', () => ({
   returnUnsentMessages: () => () => undefined,
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {}, observePentacleStream: () => () => {},
   subscribeAssistantOriginsChanged: () => () => {},
+  selectStreamEventsLoadState: () => ({ currentGenerationComplete: true }),
   usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: any) => unknown) => select({ sessions: [{ ...mockLead, session_generation: 'one', host: 'host-a', model: 'claude-fable-5', effort: 'high' }], notifications: [], workLanes: null }),
   useThreadLaneInventoryCurrent: () => false,
   readThreadLedger: (...args: unknown[]) => mockRead(...args),

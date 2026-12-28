@@ -10,7 +10,7 @@ import type { SpawnIntentKeeper } from '../../services/spawnIntent';
 import type { ThreadPromiseReceipt } from '../../hooks/usePromiseCheckins';
 import type { LinkedHistorySource } from './useLinkedHistory';
 import type { ThreadSourceNavigation } from './threadSourceNavigation';
-import type { ThreadLead } from '../../services/threadLedger';
+import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
 import { usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
 import { useNewSessionFlow } from '../useNewSessionFlow';
 
@@ -40,8 +40,7 @@ export function NewThreadButton({ intent, onCreated }: NewThreadAction) {
 
 export function ConnectedChat({ binding, linkedHistory, promiseReceipts, header, sourceNavigation, conversationVisible = true, unconfirmed = false }: { linkedHistory?: LinkedHistorySource; promiseReceipts?: readonly ThreadPromiseReceipt[]; unconfirmed?: boolean; binding: ThreadLead & {threadId: string}; header: React.ReactNode; sourceNavigation?: ThreadSourceNavigation; conversationVisible?: boolean }) {
   const { stream_id, generation } = binding;
-  const ready = usePentacleStreamSelectorWhen(true, state => state.sessions.some(session =>
-    session.stream_id === stream_id && session.session_generation === generation && !('status' in session && session.status === 'closed') && session.bootstrap_state === 'ready'));
+  const ready = usePentacleStreamSelectorWhen(true, state => chatSessionReady(state.sessions, { stream_id, generation }));
   if (!ready) return <View style={{flex: 1}}>{header}<ActivityIndicator accessibilityLabel="Connecting to agent" /></View>;
   return <ChatConfirmed.Provider value={!unconfirmed}>
     <SessionScreen streamId={stream_id} header={header} threadBinding={binding} linkedHistory={linkedHistory} promiseReceipts={promiseReceipts} sourceNavigation={sourceNavigation} conversationVisible={conversationVisible} />

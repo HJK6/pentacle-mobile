@@ -13,7 +13,8 @@ import { supportsThreadMedia } from './threadSendProtocol';
 // Two facts are kept for display alone, until the live answer replaces both. `waiting` (Needs you) is
 // retired a minute after it was first shown without a live answer. A lane colour is kept as its palette
 // key, only while the live list shows it verified for the row's own filing.
-// One account on one server, under the protection mode it was confirmed in. Nothing is written to disk.
+// One account on one server, under the protection mode it was confirmed in. Nothing is written to disk here:
+// `savedThreads` keeps a few fields of it for the next start and hands them back through `restore`.
 
 // What a list row may keep. Any field this version does not know is dropped.
 const LIST_FIELDS = ['thread_id', 'title', 'state', 'canonical_thread_id', 'merged_into', 'stream_id', 'lane', 'filing', 'last_visible_at', 'status_preview', 'waiting'] as const;
@@ -74,6 +75,8 @@ export function createThreadListCache(transport: Transport = { subscribe: subscr
   let deadline: ReturnType<typeof setTimeout> | undefined;
   // The list itself is moving the filing evidence and settles its rows when it is done.
   let accepting = false;
+  // The kept list came from an earlier start and no answer has replaced it.
+  let restored = false;
   const listeners = new Set<() => void>();
   const refusals = new Set<() => void>();
   const account = (of: Pick<ReturnType<Transport['snapshot']>, 'serverIdentity' | 'credentialId' | 'scopeGeneration'> = transport.snapshot()) =>
@@ -100,6 +103,7 @@ export function createThreadListCache(transport: Transport = { subscribe: subscr
   /** A refused list, a sign-out or an account change. Nothing asked for before it can fill the list again. */
   function clear() {
     cleared = counter += 1;
+    restored = false;
     stopDeadline();
     stopTimer(connection);
     publish({ saved: null, live: null, failed: 0 });
@@ -158,6 +162,7 @@ export function createThreadListCache(transport: Transport = { subscribe: subscr
     if (on && !evidence(() => on.connection.filings.acceptList(on.token, rows))) return false;
     for (const [id, at] of dropped) if (at < ticket) dropped.delete(id);
     keptAt = ticket;
+    restored = false;
     counter += 1;
     stopDeadline();
     stopTimer(connection);
@@ -214,7 +219,19 @@ export function createThreadListCache(transport: Transport = { subscribe: subscr
     subscribe(listener: () => void) { watch(); listeners.add(listener); return () => { listeners.delete(listener); }; },
     /** The whole list was refused or could not be read. For whatever else was kept under the same permission. */
     subscribeRefusal(listener: () => void) { watch(); refusals.add(listener); return () => { refusals.delete(listener); }; },
+    /** For what is kept beside the list, not for a surface: it does not hold the connection. */
+    observe(listener: () => void, refused: () => void) { listeners.add(listener); refusals.add(refused); },
     snapshot: () => list,
+    /** The list of an earlier start. It fills an empty cache only, and nothing in it is live. */
+    restore(scope: string, rows: readonly ThreadOverview[], protectedHome: boolean, filtered: boolean) {
+      // The credential it belongs to was loaded in this same step. That is not a change of account.
+      if (seen !== undefined) seen = standing();
+      if (list.saved?.scope === scope) return;
+      restored = true;
+      publish({ saved: { scope, rows, protectedHome, filtered, swatches: new Map() } });
+    },
+    /** The restored list has come to its end. A list answered in this run stays. */
+    expire() { if (restored) { restored = false; publish({ saved: null }); } },
     peek: (scope: string | undefined) => (scope && list.saved?.scope === scope ? list.saved : null),
     /** The connection in use. Its evidence and its live answer last while a surface is mounted on it. */
     connect(key: string, protectedHome: boolean, current: () => boolean): ThreadConnection {
