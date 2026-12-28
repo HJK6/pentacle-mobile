@@ -181,6 +181,11 @@ export default function SecretViewCard({ card: record, active, accent, binding, 
     && guard !== null && isSecretViewGuardVisible(guard)
     && (card.status === 'pending' || card.status === 'shown');
   const renderValue = visible && value.current !== null;
+  // A server receipt alone cannot confirm that this mounted card displayed anything.
+  const displayedHere = useRef(false);
+  useLayoutEffect(() => {
+    if (renderValue) displayedHere.current = true;
+  }, [renderValue]);
   useLayoutEffect(() => {
     if (phase.kind === 'visible' && !visible) leave();
   }, [leave, phase.kind, visible]);
@@ -196,6 +201,7 @@ export default function SecretViewCard({ card: record, active, accent, binding, 
   const closedAt = card.resolvedAt ? Date.parse(card.resolvedAt)
     : phase.kind === 'shown' || phase.kind === 'visible' ? phase.receivedAt : NaN;
   const clock = Number.isFinite(closedAt) ? new Date(closedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null;
+  const receipt = displayedHere.current ? 'Shown on this phone' : 'Shown';
   const waiting = status === 'ready' || status === 'revealing';
   const canClose = !closing && active && foreground && !!secretViewConnection() && card.status === 'pending';
   const disabled = status !== 'ready' || !canClose;
@@ -247,7 +253,7 @@ export default function SecretViewCard({ card: record, active, accent, binding, 
           </>
         ) : null}
         {waiting ? <Text style={styles.note}>Shown here after Face ID, for 60 seconds.</Text> : null}
-        {status === 'shown' ? <Text style={styles.note}>{clock ? `Shown on this phone at ${clock}.` : 'Shown.'} Ask again to see it once more.</Text> : null}
+        {status === 'shown' ? <Text style={styles.note}>{receipt}{clock ? ` at ${clock}.` : '.'} Ask again to see it once more.</Text> : null}
         {status === 'failed' ? <><Text style={styles.error}>Could not get this secret. Nothing was shown.</Text>
           <Text style={styles.note}>Ask again to see it.</Text></> : null}
         {status === 'expired' ? <Text style={styles.note}>Expired. Ask again to see it.</Text> : null}
