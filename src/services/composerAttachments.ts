@@ -17,6 +17,13 @@ export function setStagedAttachments(streamId: string, value: Update, scoped = f
   else staged.delete(streamId);
   for (const listener of listeners) listener();
 }
+/** The photos of a draft that goes on in another composer. */
+export function moveStagedAttachments(from: string, to: string, scoped: boolean) {
+  const moving = staged.get(from)?.assets;
+  if (!moving?.length) return;
+  setStagedAttachments(to, current => [...current, ...moving], scoped);
+  setStagedAttachments(from, []);
+}
 export function resetStagedAttachments(preserveScoped = false) {
   generation++;
   // Thread keys already include the credential. Stream IDs alone can recur under another account.

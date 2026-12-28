@@ -417,9 +417,12 @@ export class OutboxStore {
     // Only the exact claimed revision was consumed, even after identical retyping.
     for (const entry of this.records.values()) {
       if ((entry.kind !== 'text' && entry.kind !== 'photo') || !entry.draftRevision) continue;
-      const draft = this.records.get(this.key(entry.scopeHash, this.draftId(entry.registration ? registeredDraftKey(entry.registration) : entry.streamId)));
-      if (draft?.kind === 'draft' && draft.text && (draft.revision ?? 'legacy') === entry.draftRevision)
-        await this.commit({...draft, text: '', revision: this.io.uuid()});
+      // An earlier version kept the words of a thread under its agent.
+      for (const owner of new Set([entry.registration ? registeredDraftKey(entry.registration) : entry.streamId, entry.streamId])) {
+        const draft = this.records.get(this.key(entry.scopeHash, this.draftId(owner)));
+        if (draft?.kind === 'draft' && draft.text && (draft.revision ?? 'legacy') === entry.draftRevision)
+          await this.commit({...draft, text: '', revision: this.io.uuid()});
+      }
     }
     this.loaded = true;
     this.publish();

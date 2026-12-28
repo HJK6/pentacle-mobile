@@ -64,6 +64,8 @@ export const threadVoiceRequestId = (recordingId: string) => `thread-voice-${rec
 export const isThreadVoiceRequestId = (requestId: string) => /^thread-voice-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId);
 export const threadInputRowId = (requestId: string) => `thread-input-${requestId}`;
 
+/** A thread keeps its draft when another agent takes over, so no agent is part of the key. */
+export const threadChatDraftKey = (threadId: string) => JSON.stringify(['thread-chat', threadId]);
 /** Addressing a thread inside the assistant must not borrow either chat's open input. */
 export const registeredDraftKey = (target: import('./pentacleStream').ChatRegistration) =>
-  target.addressed ? JSON.stringify(['thread-reply', target.threadId, target.streamId, target.generation]) : target.streamId;
+  target.addressed ? JSON.stringify(['thread-reply', target.threadId, target.streamId, target.generation]) : threadChatDraftKey(target.threadId);

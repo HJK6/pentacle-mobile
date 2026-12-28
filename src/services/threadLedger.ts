@@ -21,6 +21,9 @@ export function mergeThreadTimelinePages(pages: readonly ThreadTimelinePage[]): 
   }
   return entries.reverse();
 }
+/** The agents that answered in this thread. */
+export const threadReplyAuthors = (pages: readonly ThreadTimelinePage[]) =>
+  [...new Set(mergeThreadTimelinePages(pages).filter(entry => entry.entry_kind === 'direct_reply').map(entry => entry.author))];
 /** Request constructors are not a transport and do not confer authority. */
 export function threadListRequest() {
   return { type: 'thread_ledger.thread.list', include_context: true, overview: true } as const;

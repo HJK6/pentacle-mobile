@@ -1,4 +1,4 @@
-import { resetStagedAttachments } from './composerAttachments';
+import { moveStagedAttachments, resetStagedAttachments } from './composerAttachments';
 import { outboxStore } from './outboxStore';
 import { useCallback, useState, useSyncExternalStore } from 'react';
 
@@ -13,6 +13,14 @@ export function setDraft(streamId: string, value: string | ((text: string) => st
   drafts.set(streamId, { text, revision: draftRevision(streamId) + 1 });
   if (outboxStore.scopeHash()) void outboxStore.setDraft(streamId,text).catch(() => undefined);
   for (const listener of listeners) listener();
+}
+/** The words and photos go on in another composer. */
+export function moveDraft(from: string, to: string) {
+  moveStagedAttachments(from, to, false);
+  const words = draftText(from);
+  if (!words) return;
+  setDraft(to, current => [current, words].filter(Boolean).join('\n'));
+  setDraft(from, '');
 }
 // An open reply label owns the words in its box. Text from elsewhere asks first.
 const holders = new Map<string, () => boolean>();

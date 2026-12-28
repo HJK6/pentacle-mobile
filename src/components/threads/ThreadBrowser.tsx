@@ -1,5 +1,7 @@
 import { ThreadMark } from './ThreadMark';
 import { ThreadMenu, type ThreadManage } from './ThreadMenu';
+import { ComposerStatusRow, ReplaceRow, SwapButton, WaitingForAgent, type ThreadReplaceActions } from './ThreadReplace';
+import { agentName } from '../../services/threadReplace';
 import type { Delivery } from '../chat/Delivery';
 import type { DashboardLink, ThreadMedia } from 'pentacle-chat-core';
 import type { PentacleMessageSummary } from 'pentacle-chat-core';
@@ -25,7 +27,7 @@ import type { ThreadMilestones } from './useThreadMilestones';
 import type { LinkedHistorySource } from './useLinkedHistory';
 import { sourceIdentity, type ThreadSourceNavigation } from './threadSourceNavigation';
 import type { ThreadStatusController } from './useThreadStatus';
-import type { ThreadTurn } from '../../services/threadTurnPresentation';
+import { threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** View data is supplied by the caller. It is not an authorization or wire contract. */
 export type ThreadMessageView = ThreadMedia & { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string; timestamp?: string; author?: string; source?: Readonly<Record<string, unknown>>; sourceKey?: string; ledgerKey?: ThreadTimelineKey; requestId?: string; localIntent?: boolean; dashboardLink?: DashboardLink; summary?: PentacleMessageSummary };
@@ -64,10 +66,10 @@ export type ThreadView = {
   coveredConfirmed?: ReadonlySet<string>;
 };
 
-type Props = { /** Without this the list is settled. */ listState?: 'loading' | 'failed'; onBack?: () => void; listPosition?: ThreadListPosition; status?: ThreadStatusController; statusContext?: ThreadStatusContext; manage?: ThreadManage; milestones?: ThreadMilestones; readSource?: (key: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>; waiting?: boolean; newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; delivery?: Delivery };
+type Props = { /** Without this the list is settled. */ listState?: 'loading' | 'failed'; onBack?: () => void; listPosition?: ThreadListPosition; status?: ThreadStatusController; statusContext?: ThreadStatusContext; manage?: ThreadManage; replace?: ThreadReplaceActions; milestones?: ThreadMilestones; readSource?: (key: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>; waiting?: boolean; newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; delivery?: Delivery };
 
 /** The base view deliberately performs no network requests or sends. */
-export function ThreadBrowser({ listState, onBack, newThread, threads, listPosition, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents, remote, delivery, status, waiting, milestones, readSource, statusContext, manage }: Props) {
+export function ThreadBrowser({ listState, onBack, newThread, threads, listPosition, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents, remote, delivery, status, waiting, milestones, readSource, statusContext, manage, replace }: Props) {
   const { palette: p, scheme } = useActiveTheme();
   const localPosition = useMemo(createThreadListPosition, []);
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
@@ -116,6 +118,13 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
   const lead = selected?.verified ? session : undefined;
   const lane = selected?.lane ?? 'No lane';
   const facts = [state && state[0].toUpperCase() + state.slice(1), lead?.model?.trim() && modelDisplayName(lead.model), lead?.effort?.trim()].filter(Boolean);
+  const effort = lead?.effort?.trim();
+  const from = [agentName(lead?.model), effort && effort[0].toUpperCase() + effort.slice(1)].filter(Boolean).join(' · ');
+  const statusRow = replace?.op ? <ReplaceRow replace={{ ...replace, op: replace.op }}
+    current={session && !('status' in session && session.status === 'closed') ? agentName(session.model) : ''} /> : null;
+  const running = replace?.op?.state === 'running' ? replace.op.name || 'the new agent' : undefined;
+  const waitingFor = useMemo(() => running === undefined ? null : { name: running,
+    requests: new Set([...intents ?? [], ...remote ?? []].filter(threadTurnWorking).map(turn => turn.intent.requestId)) }, [running, intents, remote]);
   const header = (chip: boolean) => selected && <View style={[styles.header, { borderBottomColor: p.line }]}>
       {back}
       {mark(selected)}
@@ -123,6 +132,7 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
         <Text numberOfLines={1} style={[styles.title, { color: p.text }]}>{selected.title}</Text>
         <Text testID="thread-header-meta" numberOfLines={1} style={[styles.meta, { color: p.muted }]}><Text style={{ color: p.dim }}>{lane}</Text>{facts.map((fact, index) => `${lane || index ? ' · ' : ''}${fact}`).join('')}</Text>
       </View>
+      {chip && replace && <SwapButton key={selected.id} threadId={selected.id} from={from} replace={replace} onCover={setCovered} />}
       {chip && status && <StatusChip status={status} attention={!!waiting || !!statusContext?.questions.length} open={open}
         toggle={() => showStatus(!open)} />}
       {chip && manage && <ThreadMenu key={selected.id} title={selected.title} manage={manage} onCover={setCovered} />}
@@ -155,13 +165,13 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
             onSend: onSend ? (...args) => onSend(selected.id, ...args) : undefined,
           }} extras={{chrome}} />}
       </View>;
-    return status && !selected.hideContent ? <ThreadQuestions.Provider key={selected.id} value={threadDeck}>
+    return <ComposerStatusRow.Provider value={statusRow}><WaitingForAgent.Provider value={waitingFor}>{status && !selected.hideContent ? <ThreadQuestions.Provider key={selected.id} value={threadDeck}>
       <ThreadStatusDetail status={status} waiting={waiting} milestones={milestones} compactSources={compactSources} nativeStream={selected.chat?.stream_id}
       context={statusContext && { ...statusContext, questions: questions.filter(q => statusContext.questions.includes(q)) }} readSource={readSource} titleHeader={titleHeader}
       sourceHeader={header(false)} laneColor={color(selected)}
       statusVisible={open} onStatusVisibleChange={showStatus}
       conversation={conversation} />
-    </ThreadQuestions.Provider> : conversation(titleHeader);
+    </ThreadQuestions.Provider> : conversation(titleHeader)}</WaitingForAgent.Provider></ComposerStatusRow.Provider>;
   }
 
   return <ThreadList threads={threads} state={listState} position={listPosition ?? localPosition} back={onBack && back} newThread={newThread}

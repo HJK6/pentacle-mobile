@@ -112,6 +112,7 @@ import { localizeInlineNodes } from '../../../src/utils/localizeInlineNodes';
 import RenameChatModal from '../../../src/components/RenameChatModal';
 import { AgentThreadHistoryModal, type AgentThreadHistoryTarget } from '../../../src/components/AgentThreadHistoryModal';
 import { Spinner } from '../../../src/components/ArcaneAtoms';
+import { ComposerStatusRow, WaitingForAgent } from '../threads/ThreadReplace';
 import { AttachmentBubble } from '../../../src/components/AttachmentBubble';
 import { threadFilmMedia } from '../../../src/services/chatFilm';
 import { ImageViewerModal } from '../../../src/components/ImageViewerModal';
@@ -5963,6 +5964,7 @@ function ChatViewport({
   // The inverted list grows down when the working controls disappear.
   // Reserve only their measured space until the reader returns to the end.
   const [dockHeight, setDockHeight] = useState(0);
+  const statusRow = React.useContext(ComposerStatusRow);
   useLayoutEffect(() => {
     if (!working && isAtBottom && !isDragging) setDockHeight(0);
   }, [working, isAtBottom, isDragging]);
@@ -6225,7 +6227,8 @@ function ChatViewport({
         }}
       >
         {!threadDeck && questions && <QuestionFab {...questions} accent={chrome.accent} />}
-        {working ? <WorkingIndicatorRow key={working.workingIdentity} chrome={chrome} {...working}
+        {statusRow ? <View onLayout={event => setDockHeight(event.nativeEvent.layout.height)}>{statusRow}</View>
+          : working ? <WorkingIndicatorRow key={working.workingIdentity} chrome={chrome} {...working}
           onHeight={setDockHeight} /> : (!isAtBottom || isDragging) && dockHeight > 0
             ? <View pointerEvents="none" testID="held-work-space" style={{height: dockHeight}} /> : null}
         {children}
@@ -6239,6 +6242,7 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, staleFacts, la
   // Saved facts read as lines after their source message.
   const lines = statusMarkers?.filter(entry => entry.kind === 'check' || entry.kind === 'updated' || entry.kind === 'removed' || threadFactLabel(entry));
   const content = <TranscriptRowWithFetchedAttachments {...props} />;
+  const waiting = React.useContext(WaitingForAgent);
   return (
     <View style={[styles.machineGroup, expanded && styles.harnessExpandedRow,
       sourceHighlighted && { borderColor: props.chrome.accent, borderWidth: 1, borderRadius: 5 }]}
@@ -6247,6 +6251,8 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, staleFacts, la
       {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
       {notice ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{notice}</Text> : null}
       {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty}>{content}</ThreadOriginRow> : content}
+      {waiting && props.item.isUser && waiting.requests.has((props.item as ThreadRow).threadRequestId ?? '')
+        ? <Text {...NON_SELECTABLE_TEXT} style={[styles.machineTimestamp, styles.waitingForAgent]}>Waiting for {waiting.name}</Text> : null}
       {lines?.map(entry => <ThreadEventLine key={markerKey(entry)}
         entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} stale={staleFacts} />)}
       {!!filings?.below && !!onOpenFiling && <ThreadFilingCards cards={filings.below} stale={staleFacts} onOpen={onOpenFiling} />}
@@ -6392,7 +6398,7 @@ export function ComposerBar({
   /** False where the send path is not the durable outbox's (All Chats): Files stays images only. */
   offerDocuments?: boolean;
 }) {
-  const inputKey = registration?.addressed ? registeredDraftKey(registration) : streamId;
+  const inputKey = registration ? registeredDraftKey(registration) : streamId;
   const {composer, setComposer, staging, submit} = useChatDraft(inputKey, record, onSend, replyTo);
   const mediaDraft = record?.media;
   const opening = !!record && !threadVoiceDestination;
@@ -8589,6 +8595,7 @@ const styles = themedStyles(() => ({
     fontVariant: ['tabular-nums'],
   },
   // C (working indicator): chrome-less row above the composer.
+  waitingForAgent: { alignSelf: 'flex-end' },
   workingIndicatorRow: {
     flexDirection: 'row',
     alignItems: 'center',
