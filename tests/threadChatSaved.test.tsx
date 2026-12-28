@@ -26,6 +26,7 @@ jest.mock('../src/hooks/usePentacleToken', () => () => ({ isReady: true, token: 
 // The restart that follows the tap is not part of this suite.
 jest.mock('../src/services/signOut', () => ({ signOutMarked: () => false, refuseWhileSigningOut: () => {}, signOut: (drop: () => void) => { drop(); return true; } }));
 jest.mock('../src/services/pentacleStream', () => ({
+  returnUnsentMessages: () => () => undefined,
   voiceTransportSnapshot: () => mockSnapshot,
   subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },
   subscribeChatDenial: (fn: (threadId: string) => void) => { mockDenials.add(fn); return () => mockDenials.delete(fn); },

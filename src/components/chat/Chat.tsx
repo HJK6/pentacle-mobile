@@ -6325,6 +6325,7 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send, repl
           saved?.();
           if (current()) { edit(''); admitted(); }
           if (epoch === stagingGeneration()) consumeStagedAttachments(staging);
+          left?.();
         }, current, submitted);
       } finally { claimedDrafts.delete(key); left?.(); }
       return;

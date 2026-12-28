@@ -429,6 +429,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const stagingKey = (id: string) => accountScope ? JSON.stringify(['thread-reply', accountScope, id]) : undefined;
   const returning = useRef<(() => void) | null>(null);
   useEffect(() => () => returning.current?.(), []);
+  const waiting = useRef<(() => void) | null>(null);
+  useEffect(() => { if (!busy) { const take = waiting.current; waiting.current = null; take?.(); } }, [busy]);
   // The draft belongs to the thread. What still lies under one of its agents moves there once.
   // Then the composer that is open now takes it: the agent's own chat, or the thread itself.
   const onComposer = (id: string, chat: boolean, agents: readonly string[]) => {
@@ -440,6 +442,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       if (sent && !chat) { void sent.then(take); return; }
       const open = !!bindingRef.current?.isCurrent() && draftLoaded.current === bindingRef.current;
       if (!chat) {
+        // A message that is leaving this box takes its own words out first.
+        if (busyRef.current) { waiting.current = take; return; }
         if (staged) moveStagedAttachments(key, staged, true);
         const words = open ? draftText(key) : '';
         if (words) { edit(id, [latestDrafts.current[id], words].filter(Boolean).join('\n')); setChatDraft(key, ''); }
@@ -454,10 +458,12 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     };
     take();
     returning.current?.();
-    returning.current = returnUnsentMessages(id, chat ? agents[0] : undefined, (words, images) => {
+    returning.current = returnUnsentMessages(id, chat ? agents[0] : undefined, async (words, images) => {
+      while (draftLeaving(key)) await draftLeaving(key);
+      if (outboxStore.scopeHash() !== scope) throw new Error('Account changed');
       const saved = returnToDraft(key, words, images);
       take();
-      return saved;
+      await saved;
     });
     // After a cold start the saved drafts can arrive later than the thread.
     if (scope && !outboxStore.snapshot().ready) void outboxStore.restore().then(take).catch(() => undefined);

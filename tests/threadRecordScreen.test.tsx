@@ -7510,6 +7510,35 @@ describe('ordinary desk thread reading and sending', () => {
       expect(screen.queryByTestId('composer-input')?.props.value ?? '').toBe('');
     });
 
+    test.each([false, true])('comes back once the next message has left the box (into the next agent\'s chat %s)', async chat => {
+      const next = { ...agentB, stream_id: 'hostc:next' };
+      await mountJourney('registered');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const frame = await sendUntil('service');
+      await cleanupAsync();
+      show = ledBy(chat ? next : agentB, chat ? { chat: next } : swapped);
+      await act(async () => { socket.message({ type: 'session.inventory', sessions: [session(),
+        { ...session(), stream_id: next.stream_id, session_generation: next.generation, session_name: 'next' }] }); });
+      render(<ThreadsScreen initialThreadId={thread_id} />);
+      await tick(500);
+      fireEvent.changeText(input(), 'Second message');
+      await tick(300);
+      const write = storage.io.write;
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      storage.io.write = async (path, contents) => { if (/"(registered_text|thread_intent)"/.test(contents) && contents.includes('Second message')) await gate; return write(path, contents); };
+      fireEvent.press(sendButton());
+      await tick(200);
+      await refuse('service', frame);
+      expect(input().props.value).toBe('Second message');
+      await act(async () => release());
+      await tick(2000);
+      expect([...frames('send'), ...frames(append)].filter(sent => (sent.text ?? sent.input) === 'Second message')).toHaveLength(1);
+      expect(input().props.value).toBe(line);
+      expect(messages().map(entry => entry.frame.text)).not.toContain(line);
+    });
+
     test('stays a not-sent row with its agent while that one leads the thread', async () => {
       await mountJourney('registered');
       fireEvent.changeText(input(), line);
