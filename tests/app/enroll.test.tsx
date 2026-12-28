@@ -1,8 +1,9 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react-native';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import EnrollScreen from '../../app/enroll';
 import usePentacleToken from '../../src/hooks/usePentacleToken';
 import { enrollPentacleDevice, enrollPentacleDeviceLegacy } from '../../src/services/pentacleStream';
+import { TOP_INSET } from '../../constants/Colors';
 
 const mockParams: Record<string, unknown> = {};
 jest.mock('expo-router', () => {
@@ -12,6 +13,8 @@ jest.mock('expo-router', () => {
     useLocalSearchParams: () => mockParams,
   };
 });
+let mockTop = 0;
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: mockTop, bottom: 0, left: 0, right: 0 }) }));
 jest.mock('../../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../../src/services/pentacleStream', () => ({
   enrollPentacleDevice: jest.fn(),
@@ -26,6 +29,8 @@ const tokenApi = {
 };
 
 beforeEach(() => {
+  mockTop = 0;
+  routerMock.canGoBack.mockReturnValue(true);
   Object.keys(mockParams).forEach((key) => delete mockParams[key]);
   tokenApi.isReady = true;
   tokenApi.setToken.mockResolvedValue(undefined);
@@ -40,6 +45,24 @@ test('renders missing-code error without enrolling', async () => {
 
   expect(await screen.findByText('Enrollment link is missing a code.')).toBeTruthy();
   expect(enrollPentacleDevice).not.toHaveBeenCalled();
+});
+
+test.each([0, 59])('draws its own title and Back below a safe area of %i', (top) => {
+  mockTop = top;
+  render(<EnrollScreen />);
+
+  expect(screen.getByRole('header', { name: 'Enroll Device' })).toBeTruthy();
+  expect(screen.getByTestId('enroll-header')).toHaveStyle({ paddingTop: Math.max(top, TOP_INSET) });
+  fireEvent.press(screen.getByLabelText('Back'));
+  expect(routerMock.back).toHaveBeenCalledTimes(1);
+});
+
+test('a link that started the app has the title and nothing to go back to', () => {
+  routerMock.canGoBack.mockReturnValue(false);
+  render(<EnrollScreen />);
+
+  expect(screen.getByText('Enroll Device')).toBeTruthy();
+  expect(screen.queryByLabelText('Back')).toBeNull();
 });
 
 test('does not call enrollment service while token store is not ready', async () => {

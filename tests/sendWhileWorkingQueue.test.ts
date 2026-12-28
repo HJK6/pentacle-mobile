@@ -719,6 +719,20 @@ test('nonqueue landed receipt is Sent; accepted proof alone never claims Sent or
   expect(caption(env, id)).toBe('sending'); env.unsubscribe();
 });
 
+test('a message that waits in the agent\'s queue reads Queued before its landing is proven', () => {
+  const env = bootGeneration();
+  const id = env.stream.enqueueTurn(STREAM_ID, 'long'); env.stream.dispatchQueuedSendsByOptimisticId(STREAM_ID, id);
+  const frame = sentFrames(env.socket, 'send').at(-1)!;
+  const pending = { request_id: frame.request_id, to_stream_id: STREAM_ID, state: 'accepted', delivery: 'committed_pending_proof', reason: 'submit_unconfirmed' };
+  env.socket.message({ type: 'send.result', ...pending, action_committed: true, confirmation_pending: true, provider_queued: true });
+  expect(caption(env, id)).toBe('queued');
+  expect(env.stream.canSendQueuedNow(STREAM_ID, id)).toBe(false);
+  env.socket.message({ type: 'send.receipt.get.ok', found: true, receipts: [pending] });
+  expect(caption(env, id)).toBe('queued');
+  env.socket.message({ type: 'send.receipt.get.ok', found: true, receipts: [{ ...pending, state: 'landed', delivery: 'landed', reason: 'late_user_proof' }] });
+  expect(caption(env, id)).toBe('sent'); env.unsubscribe();
+});
+
 test('processing evidence drains budget; old queue receipts cannot resurrect it', async () => {
   const env = bootGeneration(); const row = queueReceipt(env);
   const first = env.stream.sendQueuedNow(STREAM_ID, row.id); interruptReply(env); await first;

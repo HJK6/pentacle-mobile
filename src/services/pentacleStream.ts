@@ -6018,7 +6018,8 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
         acceptance,
       );
       setState(withApprovalPromptWaiting(
-        markOptimisticIndeterminateByRequestId(acceptedState, message.request_id, Date.now()),
+        markOptimisticIndeterminateByRequestId(acceptedState, message.request_id, Date.now(),
+          { queueSeen: providerQueueAcceptance(message).provider_queued === true }),
         message.request_id,
         message,
       ));

@@ -256,6 +256,24 @@ describe('seen in time', () => {
     expect(before).toEqual(['acked', 'indeterminate']);
     j.cleanup();
   });
+  test('a text seen in the agent\'s queue without proof reads Queued and still asks after 30 minutes', async () => {
+    const j = await connect(sessions);
+    write(j); await flush();
+    const {request_id} = texts()[0];
+    const pending = {request_id, to_stream_id:chat, state:'accepted', delivery:'committed_pending_proof', reason:'submit_unconfirmed',
+      submission_confirmed:false, action_committed:true, confirmation_pending:true};
+    latest().message({type:'send.result', ...pending, provider_queued:true}); await flush();
+    latest().message({type:'send.receipt.get.ok', found:true, receipts:[pending]}); await flush();
+    await idle(29, true);
+    expect(rows(j.stream)).toMatchObject([{status:'indeterminate', provider_queue_seen:true}]);
+    expect(rows(j.stream)[0].provider_queued).toBeUndefined();
+    await idle(2, true);
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed}]);
+    expect(texts()).toHaveLength(1);
+    void j.stream.retryOptimisticSend(rows(j.stream)[0].optimistic_id); await flush();
+    expect(rows(j.stream)[0].provider_queue_seen).toBeUndefined();
+    j.cleanup();
+  });
   test('a photo and an answer that travels as its own frame are left alone', async () => {
     const j = await connect(sessions);
     await lose();
