@@ -1,5 +1,5 @@
 import {
-  readableDay, readableDeprecated, readableHours, readableItemKind, readableRoad, readableWaiting, shownBlocked,
+  readableDay, readableDeprecated, readableEnded, readableHours, readableItemKind, readableRoad, readableWaiting, shownBlocked,
   type RoadStop, type WorkLane, type WorkLaneDefaultGoal, type WorkLaneMember,
 } from 'pentacle-chat-core';
 
@@ -39,7 +39,7 @@ export function laneHours(lane: WorkLane): string {
 }
 /** Goal hours: `left_h`; a goal with open items and no figure says so; a finished or empty goal shows nothing. */
 export function goalHours(goal: Pick<WorkLaneDefaultGoal, 'done' | 'total' | 'left_h'>): string | null {
-  return readableHours(goal.left_h) ?? (goal.total > goal.done ? 'no estimate' : null);
+  return goal.total > goal.done ? readableHours(goal.left_h) ?? 'no estimate' : null;
 }
 
 const startOfDay = (at: Date) => new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime();
@@ -76,7 +76,7 @@ function calendarDay(at: string | null | undefined): string | null {
 }
 
 const live = (members: WorkLaneMember[]) => members.filter(m => !readableDeprecated(m));
-const open = (m: WorkLaneMember) => m.status !== 'completed' && m.terminal !== 'completed';
+const open = (m: WorkLaneMember) => !readableEnded(m);
 const known = (m: WorkLaneMember) => m.worked && !m.worked.censored && m.worked.active_h != null ? m.worked.active_h : null;
 const hours = (h: number) => `${h.toFixed(1)}h`;
 

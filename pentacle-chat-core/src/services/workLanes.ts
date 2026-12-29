@@ -277,7 +277,8 @@ function normalizeMember(value: unknown): WorkLaneMember | null {
   if (count(raw.obs_rev) && raw.obs_rev > 0) member.obs_rev = raw.obs_rev;
   if (Array.isArray(raw.seats)) {
     member.seats = raw.seats.map(normalizeSeat).filter((seat): seat is WorkLaneSeat => seat !== null);
-    member.seats_total = count(raw.seats_total) ? Math.max(raw.seats_total, member.seats.length) : member.seats.length;
+    // Without a count the number of seats is unknown, not zero.
+    if (count(raw.seats_total) || member.seats.length) member.seats_total = Math.max(count(raw.seats_total) ? raw.seats_total : 0, member.seats.length);
   }
   const questions = obj(raw.open_questions);
   if (questions && count(questions.count)) {
