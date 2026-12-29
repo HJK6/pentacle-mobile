@@ -94,9 +94,9 @@ named only when the server's counts agree with the total and the listed rows.
 Otherwise there is no bar, only the number of checks. The rows stand without
 counts, and a line says that the list is loading, incomplete, out of date or not
 confirmed. An item with two checklists has no bar either: the page says that its
-checks cannot be read, and why. An older server cannot tell a pass from a waiver:
-the activity says that checks were **resolved**, and the short bar in a goal's
-list shows that server's own count.
+checks cannot be read, and why. An older server may count an open
+check as done: the activity then only says **Checklist updated**, and the short
+bar in a goal's list shows that server's own count.
 
 The map draws every non-parked lane or its project; parked lanes stay in the
 Parked lanes fold. A project takes one map place and one list entry, with its

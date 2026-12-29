@@ -156,7 +156,7 @@ test('full fixture renders blocked facts and recent entries while ordinary specs
   expect(view.getByText('the review window')).toBeTruthy();
   fireEvent.press(row);
   expect(view.getByText('the review window')).toBeTruthy();
-  expect(view.getByText(/2 checks resolved/)).toBeTruthy();
+  expect(view.getByText(/Checklist updated/)).toBeTruthy();
   fireEvent.press(view.getByLabelText('Back'));
   fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_4'));
   expect(view.queryByText(/review rounds/)).toBeNull();
@@ -544,16 +544,20 @@ test.each(itemCheckCases)('checks, $name: only checks that agree with their list
   const detail = within(view.getByTestId('readable-spec'));
   const text = (id: string) => { const node = detail.queryByTestId(id); return node ? texts(node) : null; };
   if (shown.passed.length) fireEvent.press(detail.getByText(`Show ${shown.passed.length} passed`));
-  const groups: Array<[string, number | null, string[]]> = [], passed: string[] = [];
+  const groups: Array<[string, number | null, string[]]> = [], passed: string[] = [], recent: string[] = [];
+  let inRecent = false;
   for (const node of detail.getAllByText(/./)) {
     const line = texts(node);
-    if (String(node.props.testID ?? '').startsWith('readable-section-')) { const [name, count] = line.split(' · '); groups.push([name, count === undefined ? null : Number(count), []]); }
+    if (node.props.testID === 'readable-section-recent') inRecent = true;
+    else if (inRecent) recent.push(line.replace(/ · \d+[mhd]$/, ''));
+    else if (String(node.props.testID ?? '').startsWith('readable-section-')) { const [name, count] = line.split(' · '); groups.push([name, count === undefined ? null : Number(count), []]); }
     else if (line.startsWith('✓  ')) passed.push(line.slice(3));
     else if (/^[○→‖–]  /.test(line)) groups[groups.length - 1][2].push(line);
   }
-  expect({ bar: text('spec-bar-label'), summary: text('spec-results'), warning: text('spec-unverified'), notice: text('spec-checks-notice'), groups, passed })
+  expect({ bar: text('spec-bar-label'), summary: text('spec-results'), warning: text('spec-unverified'), notice: text('spec-checks-notice'), groups, passed, recent })
     .toEqual({ ...shown, bar: shown.bar && `${shown.bar} checks resolved` });
-  expect(texts(view.getByTestId('readable-spec')).includes('resolved')).toBe(!!shown.bar);
+  // The whole page, Recent included.
+  expect(/resolved/i.test(texts(view.getByTestId('readable-spec')))).toBe(!!shown.bar);
 });
 
 test('hours left stand beside the stage when an item has no checks bar', async () => {
