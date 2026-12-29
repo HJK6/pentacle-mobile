@@ -173,7 +173,7 @@ export class OutboxStore {
   private records = new Map<string, OutboxEntry>();
   // A typed message is visible from the tap, even if the first disk write fails.
   // Only records on disk can be claimed for transport.
-  private unsavedThreads = new Map<string, ThreadIntentEntry>();
+  private unsavedThreads = new Map<string, ThreadIntentEntry | OutboxText>();
   private listeners = new Set<() => void>();
   private writes = new Map<string, Promise<unknown>>();
   private pendingDrafts = new Map<string, Extract<OutboxEntry, { kind: 'draft' }>>();
@@ -257,9 +257,24 @@ export class OutboxStore {
     if (!hashPattern.test(e.scopeHash)) throw new VoiceStorageError('invalid_owned_path');
     return this.io.root + this.key(e.scopeHash, e.id) + '/';
   }
+  // Only a committed successor takes ownership. The link also covers a crash
+  // between the new write and removal of the old message.
+  private predecessor(entry: OutboxEntry) {
+    const id = entry.kind === 'text' ? entry.replacesTextId : entry.kind === 'thread_intent' ? entry.intent.replacesTextId : undefined;
+    const thread = entry.kind === 'text' ? entry.registration?.threadId : entry.kind === 'thread_intent' && entry.intent.threadId;
+    if (!id || !thread || id === entry.id) return;
+    const key = entry.scopeHash + '/' + id;
+    const prior = this.records.get(key) ?? this.unsavedThreads.get(key);
+    if (prior?.kind === 'text' && prior.unsent && prior.registration?.threadId === thread) return prior;
+  }
   private publish(draftReturns?: Record<string, string>) {
+    const replaced = new Set<OutboxEntry>();
+    for (const saved of this.records.values()) {
+      const prior = this.predecessor(saved);
+      if (prior) replaced.add(prior);
+    }
     const visible = [...this.records.values(), ...this.unsavedThreads.values()].filter(
-      (e) => !e.removed && e.scopeHash === this.scope,
+      (e) => !e.removed && e.scopeHash === this.scope && !replaced.has(e),
     );
     const held = [...this.records.values()].filter(e => !e.removed && e.scopeHash !== this.scope &&
       e.kind !== 'thread_draft' && e.kind !== 'thread_intent' && e.kind !== 'thread_opening');
@@ -436,11 +451,8 @@ export class OutboxStore {
     // A retry after handoff writes its successor first. Finish an interrupted
     // removal by local identity, within the same account and thread only.
     for (const entry of this.records.values()) {
-      const id = entry.kind === 'text' ? entry.replacesTextId : entry.kind === 'thread_intent' ? entry.intent.replacesTextId : undefined;
-      const thread = entry.kind === 'text' ? entry.registration?.threadId : entry.kind === 'thread_intent' && entry.intent.threadId;
-      if (!id || !thread || id === entry.id) continue;
-      const prior = this.records.get(entry.scopeHash + '/' + id);
-      if (prior?.kind === 'text' && prior.unsent && prior.registration?.threadId === thread) await this.cleanup(prior);
+      const prior = this.predecessor(entry);
+      if (prior) await this.cleanup(prior);
     }
     // A crash between writing the send and clearing its input leaves both on disk.
     // Only the exact claimed revision was consumed, even after identical retyping.
@@ -463,7 +475,7 @@ export class OutboxStore {
   async put<T extends OutboxEntry>(input: Input<T>, expectedScope?: string): Promise<T> {
     const scopeHash = this.scope;
     if (!scopeHash || (expectedScope !== undefined && expectedScope !== scopeHash)) throw new VoiceStorageError('auth_needed');
-    const value = clone({ ...input, scopeHash }) as unknown as T;
+    const value = clone({ ...input, scopeHash }) as unknown as OutboxEntry;
     await this.restore();
     const key = this.key(scopeHash, value.id);
     return this.serial(key, async () => {
@@ -496,6 +508,14 @@ export class OutboxStore {
         void drop.then(() => { if (this.drops.get(key) === drop) this.drops.delete(key); }, () => undefined);
       }
       return saved;
+    }).catch(error => {
+      // Keep a refused first write in this account's existing in-memory list.
+      // A failed handoff write leaves its predecessor in charge instead.
+      if (value.kind === 'text' && value.registration && value.unsent && !value.replacesTextId && !this.records.has(key)) {
+        this.unsavedThreads.set(key, immutable(value));
+        this.publish();
+      }
+      throw error;
     });
   }
   update(id: string, change: (e: OutboxEntry) => OutboxEntry): Promise<OutboxEntry> {
@@ -1106,8 +1126,18 @@ export class OutboxStore {
     });
   }
   async remove(id: string) {
+    const key = this.scope && this.key(this.scope, id);
+    if (key && this.unsavedThreads.get(key)?.kind === 'text') {
+      this.unsavedThreads.delete(key);
+      this.publish();
+      return;
+    }
     const e = this.get(id);
     if (!e) return;
+    // Keep the durable link until the old removal finishes. The serial write
+    // waits for a delayed removal and retries a refused one before deleting it.
+    const prior = this.predecessor(e);
+    if (prior) await this.remove(prior.id);
     // Keep the outgoing record until its words have left the composer record on disk.
     const drop = this.drops.get(this.key(e.scopeHash, id));
     if (drop) await drop.catch(() => this.retryDrop(e.scopeHash));

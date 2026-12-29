@@ -7953,7 +7953,8 @@ describe('ordinary desk thread reading and sending', () => {
     function cutAtRetry() {
       const copy = disk();
       const stop = mockStore.subscribe(() => {
-        if (messages().length + mockStore.snapshot().threadIntents.length !== 2) return;
+        // The old manifest is still on disk but hidden as soon as its successor commits.
+        if (![...storage.files].some(([path, json]) => path.endsWith('/manifest.json') && json.includes('"replacesTextId"'))) return;
         storage.files.forEach((value, path) => copy.files.set(path, value));
         storage.dirs.forEach(path => copy.dirs.add(path));
         stop();
@@ -8135,6 +8136,77 @@ describe('ordinary desk thread reading and sending', () => {
       expect(mockStore.get(original.id)).toBeUndefined();
       expect(input().props.value).toBe('New words');
     });
+
+    test.each(['first save refused', 'removal delayed', 'removal refused'])(
+      'one Retry through handoff with the old agent closed and %s', async how => {
+        await mountJourney('registered');
+        const write = storage.io.write;
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        const memory = how === 'first save refused';
+        if (memory) storage.io.write = async (path, contents) => {
+          if (contents.includes('"registered_text"')) throw new Error('Out of space');
+          return write(path, contents);
+        };
+        const frame = await sendUntil('service');
+        await tick(500);
+        if (!memory) await refuse('service', frame);
+        storage.io.write = write;
+        expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+        const original = rows()[0].optimistic_id;
+        fireEvent.changeText(input(), 'Later draft');
+        await tick(400);
+        await cleanupAsync();
+        const next = {...agentB, stream_id:'hostc:next'};
+        show = ledBy(next, {chat:next});
+        await act(async () => socket.message({type:'session.inventory', sessions:[
+          {...session(), stream_id:next.stream_id, session_generation:next.generation, session_name:'next'}]}));
+        await openAgentChat();
+        await tick(1000);
+        expect(input().props.value).toBe('Later draft');
+        expect(screen.getByText(line)).toBeTruthy();
+        const button = screen.getByLabelText('Retry sending');
+        // Save the handler on Pressable, before the row disappears.
+        let pressable = button;
+        while (!pressable.props.onPress && pressable.parent) pressable = pressable.parent;
+        const staleTap = pressable.props.onPress;
+        let release!: () => void;
+        const hold = new Promise<void>(resolve => { release = resolve; });
+        let removed = 0;
+        storage.io.write = async (path, contents) => {
+          if (path.includes('/' + original + '/') && contents.includes('"removed":true') && ++removed === 1) {
+            if (how === 'removal refused') throw new Error('Out of space');
+            if (how === 'removal delayed') await hold;
+          }
+          return write(path, contents);
+        };
+        try {
+          fireEvent.press(button);
+          await tick(500);
+          const sends = () => frames('send').filter(item => item.session_name === 'next');
+          expect(sends()).toMatchObject([{text:line}]);
+          const {request_id} = sends()[0];
+          await act(async () => socket.message({type:'send.result', request_id, delivery:'landed'}));
+          await tick(500);
+          expect(screen.queryByLabelText('Retry sending')).toBeNull();
+          expect(messages().some(entry => entry.id === original)).toBe(false);
+          if (!memory) expect(removed).toBeGreaterThan(0);
+          if (how === 'removal delayed') {
+            // Delivery does not drop the only durable proof that the earlier Retry is spent.
+            expect(mockStore.get(sends()[0].optimistic_id as string)).toMatchObject({replacesTextId:original});
+          }
+          await act(async () => staleTap());
+          await tick(500);
+          expect(sends()).toHaveLength(1);
+          expect(input().props.value).toBe('Later draft');
+        } finally { release(); storage.io.write = write; }
+        await tick(500);
+        expect(messages()).toEqual([]);
+        const cold = new Store(storage.io);
+        const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+        await cold.setScope({serverIdentity, credentialId});
+        expect(cold.snapshot().entries).toEqual([]);
+      });
 
     test.each(['no answer', 'refused the second time'])('stays with its first agent when it may have arrived (%s)', async how => {
       await mountJourney('registered');
@@ -8681,6 +8753,7 @@ describe('ordinary desk thread reading and sending', () => {
             await tick(400);
             expect(sent()).toEqual([]);
             expect(await coldRead(storage)).toMatchObject({composer: [edit], outgoing: []});
+            expect(mockStore.snapshot().entries.some(entry => entry.kind === 'text')).toBe(false);
           }
           expect(input().props.value).toBe(edit);
           fireEvent.changeText(input(), 'Later words');

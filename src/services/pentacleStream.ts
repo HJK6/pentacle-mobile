@@ -7296,7 +7296,7 @@ const handedBack = new Map<string, number>();
 export type RetryInRecord = (threadId: string, text: string, replacesTextId: string, saved: () => void) => Promise<unknown>;
 export async function recoverThreadText(entry: OutboxText, threadId: string, destination: ChatRegistration | RetryInRecord) {
   const {id, registration, frame} = entry;
-  if (registration?.threadId !== threadId || outboxStore.get(id) !== entry || returningSends.has(id)) return;
+  if (registration?.threadId !== threadId || !outboxStore.snapshot().entries.includes(entry) || returningSends.has(id)) return;
   if (!voiceTransportSnapshot().ready) throw new Error(NOT_CONNECTED);
   if (!entry.unsent) {
     enqueueReceiptLookup({toStreamId:entry.streamId, requestId:String(frame.request_id), handoff:true});
@@ -7309,9 +7309,9 @@ export async function recoverThreadText(entry: OutboxText, threadId: string, des
   if (!text) return;
   returningSends.add(id);
   const saved = () => {
-    if (outboxStore.get(id) !== entry) return;
-    if (state.optimisticSends?.[id]?.status === 'failed') void discardFailedOptimisticSend(id);
-    else void outboxStore.remove(id).catch(() => undefined);
+    if (outboxStore.scopeHash() !== entry.scopeHash) return;
+    void outboxStore.remove(id).catch(() => undefined);
+    void discardFailedOptimisticSend(id);
   };
   try {
     if (typeof destination === 'function') {
