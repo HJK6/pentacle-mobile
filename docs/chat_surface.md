@@ -190,13 +190,15 @@ and reports that the stop did not take.
 The service can accept a message to the front desk chat and then fail to hand it
 on. The phone asks for these results with `assistant_input_results_v1`, and the
 front desk chat's `working.state` then carries `assistant_input_results`: message
-ID to `failed` or `uncertain`, for the newest messages. A failed one reads "Could
+ID to `queued`, `failed` or `uncertain`, for the newest messages. A message waiting
+at the desk reads "Queued" without Send now or discard. The desk already has the
+message and delivers it when the choice closes. A failed one reads "Could
 not get a reply" in place of Sent. An unconfirmed one reads "Delivery unconfirmed"
 and keeps Sent. Neither offers Retry, because a second send could arrive twice.
 The map of the latest frame is the only source: without it, as with an older
 service, no line shows, and a history row that says failed is not enough. Rows of
 the chat's earlier history look themselves up in the same map. A named message
-never reads Sending or Queued. A row that reads "Failed sending" or "Canceled"
+never reads Sending. A row that reads "Failed sending" or "Canceled"
 keeps only that.
 
 ## Composer

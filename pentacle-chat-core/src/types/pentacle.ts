@@ -581,7 +581,7 @@ export interface WorkingStateData {
   assistant_input_results?: Record<string, AssistantInputResult>;
 }
 
-export type AssistantInputResult = 'failed' | 'uncertain';
+export type AssistantInputResult = 'queued' | 'failed' | 'uncertain';
 
 export type TurnPhase = 'idle' | 'pending' | 'working';
 

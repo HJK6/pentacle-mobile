@@ -4275,9 +4275,12 @@ export const TranscriptRow = memo(function TranscriptRow({
   const localAffordance = userSendAffordance(item, sendNowPending);
   const namedResult = item.inputResult ?? earlierResult;
   // Our own failed or canceled send says enough. A result this version does not know says nothing.
-  const inputResult = localAffordance !== 'failed' && localAffordance !== 'cancelled' && (namedResult === 'failed' || namedResult === 'uncertain') ? namedResult : undefined;
+  const inputResult = localAffordance !== 'failed' && localAffordance !== 'cancelled'
+    && (namedResult === 'queued' || namedResult === 'failed' || namedResult === 'uncertain') ? namedResult : undefined;
   // The service took a message it names, whatever the local receipt still says.
-  const sendAffordance = inputResult && (localAffordance === 'queued' || localAffordance === 'sending') ? 'sent' : localAffordance;
+  const deskQueued = inputResult === 'queued';
+  const sendAffordance = deskQueued ? 'queued'
+    : inputResult && (localAffordance === 'queued' || localAffordance === 'sending') ? 'sent' : localAffordance;
   // The item carries no reason. The send itself does, and a new failure renders the item again.
   const failedLabel = usePentacleStreamSelectorWhen(false, state => failedSendLabel(state.optimisticSends?.[item.optimisticId ?? '']));
   const rowTelemetry = {
@@ -4367,7 +4370,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     // sits below the thumbs (iMessage-style: photos above the caption).
     const hasTextBody = Boolean(answer) || item.text.trim().length > 0;
     // An in-flight image send offers a small close control on its status line.
-    const photoDiscardAllowed = !readOnly && !voiceTake && Boolean(item.optimisticId) && !isSentAffordance && !isFailedAffordance && !isApprovalWaitingAffordance && !canceled;
+    const photoDiscardAllowed = !deskQueued && !readOnly && !voiceTake && Boolean(item.optimisticId) && !isSentAffordance && !isFailedAffordance && !isApprovalWaitingAffordance && !canceled;
     const photoDiscard = photoDiscardAllowed ? <PhotoDiscardControl optimisticId={item.optimisticId as string} /> : null;
     return (
       <Animated.View style={[styles.userRow, animatedStyle]}>
@@ -4443,7 +4446,7 @@ export const TranscriptRow = memo(function TranscriptRow({
           <View style={styles.userSendStatusRow} testID="queued-message-row">
             <Text {...NON_SELECTABLE_TEXT} style={styles.queuedChevron}>❯</Text>
             <Text {...NON_SELECTABLE_TEXT} style={styles.queuedSentText}>Queued</Text>
-            {item.optimisticId && onSendNow ? (
+            {!deskQueued && item.optimisticId && onSendNow ? (
               <Pressable testID="queued-send-now" accessibilityRole="button" accessibilityLabel="Send now"
                 accessibilityState={{ disabled: !canSendNow }} disabled={!canSendNow} hitSlop={8}
                 onPress={() => onSendNow(item.optimisticId as string)}>
