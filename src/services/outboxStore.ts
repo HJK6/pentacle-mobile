@@ -439,6 +439,18 @@ export class OutboxStore {
     const key = this.key(scopeHash, value.id);
     return this.serial(key, async () => {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      // Recovery can consume only a revision that reached the draft before its send.
+      // A newer edit carries the same submission alongside its own words.
+      if ((value.kind === 'text' || value.kind === 'photo') && value.draftRevision) {
+        const draftKey = this.findSubmitted(scopeHash, value.draftRevision);
+        if (draftKey) {
+          await this.writes.get(draftKey);
+          if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+          const draft = this.records.get(draftKey);
+          if (draft?.kind !== 'draft' || !draft.submitted?.some(s => s.revision === value.draftRevision))
+            throw new VoiceStorageError('storage_write_failed');
+        }
+      }
       const saved = (await this.commit(value)) as T;
       const drop = 'draftRevision' in saved && saved.draftRevision ? this.dropSubmitted(scopeHash, saved.draftRevision) : undefined;
       if (drop) {
