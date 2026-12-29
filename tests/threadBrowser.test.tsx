@@ -351,7 +351,7 @@ describe('the thread header', () => {
   test('names the lane, the model and the effort of the verified lead, and not the open state', async () => {
     const { tree, view } = pane({});
     await screen.findByLabelText('Message input');
-    expect(meta()).toBe('Projects · Fable 5.2 · high');
+    expect(meta()).toBe('Fable 5.2 · high · Projects');
     expect(screen.queryByText(/open/i)).toBeNull();
     // A dropped connection leaves the conversation, but the lead is no longer verified.
     view.rerender(tree(null));
@@ -363,7 +363,12 @@ describe('the thread header', () => {
   test('names a state other than open', async () => {
     pane({ state: 'parked' });
     await screen.findByLabelText('Message input');
-    expect(meta()).toBe('Projects · Parked · Fable 5.2 · high');
+    expect(meta()).toBe('Fable 5.2 · high · Projects · Parked');
+    const line = screen.getByTestId('thread-header-meta');
+    expect(line.props.accessibilityLabel).toBe(meta());
+    const lane = screen.getByText(' · Projects');
+    expect(lane.props.numberOfLines).toBe(1);
+    expect(lane).toHaveStyle({ flexShrink: 1 });
   });
 
   test.each([

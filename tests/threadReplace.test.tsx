@@ -73,7 +73,7 @@ beforeEach(() => {
 async function open() {
   render(<ThreadsScreen />);
   fireEvent.press(await screen.findByLabelText('Open Existing'));
-  return screen.findByTestId('thread-swap-button');
+  return screen.findByTestId('thread-menu-button');
 }
 const requests = () => mockManage.mock.calls.map(([payload, requestId]) => ({ ...payload, requestId }));
 
@@ -84,7 +84,9 @@ function run(state: string, extra: object = {}) {
 }
 const row = () => screen.queryByTestId('thread-replace-row');
 async function choose() {
-  fireEvent.press(await screen.findByTestId('thread-swap-button'));
+  fireEvent.press(await screen.findByLabelText('Thread options'));
+  fireEvent.press(screen.getByRole('button', { name: 'Change agent' }));
+  expect(screen.queryByTestId('chat-action-sheet')).toBeNull();
   fireEvent.press(await screen.findByTestId('summon-machine-host-a'));
   await screen.findByTestId('summon-model-gpt-6.3-astra');
 }
@@ -98,11 +100,15 @@ test('an unknown state asks for the desk, and the clock of an operation never go
   expect(agentName('gpt-6.3-astra')).toBe('Astra'); expect(agentName('claude-fable-5')).toBe('Fable 5');
 });
 
-test('the swap button stands before Status, and the sheet asks for one complete change', async () => {
+test('Change agent is first in Thread options, and the sheet asks for one complete change', async () => {
   await open();
   const labels = screen.getAllByRole('button').map(node => node.props.accessibilityLabel);
-  expect(labels.slice(labels.indexOf('Swap model'))).toEqual(expect.arrayContaining(['Swap model', 'Status', 'Thread options']));
-  expect(labels.indexOf('Status')).toBe(labels.indexOf('Swap model') + 1);
+  expect(labels).not.toContain('Swap model');
+  expect(labels.indexOf('Thread options')).toBe(labels.indexOf('Status') + 1);
+  fireEvent.press(screen.getByLabelText('Thread options'));
+  expect(screen.getAllByTestId(/^chat-action-(?!sheet)/).map(row => row.props.testID))
+    .toEqual(['chat-action-change-agent', 'chat-action-rename', 'chat-action-cancel']);
+  fireEvent.press(screen.getByText('Cancel'));
   await choose();
   expect(screen.getAllByText('Swap model').length).toBeGreaterThan(0);
   expect(screen.getByText('From Fable 5 · High')).toBeTruthy();
@@ -115,14 +121,15 @@ test('the swap button stands before Status, and the sheet asks for one complete 
     target: { ...target, account: 'spare' }, prompt: 'Keep it short' }]);
   await waitFor(() => expect(row()).toBeTruthy());
   expect(screen.getByText(/^Starting Astra 00:0[89]$/)).toBeTruthy();
-  expect(screen.getByTestId('thread-swap-button')).toBeDisabled();
+  fireEvent.press(screen.getByLabelText('Thread options'));
+  expect(screen.getByLabelText('Change agent')).toBeDisabled();
   expect(screen.queryByTestId('summon-submit')).toBeNull();
 });
 
 test('the open picker says that it covers the conversation, and closing takes that back', async () => {
-  const { SwapButton } = require('../src/components/threads/ThreadReplace');
+  const { ThreadAgentMenu } = require('../src/components/threads/ThreadReplace');
   const cover = jest.fn(), actions = { op: null, canStart: true, start: jest.fn(), retry: jest.fn(), dismiss: jest.fn() };
-  const view = render(<SwapButton threadId={id} from="Fable 5" replace={actions} onCover={cover} />);
+  const view = render(<ThreadAgentMenu title="First" manage={{ canDelete: true, rename: jest.fn(), archive: jest.fn() }} threadId={id} from="Fable 5" replace={actions} onCover={cover} />);
   expect(cover).not.toHaveBeenCalled();
   await choose();
   expect(cover.mock.calls).toEqual([[true]]);
@@ -181,7 +188,8 @@ test('a change that needs the desk offers no Try again, and without the offer th
   fireEvent.press(screen.getByLabelText('Back to threads'));
   fireEvent.press(await screen.findByLabelText('Open Existing'));
   await screen.findByTestId('thread-status-chip');
-  expect(screen.queryByTestId('thread-swap-button')).toBeNull();
+  fireEvent.press(screen.getByLabelText('Thread options'));
+  expect(screen.queryByLabelText('Change agent')).toBeNull();
 });
 
 test('the thread takes the place of the agent’s chat during a change and gives it back after a failure', async () => {
@@ -195,7 +203,9 @@ test('the thread takes the place of the agent’s chat during a change and gives
   render(<ThreadFixtureBrowser threads={[{ id, title: 'Existing', lane: null, mark: 'M2 2', color: '#fff', lightColor: '#000', preview: '', activity: '', activityOrder: 0, messages: [] }]}
     overviews={[]} reader={reader} initialThreadId={id} onComposer={(_id: string, chat: boolean, agents: string[]) => changes.push([chat, agents])} />);
   await settle(100);
-  expect(screen.getByTestId('thread-swap-button')).toBeTruthy();
+  fireEvent.press(screen.getByLabelText('Thread options'));
+  expect(screen.getByLabelText('Change agent')).toBeEnabled();
+  fireEvent.press(screen.getByLabelText('Cancel'));
   run('starting'); delete service.chat;
   await settle(15_000);
   const opened = [true, [lead.stream_id]], taken = [false, [lead.stream_id]];
@@ -225,4 +235,29 @@ test('the draft and its photo follow the thread, and return to the agent that st
   expect(hasStagedAttachments(chat)).toBe(true);
   expect(mockState.threadDrafts[id]).toBe('');
   setDraft(chat, ''); setStagedAttachments(chat, []);
+});
+
+test('Change agent also offers a restart on the current model', async () => {
+  await open();
+  await choose();
+  fireEvent.press(screen.getByTestId('summon-provider-claude'));
+  fireEvent.press(await screen.findByTestId('summon-model-claude-fable-5'));
+  mockManage.mockImplementation(async () => { run('starting'); });
+  await act(async () => { fireEvent.press(screen.getByTestId('summon-submit')); });
+  expect(requests()).toEqual([expect.objectContaining({
+    expected_lead: lead, target: expect.objectContaining({ model: 'claude-fable-5', effort: 'high' }),
+  })]);
+});
+
+test('Change agent remains visible but cannot start without a live machine', async () => {
+  mockMachines[0].online = false;
+  try {
+    await open();
+    fireEvent.press(screen.getByLabelText('Thread options'));
+    const change = screen.getByLabelText('Change agent');
+    expect(change).toBeDisabled();
+    fireEvent.press(change);
+    expect(screen.getByLabelText('Rename thread')).toBeEnabled();
+    expect(requests()).toEqual([]);
+  } finally { mockMachines[0].online = true; }
 });

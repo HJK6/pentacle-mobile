@@ -856,11 +856,12 @@ action, and nothing of it enters the stream.
 
 ## Ordinary thread status and sources
 
-Selected ordinary Threads details open directly on Chat. The header names the
-lane, then the model and effort of the qualified lead while the detail is
-verified and that exact lead and generation is in the session list. A state is
-named only when the thread is not open. A single Status chip in
-its header covers the conversation with the Status sheet, on the chat's own
+Selected ordinary Threads details open directly on Chat. The header shows the
+model and effort first, then the lane and any state other than open. The lane
+shortens first. The model and effort appear only while the detail is verified
+and the session list contains the qualified lead with its exact generation.
+The fixed checklist in the header is the Status button. Its amber dot marks a
+pending question. Opening Status covers the conversation with the Status sheet, on the chat's own
 background and starfield. Words in the sheet are Rajdhani at 22 for the
 objective, 17 for content and 13 for labels; only clock times are mono. An event
 row has its kind and time on one line and its title below in full, without a line
@@ -900,7 +901,7 @@ message.
 
 When a first status read fails without being refused, the conversation keeps the
 facts and filing cards it holds, each labelled not current, so no row shrinks
-under the reader. Until a read succeeds the Status chip reads no progress and the
+under the reader. Until a read succeeds the Status button announces unknown progress and the
 sheet reads Status unavailable, without the objective, criteria, events or update
 time it held. A refused read, or a change of account or thread scope, clears
 every fact at once.

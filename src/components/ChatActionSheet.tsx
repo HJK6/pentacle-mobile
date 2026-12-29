@@ -13,22 +13,23 @@ type Props = {
   reportUnreadCount?: number;
   onSelectText?: () => void;
   onReports?: () => void;
+  changeAgent?: { disabled: boolean; onPress: () => void };
   onRename?: () => void;
   onDelete?: () => void;
   onClose: () => void;
 };
 
 /**
- * Bottom action sheet for a single chat or thread: Rename / Delete / Cancel.
+ * Bottom action sheet for a single chat or thread.
  * Matches the SummonModal slide-up aesthetic. The caller owns what each
  * action does (rename modal, delete confirm) and is responsible for closing.
  */
-export default function ChatActionSheet({ visible, subject = 'chat', reportCount = 0, reportUnreadCount = 0, onSelectText, onReports, onRename, onDelete, onClose }: Props) {
+export default function ChatActionSheet({ visible, subject = 'chat', reportCount = 0, reportUnreadCount = 0, onSelectText, onReports, changeAgent, onRename, onDelete, onClose }: Props) {
   useVoiceSurface({ page_id: 'other', title: subject === 'chat' ? 'Chat actions' : 'Thread actions' }, visible, { priority: 2, bottom: 24 });
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose} testID="chat-action-sheet">
-        <Pressable style={styles.sheet} onPress={(event) => event?.stopPropagation?.()}>
+      <Pressable accessible={false} style={styles.backdrop} onAccessibilityEscape={onClose} onPress={onClose} testID="chat-action-sheet">
+        <Pressable accessible={false} style={styles.sheet} onPress={(event) => event?.stopPropagation?.()}>
           <View style={styles.handle} />
           {onSelectText ? (
             <Pressable
@@ -64,6 +65,14 @@ export default function ChatActionSheet({ visible, subject = 'chat', reportCount
             </Pressable>
           ) : null}
 
+          {subject === 'thread' && changeAgent && (
+            <Pressable testID="chat-action-change-agent" accessibilityRole="button" accessibilityLabel="Change agent"
+              disabled={changeAgent.disabled} accessibilityState={{ disabled: changeAgent.disabled }} onPress={changeAgent.onPress}
+              style={[styles.row, { borderColor: `${Tokens.palette.green}55`, opacity: changeAgent.disabled ? 0.45 : 1 }]}>
+              <Text style={[styles.glyph, { color: Tokens.palette.green }]}>⟳</Text>
+              <Text style={styles.rowLabel}>Change agent</Text>
+            </Pressable>
+          )}
           {onRename ? (
           <Pressable
             testID="chat-action-rename"

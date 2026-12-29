@@ -71,7 +71,12 @@ test('the header ends with Status and then the vertical dots, also beside a long
   expect(labels.indexOf('Thread options')).toBe(labels.indexOf('Status') + 1);
   expect(StyleSheet.flatten(button.props.style)).toMatchObject({ width: 30, minHeight: 44 });
   expect(screen.getByText(service.title).props.numberOfLines).toBe(1);
-  fireEvent.press(screen.getByTestId('thread-status-chip'));
+  const status = screen.getByRole('button', { name: 'Status' });
+  expect(screen.queryByText('Status')).toBeNull();
+  expect(StyleSheet.flatten(status.props.style)).toMatchObject({ width: 44, minHeight: 44 });
+  expect(screen.getByTestId('thread-status-checklist')).toBeTruthy();
+  fireEvent.press(status);
+  expect(screen.getByTestId('thread-status-checklist')).toBeTruthy();
   expect(screen.queryByTestId('chat-action-sheet')).toBeNull();
 });
 

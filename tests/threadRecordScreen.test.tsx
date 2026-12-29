@@ -3460,7 +3460,7 @@ describe('ordinary desk thread reading and sending', () => {
       }
       await screen.findByTestId('question-deck-card');
       if (mode === 'moved before tap') {
-        fireEvent.press(screen.getByText('Status'));
+        fireEvent.press(screen.getByLabelText('Status'));
         question!.current_thread_id = 'other';
         fireEvent.press(await screen.findByLabelText(question!.envelope.title));
         await screen.findByText('Question unavailable');
