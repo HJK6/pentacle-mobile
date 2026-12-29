@@ -1,6 +1,6 @@
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import type { WebView as NativeWebView, WebViewMessageEvent, WebViewProps } from 'react-native-webview';
 import { NavigationContext } from '@react-navigation/native';
@@ -20,6 +20,15 @@ const MAX_HEIGHT = 320;
 
 type Status = 'ready' | 'away' | 'gone' | 'unplayable';
 type Page = { html: string; baseUrl: string };
+
+// The full-screen modal can have zero local insets on iOS. Keep its controls
+// inside the portrait window's safe area, including when the film turns.
+function PlayerFrame({ children }: React.PropsWithChildren) {
+  const { top, bottom, left, right } = useSafeAreaInsets();
+  return <View style={[styles.player, {
+    paddingTop: top, paddingBottom: bottom, paddingLeft: left, paddingRight: right,
+  }]}>{children}</View>;
+}
 
 function box(video: ChatVideo, screenWidth: number) {
   const aspect = video.width / video.height;
@@ -148,7 +157,7 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
   return <View style={styles.wrap} testID={`${testID}-video`}>
     <View style={[styles.frame, size, { borderColor }]}>
       {page && WebView ? <Modal presentationStyle="fullScreen" onRequestClose={releasePage}>
-        <SafeAreaView style={styles.player}>
+        <PlayerFrame>
           <WebView
             ref={web}
             testID={`${testID}-video-player`}
@@ -183,7 +192,7 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
               <Text style={styles.close}>Close</Text>
             </Pressable>
           </View> : null}
-        </SafeAreaView>
+        </PlayerFrame>
       </Modal> : null}
       <Pressable
         style={StyleSheet.absoluteFill}

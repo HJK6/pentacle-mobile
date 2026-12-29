@@ -3,6 +3,12 @@ import React from 'react';
 import { render, fireEvent, waitFor, act } from '@testing-library/react-native';
 import { AppState, Modal } from 'react-native';
 
+// The iOS full-screen modal can report no local insets while the chat has a status bar.
+jest.mock('react-native-safe-area-context', () => ({
+  SafeAreaView: require('react-native').View,
+  useSafeAreaInsets: () => ({ top: 62, bottom: 34, left: 0, right: 0 }),
+}));
+
 const mockInject = jest.fn();
 jest.mock('react-native-webview', () => {
   const React = require('react');
@@ -87,6 +93,14 @@ test('a tap makes one web view with our page at the Web host, which admits only 
   expect(guard({ url: `${ORIGIN}/`, isTopFrame: true })).toBe(true);
   expect(guard({ url: `${ORIGIN}/`, isTopFrame: true })).toBe(false);
   expect(guard({ url: 'https://elsewhere.example/', isTopFrame: true })).toBe(false);
+});
+
+test('the full-screen player clears the status bar and the home indicator', () => {
+  const ui = render(<AttachmentBubble {...base} attachment={film} testID="a" />);
+  fireEvent.press(ui.getByTestId('a-video-play'));
+  let frame = ui.getByTestId('a-video-player').parent;
+  while (frame && typeof frame.type !== 'string') frame = frame.parent;
+  expect(frame).toHaveStyle({ paddingTop: 62, paddingBottom: 34 });
 });
 
 test.each([[1080, 1920], [1920, 1080], [720, 720]])(
