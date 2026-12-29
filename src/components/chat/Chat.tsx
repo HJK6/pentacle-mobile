@@ -116,6 +116,7 @@ import { Spinner } from '../../../src/components/ArcaneAtoms';
 import { ComposerStatusRow, WaitingForAgent } from '../threads/ThreadReplace';
 import { AttachmentBubble } from '../../../src/components/AttachmentBubble';
 import { threadFilmMedia } from '../../../src/services/chatFilm';
+import { fileType, FILE_ATTACHMENT_MAX_BYTES, isImageAttachment } from '../../../src/services/fileAttachmentShare';
 import { ImageViewerModal } from '../../../src/components/ImageViewerModal';
 import { DashboardLinkPreview } from '../../../src/features/dashboards/DashboardLinkPreview';
 import { catalogDashboardHref } from '../../../src/features/dashboards/catalogDashboard';
@@ -5225,8 +5226,30 @@ type ThreadRow = PentacleTranscriptItem & {
   notice?: string;
 };
 
-function visibleMedia(entry: unknown): ThreadMedia {
-  try { return threadMedia(entry as ThreadMedia); } catch { return threadFilmMedia(entry); }
+function visibleMedia(entry: ThreadTimelineEntry): ThreadMedia {
+  try {
+    // An operator message handed over from Home can include documents.
+    // Direct thread submissions still use the image/voice contract.
+    const files = entry.attachments;
+    if (entry.subject_kind === 'operator_message' && !entry.subject_stream.startsWith('thread:')
+        && entry.voice === undefined && Array.isArray(files) && files.length > 0 && files.length <= MAX_CHAT_ATTACHMENTS
+        && files.some(file => fileType(file?.mime))) {
+      const attachments: ChatAttachment[] = [];
+      for (const file of files) {
+        if (isImageAttachment(file?.mime)) {
+          attachments.push(...threadMedia({attachments: [file]}).attachments!);
+          continue;
+        }
+        const {key, mime, size, filename, upload_id} = file;
+        if (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key) || typeof mime !== 'string' || !fileType(mime)
+            || !Number.isSafeInteger(size) || size <= 0 || size > FILE_ATTACHMENT_MAX_BYTES
+            || typeof filename !== 'string' || !filename.trim() || typeof upload_id !== 'string' || !upload_id.trim()) return {};
+        attachments.push({key, mime, size, filename, upload_id});
+      }
+      return {attachments};
+    }
+    return threadMedia(entry as ThreadMedia);
+  } catch { return threadFilmMedia(entry); }
 }
 
 // A missing source never shows the title it was saved with.
