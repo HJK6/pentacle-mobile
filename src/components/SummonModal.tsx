@@ -209,7 +209,7 @@ export default function SummonModal({
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <Pressable accessible={false} style={styles.backdrop} onPress={onClose}>
+      <Pressable accessible={false} style={styles.backdrop} onPress={onClose} onAccessibilityEscape={onClose}>
         <Pressable accessible={false} style={[styles.sheet, replace && styles.replaceSheet]} onPress={(event) => event?.stopPropagation?.()}>
           <View style={styles.handle} />
           <Text style={styles.title}>{replace ? 'Swap model' : selected ? 'Configure agent' : 'Summon'}</Text>

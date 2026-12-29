@@ -6,7 +6,7 @@ import { validateSpawnCatalog } from '../src/services/spawnCatalog';
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
 
-function openDialog() {
+function openDialog(onClose = jest.fn(), onRetryCatalog = jest.fn()) {
   const onPick = jest.fn();
   const model = { efforts: ['medium', 'high'] };
   const catalog = validateSpawnCatalog({
@@ -18,7 +18,7 @@ function openDialog() {
     { host: 'hosta', title: 'Desktop', online: true },
     { host: 'hostb', title: 'Laptop', online: false },
   ]} catalog={catalog} catalogLoading={false} catalogError={null} submitting={false} submitError={null}
-  onClose={jest.fn()} onRetryCatalog={jest.fn()} onPick={onPick} />);
+  onClose={onClose} onRetryCatalog={onRetryCatalog} onPick={onPick} />);
   return onPick;
 }
 
@@ -56,4 +56,17 @@ test('the provider, model, effort and Start agent can each be reached and activa
   expect(screen.getByRole('radio', { name: 'MEDIUM', selected: true })).toBeEnabled();
   await act(async () => { fireEvent.press(screen.getByRole('button', { name: 'Start agent' })); });
   expect(onPick).toHaveBeenCalledWith('hosta', expect.objectContaining({ provider: 'claude', model: 'opus', effort: 'medium' }));
+});
+
+test.each([false, true])('VoiceOver escape only closes the dialog, machine chosen = %s', chosen => {
+  const onClose = jest.fn();
+  const onRetryCatalog = jest.fn();
+  const onPick = openDialog(onClose, onRetryCatalog);
+  if (chosen) fireEvent.press(screen.getByRole('button', { name: 'Desktop' }));
+  const control = screen.getByRole('button', { name: chosen ? 'Start agent' : 'Desktop' });
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent(control, 'accessibilityEscape');
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(onPick).not.toHaveBeenCalled();
+  expect(onRetryCatalog).not.toHaveBeenCalled();
 });
