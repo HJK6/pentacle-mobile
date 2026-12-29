@@ -1236,6 +1236,61 @@ async function refresh() {
   await act(async () => { jest.advanceTimersByTime(15_000); });
 }
 
+describe('Send while the thread cannot be asked', () => {
+  const lose = async () => { await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); }); };
+  const back = async () => { await act(async () => { welcome(); await jest.advanceTimersByTimeAsync(2000); }); };
+  const sentInputs = () => frames(append).map(frame => frame.input);
+  const pressed = async (text: string) => {
+    send(text);
+    await act(async () => { await jest.advanceTimersByTimeAsync(0); });
+    expect(composer().props.value).toBe('');
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.queryByText('Retry')).toBeNull();
+  };
+
+  test('words sent without a connection stand in their rows and go out once, in the order of the taps', async () => {
+    await open();
+    await lose();
+    await pressed('First words');
+    await pressed('Second words');
+    fireEvent.changeText(composer(), 'Still writing');
+    expect(sentInputs()).toEqual([]);
+    const ids = mockStore.snapshot().threadIntents.map((entry: any) => entry.intent.requestId);
+    await back();
+    await waitFor(() => expect(sentInputs()).toEqual(['First words', 'Second words']));
+    expect(frames(append).map(frame => frame.request_id)).toEqual(ids);
+    expect(composer().props.value).toBe('Still writing');
+    await act(async () => { await jest.advanceTimersByTimeAsync(60_000); });
+    expect(sentInputs()).toEqual(['First words', 'Second words']);
+  });
+
+  test('they go out by themselves when the person has left the thread, and after reads that fail', async () => {
+    await open();
+    await lose();
+    await pressed('Left behind');
+    await cleanupAsync();
+    let failed = 0;
+    showReply = () => { if (failed < 2) { failed++; return { type: 'thread_ledger.thread.show.error', error_code: 'thread_ledger_unavailable' } as any; } return show; };
+    await back();
+    expect(sentInputs()).toEqual([]);
+    await act(async () => { await jest.advanceTimersByTimeAsync(10_000); });
+    expect(sentInputs()).toEqual(['Left behind']);
+  });
+
+  test('a thread that no longer takes them leaves them on the row with Retry, never in the box', async () => {
+    await open();
+    await lose();
+    await pressed('Too late');
+    show = { ...capable, append_protocol: undefined } as any;
+    await back();
+    await act(async () => { await jest.advanceTimersByTimeAsync(20_000); });
+    expect(sentInputs()).toEqual([]);
+    expect(composer().props.value).toBe('');
+    expect(screen.getByText('Too late')).toBeTruthy();
+    expect(screen.getByLabelText(/^Retry message/)).toBeTruthy();
+  });
+});
+
 test('legacy discovery still submits the exact lead-bound V1 frame and never probes V2 reads', async () => {
   show = wire.show;
   await open();
@@ -8648,9 +8703,20 @@ describe('ordinary desk thread reading and sending', () => {
         await tick(9900);
         expect(screen.queryByText(notSent)).toBeNull();
         await tick(300);
+        if (route === 'registered') {
+          // The thread is open: its row keeps Sending, the late answer counts for nothing and the next check lets it out.
+          expect(screen.queryByLabelText('Retry sending')).toBeNull();
+          expect(input().props.value).toBe('');
+          await act(async () => socket.message({...show, lead: {...lead, generation:'late'}, request_id:heldShowFrame!.request_id}));
+          expect(sent()).toEqual([]);
+          await tick(1500);
+          expect(sent()).toEqual([line]);
+          expect(screen.queryByLabelText('Retry sending')).toBeNull();
+          return;
+        }
         expect(screen.getByLabelText('Retry sending')).toBeTruthy();
         expect(screen.queryByText(notSent)).toBeNull();
-        if (route !== 'registered') expect(screen.getByText(line).props.numberOfLines).toBeUndefined();
+        expect(screen.getByText(line).props.numberOfLines).toBeUndefined();
         expect(input().props.value).toBe('');
         await act(async () => socket.message({...show, request_id:heldShowFrame!.request_id}));
         await tick(300);
@@ -8677,7 +8743,7 @@ describe('ordinary desk thread reading and sending', () => {
       });
 
     test.each(['registered','addressedSaved','addressedRegistered'])(
-      '%s retires an overtaken destination check and keeps the original for retry', async route => {
+      '%s retires an overtaken destination check and keeps the original', async route => {
         await mountRoute(route);
         fireEvent.changeText(input(), line);
         await tick(300);
@@ -8687,6 +8753,17 @@ describe('ordinary desk thread reading and sending', () => {
         expect(heldShowFrame?.thread_id).toBe(thread_id);
         fireEvent.changeText(input(), edit);
         fireEvent.press(sendButton());
+        if (route === 'registered') {
+          await tick(10_300);
+          expect(sent()).toEqual([edit]);
+          expect(screen.queryByLabelText('Retry sending')).toBeNull();
+          await act(async () => socket.message({...show, request_id:heldShowFrame!.request_id}));
+          await tick(1500);
+          expect(sent()).toEqual([edit, line]);
+          expect((await coldRead(storage)).composer).toEqual([]);
+          expect(input().props.value).toBe('');
+          return;
+        }
         await tick(11300);
         expect(screen.getByLabelText('Retry sending')).toBeTruthy();
         const early = sent();
@@ -8697,12 +8774,12 @@ describe('ordinary desk thread reading and sending', () => {
         expect(sent()).toEqual([edit]);
         expect(cold.composer).toEqual([]);
         expect(cold.outgoing).toContain(line);
-        expect(input().props.value).toBe(route.startsWith('addressed') ? unrelated : '');
+        expect(input().props.value).toBe(unrelated);
         fireEvent.press(screen.getByLabelText('Retry sending'));
         await tick(600);
         expect(sent()).toEqual([edit, line]);
         expect(screen.queryByText(notSent)).toBeNull();
-        if (route.startsWith('addressed')) expect(input().props.value).toBe(unrelated);
+        expect(input().props.value).toBe(unrelated);
       });
 
     const sent = () => [...frames('send'), ...frames(append)].map(frame => frame.text ?? frame.message ?? frame.input);
@@ -9260,11 +9337,12 @@ describe('ordinary desk thread reading and sending', () => {
             await act(async () => socket.message({...show, request_id,
               ...(outcome === 'refused' && {lead: successor, chat: successor})}));
           }
-          await tick(600);
+          await tick(outcome === 'expired' ? 1200 : 600);
           expect(input().props.value).toBe(edit);
-          expect(sent()).toEqual(outcome === 'accepted' ? [original] : []);
+          // Only another agent stops it. A check without an answer is made again.
+          expect(sent()).toEqual(outcome === 'refused' ? [] : [original]);
           expect(await coldRead(storage)).toMatchObject({composer:[edit], outgoing:[original]});
-          if (outcome !== 'accepted') expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+          expect(!!screen.queryByLabelText('Retry sending')).toBe(outcome === 'refused');
         } finally { alert.mockRestore(); }
       });
     test('a refused registration leaves the edit alone and retains the outgoing row', async () => {
@@ -9295,7 +9373,7 @@ describe('ordinary desk thread reading and sending', () => {
     }, 180_000);
   });
 
-  test.each(['changed', 'unknown', 'resumed'] as const)('registered send stops on %s registration with the original text on Retry', async reason => {
+  test.each(['changed', 'unknown', 'resumed'] as const)('registered send stops on %s registration with the original text on its row', async reason => {
     storage.io.now = () => Date.now();
     const {session} = await mountJourney('registered');
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
@@ -9312,10 +9390,12 @@ describe('ordinary desk thread reading and sending', () => {
       expect(frames(append)).toHaveLength(0);
       expect(frames(legacy)).toHaveLength(0);
       expect(input().props.value).toBe('');
-      expect(screen.getByLabelText('Retry sending')).toBeTruthy();
-      expect(mockStore.snapshot().entries[0]).toMatchObject({error:reason === 'unknown'
-        ? 'Couldn’t verify the thread’s agent.' : 'The thread’s agent changed.'});
-      if (reason !== 'unknown') {
+      expect(!!screen.queryByLabelText('Retry sending')).toBe(reason !== 'unknown');
+      if (reason === 'unknown') {
+        expect(mockStore.snapshot().entries[0]).toMatchObject({unsent:true});
+        expect(mockStore.snapshot().entries[0].error).toBeUndefined();
+      } else {
+        expect(mockStore.snapshot().entries[0]).toMatchObject({error:'The thread’s agent changed.'});
         await back();
         await act(async () => socket.message({type:'snapshot', sessions:[{...session, session_generation:successor.generation}], events:[]}));
         fireEvent.press(await screen.findByLabelText('Open ' + planner));
@@ -9663,14 +9743,17 @@ describe('ordinary desk thread reading and sending', () => {
       expect(screen.queryByText('Thread unavailable')).toBeNull();
       expect(screen.getByText('Planner response')).toBeTruthy();
       expect(input().props.value).toBe('My unfinished message');
-      expect(sendButton()).toBeDisabled();
+      // Send is there all the time. The message waits on its row for the check.
+      expect(sendButton()).toBeEnabled();
+      fireEvent.press(sendButton());
+      await tick(2000);
+      expect(input().props.value).toBe('');
+      expect(screen.getByText('My unfinished message')).toBeTruthy();
+      expect(frames(append)).toHaveLength(0);
       show = good;
       await tick(15_000);
-      await waitFor(() => expect(sendButton()).toBeEnabled());
-      expect(input().props.value).toBe('My unfinished message');
-      expect(frames(append)).toHaveLength(0);
-      fireEvent.press(sendButton());
-      await waitFor(() => expect(frames(append)).toHaveLength(1));
+      expect(frames(append).map(frame => frame.input)).toEqual(['My unfinished message']);
+      expect(input().props.value).toBe('');
     });
   });
 
@@ -10073,12 +10156,12 @@ describe('ordinary desk thread reading and sending', () => {
     expect(stream.voiceTransportSnapshot().ready).toBe(false);
     expect(rows()).toEqual(before);
     expect(latest()).toBeTruthy();
-    expect(input().props.editable).toBe(false);
+    expect(input().props.editable).toBe(true);
     await tick(15_100);
     expect(ThreadSocket.instances.at(-1)).not.toBe(socket);
     show = permitted;
     await act(async () => welcome());
-    expect(input().props.editable).toBe(false);
+    expect(input().props.editable).toBe(true);
     expect(latest()).toBeTruthy();
     timeline = good;
     const read = historyFrames().at(-1)!;
@@ -10092,7 +10175,7 @@ describe('ordinary desk thread reading and sending', () => {
 
     show = { type: detail + '.error', error_code: 'thread_not_found' };
     await act(async () => socket.close());
-    expect(input().props.editable).toBe(false);
+    expect(input().props.editable).toBe(true);
     await tick(5_000);
     await act(async () => welcome());
     expect(screen.queryByTestId('transcript-list')).toBeNull();

@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { authenticate, connect, flush, image, MockWebSocket, origin, originId, retain } from './helpers/outboxTransport';
 import { durableQuestion } from './questions/fixtures';
 
-// While a chat thread is shown from an earlier answer, nothing new leaves the phone. The screens, the stream,
+// While a chat thread is shown from an earlier answer, only words can be sent, and they wait in their row for the live answer. The screens, the stream,
 // the outbox and the voice take store are the real ones. Only the socket and the native parts are stand-ins.
 jest.mock('expo-constants', () => ({ __esModule: true, default: { expoConfig: require('./questions/fixtures').HOSTS_CONFIG } }));
 jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
@@ -186,18 +186,20 @@ test.each(['second visit', 'loss of connection'])('on a %s nothing pressed leave
     // The failed message says so, and offers nothing.
     expect(screen.getByTestId('user-send-failed')).toBeTruthy();
     expect(screen.queryByTestId('user-send-retry')).toBeNull();
-    expect(await pressAll(j.frames)).toEqual([]);
+    // Words can always be sent. The tests below follow them.
+    expect(offered()).toEqual(['composer-send-button']);
     fireEvent.changeText(input(), '');
     expect(await pressAll(j.frames)).toEqual([]);
     expect(record).not.toHaveBeenCalled();
     expect(mockPick).not.toHaveBeenCalled();
     expect(j.stream.getPentacleStreamState().optimisticSends?.[failed]).toMatchObject({ status: 'failed' });
-    fireEvent.changeText(input(), 'new words');
 
     if (at === 'loss of connection') await j.join();
     expect(await pressAll(j.frames)).toEqual([]);
     await j.answer();
     await wait(2000);
+    fireEvent.changeText(input(), 'new words');
+    await settle();
     expect(screen.queryByTestId('question-deck-card')).toBeTruthy();
     expect(offered()).toEqual(expect.arrayContaining(['composer-send-button', 'composer-plus-button', 'esc-interrupt-button', 'user-send-retry', 'user-send-discard', 'question-deck-card']));
     const before = j.frames().length;
@@ -212,6 +214,77 @@ test.each(['second visit', 'loss of connection'])('on a %s nothing pressed leave
     fireEvent.press(screen.getAllByTestId('user-send-discard')[0]);
     await settle();
     expect(j.stream.getPentacleStreamState().optimisticSends?.[failed]).toBeUndefined();
+  } finally { j.view.unmount(); j.cleanup(); }
+});
+
+const sent = (j: { frames: () => Record<string, unknown>[] }) => j.frames().filter(frame => frame.type === 'send');
+const send = async (words: string) => {
+  fireEvent.changeText(input(), words);
+  await settle();
+  expect(screen.getByTestId('composer-send-button').props.accessibilityState).toEqual({ disabled: false });
+  fireEvent.press(screen.getByTestId('composer-send-button'));
+  await settle();
+  // The row has the words at once, and the box never gets them back.
+  expect(screen.getByText(words)).toBeTruthy();
+  expect(input().props.value).toBe('');
+  expect(screen.queryByTestId('user-send-failed')).toBeNull();
+};
+
+test.each(['without a connection', 'before the live answer'])('words sent %s stand in their row and go out once by themselves', async when => {
+  const j = await journey();
+  try {
+    await j.open();
+    await j.answer();
+    await j.lose();
+    if (when === 'before the live answer') await j.join();
+    await send('first words');
+    await send('second words');
+    expect(sent(j)).toEqual([]);
+    if (when === 'without a connection') await j.join();
+    for (let n = 0; n < 4; n++) await j.answer();
+    for (const frame of sent(j)) await act(async () => {
+      MockWebSocket.instances.at(-1)!.message({ type: 'send.result', request_id: frame.request_id, to_stream_id: lead.stream_id, delivery: 'landed' });
+      await flush();
+    });
+    for (let n = 0; n < 4; n++) await j.answer();
+    expect(sent(j).map(frame => frame.text)).toEqual(['first words', 'second words']);
+    expect(input().props.value).toBe('');
+  } finally { j.view.unmount(); j.cleanup(); }
+});
+
+test('a photo sent without a connection waits in its row and goes out once by itself', async () => {
+  const j = await journey();
+  try {
+    await j.open();
+    await j.answer();
+    const { setStagedAttachments } = require('../src/services/composerAttachments');
+    const { registeredDraftKey } = require('../src/services/threadSendProtocol');
+    await act(async () => { setStagedAttachments(registeredDraftKey(registration), [image]); });
+    await j.lose();
+    await send('see this');
+    expect(sent(j)).toEqual([]);
+    await j.join();
+    for (let n = 0; n < 6; n++) { await j.answer(); await wait(500); }
+    expect(sent(j)).toEqual([expect.objectContaining({ text: 'see this', attachments: [expect.objectContaining({ mime: 'image/jpeg' })] })]);
+    expect(input().props.value).toBe('');
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+    expect(screen.queryByTestId('user-send-failed')).toBeNull();
+  } finally { j.view.unmount(); j.cleanup(); }
+});
+
+test('words sent without a connection never reach an agent that no longer leads the thread', async () => {
+  const j = await journey();
+  try {
+    await j.open();
+    await j.answer();
+    await j.lose();
+    await send('for the thread');
+    await j.join();
+    const successor = { stream_id: 'hostc:claude:next', generation: 'two' };
+    for (let n = 0; n < 3; n++) await j.answer({ lead: successor, chat: successor });
+    expect(sent(j)).toEqual([]);
+    expect(Object.values(j.stream.getPentacleStreamState().optimisticSends ?? {})).toEqual([
+      expect.objectContaining({ status: 'failed', text: 'for the thread', failure_reason: 'The thread’s agent changed.' })]);
   } finally { j.view.unmount(); j.cleanup(); }
 });
 

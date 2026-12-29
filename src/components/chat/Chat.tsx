@@ -143,6 +143,7 @@ import { releaseStagedDocument } from '../../../src/services/stagedDocuments';
 import {
   beginStagedUpload,
   settleUploadLeg,
+  waitsForConnection,
   withRenderUris,
   type StagedUpload,
 } from '../../../src/services/optimisticSendUnit';
@@ -182,6 +183,7 @@ import { MISSING_SESSION_REDIRECT_MS, shouldArmRedirectTimer } from '../../../sr
 import { autoscrollTelemetryReason, followingBottom, planScroll, queueBottomScroll } from '../../../src/services/sessionScreenScroll';
 import { INITIAL_CHAT_FETCH_LIMIT } from '../../../src/services/chatLoadTuning';
 import { newestReadPause, selectChatBehind } from '../../../src/services/chatRuns';
+import { orderedDestination } from '../../../src/services/sendOrder';
 import { createChatReaderHold, DRAG_RUN_OUT_WAIT_MS, JUMP_HOLD_MS } from '../../../src/services/chatReaderHold';
 import { selectChatOpenLoadState, shouldPromoteChatOpenTranscript, shouldSelectChatOpenTranscript } from '../../../src/services/chatOpenLoadState';
 import { acknowledgeChatRowNavigationIntent } from '../../../src/services/chatOpenNavigationIntent';
@@ -3220,12 +3222,16 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     if (!typed && address.target && (!registration || !address.current())) throw new Error('Choose the thread again.');
     if (registration && !typed) {
       try {
-        const verified = await address.checkDestination(registeredDraftKey(registration), () => pentacleStreamRuntime.verifyChatRegistration(registration));
-        if (!verified) return;
+        const check = address.target ? address.checkDestination : orderedDestination;
+        const verified = await check(registeredDraftKey(registration), () => pentacleStreamRuntime.verifyChatRegistration(registration));
+        if (!verified && address.target) return;
       } catch (error) {
-        if (!address.target) throw error;
-        address.lock();
-        return;
+        // In the thread itself only another agent stops it. The outbox checks again before anything is written.
+        if (!address.target && (error as {code?: string})?.code === 'chat_agent_changed') throw error;
+        if (address.target) {
+          address.lock();
+          return;
+        }
       }
       if ((current && !current('destination')) || (address.target && !address.current())) return;
     }
@@ -3332,7 +3338,12 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       else afterSend();
     }
     owner.settle = false;
-    const wireAttachments = upload ? await settleUpload(optimisticId) : optimisticAttachments;
+    let wireAttachments = optimisticAttachments;
+    try { if (upload) wireAttachments = await settleUpload(optimisticId); }
+    catch (error) {
+      if (waitsForConnection(error)) return;
+      throw error;
+    }
     // A submitted revision needs the result of its own write, even while
     // working. The fire-and-forget dispatcher cannot return a failed save.
     if (queued && !registration && !replyMetadata && !submitted) {
@@ -6694,8 +6705,9 @@ export function ComposerBar({
   // A voice message cannot carry a document.
   const micDisabled = mediaBusy || voiceHidesComposer || !voiceDestinationId || !mediaEnabled || (!!record && hasPhotos)
     || stagedAttachments.some(isDocumentAsset);
-  const sendInactive = (!composer.trim() && !hasPhotos) || disabled || submissionDisabled || voiceHidesComposer || mediaBusy
-    || (!mediaEnabled && requiresMedia);
+  // A chat takes a message at any time. Its row says Sending until the connection and the agent are there.
+  const sendInactive = (!composer.trim() && !hasPhotos) || disabled || voiceHidesComposer || mediaBusy
+    || (!!record && (submissionDisabled || (!mediaEnabled && requiresMedia)));
   const handleSend = async () => {
     if (sendInactive || voiceBusyRef.current || inputEpoch !== inputEpochRef.current || secondTap?.()) return;
     if (mediaSending.current) return;

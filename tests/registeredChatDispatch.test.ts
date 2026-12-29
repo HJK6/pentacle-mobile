@@ -32,9 +32,7 @@ test.each([
   [{ lead: { ...lead, stream_id: 'host:successor' } }, changed],
   [{ chat: undefined }, changed],
   [{ state: 'closed' }, changed],
-  [{ type: read + '.error', error_code: 'thread_ledger_unavailable' }, unknown],
-  [{ thread_id: 'different' }, unknown],
-] as const)('does not dispatch to a stale or unproven registration %j, retry checks again', async (response, reason) => {
+] as const)('does not dispatch to a stale registration %j, retry checks again', async (response, reason) => {
   const j = await connect([session]);
   try {
     const { optimisticId, work } = send(j);
@@ -55,6 +53,35 @@ test.each([
   } finally { j.cleanup(); }
 });
 
+test.each([
+  ['the thread cannot be read', (j: Connection) => answer(j, { type: read + '.error', error_code: 'thread_ledger_unavailable' })],
+  ['the answer is about another thread', (j: Connection) => answer(j, { thread_id: 'different' })],
+])('a text keeps Sending and goes out by itself, once and under its request, when %s', async (_, fail) => {
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+  const j = await connect([session]);
+  try {
+    const { optimisticId } = send(j);
+    await flush();
+    const row = () => j.stream.getPentacleStreamState().optimisticSends?.[optimisticId];
+    const { request_id } = row()!;
+    for (let tries = 1; tries <= 3; tries++) {
+      expect(j.socket.frames(read)).toHaveLength(tries);
+      fail(j);
+      await flush();
+      expect(j.socket.sends()).toEqual([]);
+      expect(row()).toMatchObject({ status: 'queued', request_id });
+      jest.advanceTimersByTime(10_000);
+      await flush();
+    }
+    answer(j);
+    await flush();
+    land(j);
+    expect(j.socket.sends()[0].request_id).toBe(request_id);
+    await flush();
+    expect(row()).toMatchObject({ status: 'acked' });
+  } finally { j.cleanup(); jest.useRealTimers(); }
+});
+
 test('queued text survives restart under its original authority and stops on reassignment', async () => {
   const j = await connect([session]);
   const id = j.stream.enqueueTurn(binding.streamId, 'queued', undefined, undefined, { registration: binding });
@@ -69,13 +96,8 @@ test('queued text survives restart under its original authority and stops on rea
   try {
     await flush();
     expect(fresh.socket.sends()).toEqual([]);
-    expect(fresh.socket.frames(read)).toHaveLength(0);
-    expect(fresh.stream.getPentacleStreamState().optimisticSends?.[id]).toMatchObject({
-      status: 'failed', failure_reason: unknown, text: 'queued' });
-    const retry = fresh.stream.retryOptimisticSend(id);
-    await flush();
+    expect(fresh.stream.getPentacleStreamState().optimisticSends?.[id]).toMatchObject({ status: 'queued', text: 'queued' });
     answer(fresh, { lead_qualifies: false });
-    await retry.catch(() => undefined);
     await flush();
     expect(fresh.socket.sends()).toEqual([]);
     expect(fresh.stream.getPentacleStreamState().optimisticSends?.[id]).toMatchObject({
@@ -266,17 +288,26 @@ test('lost acknowledgement followed by a cold restart cannot route a committed m
   } finally { fresh.cleanup(); }
 });
 
-test('losing the connection during local admission cannot authorize a later send', async () => {
+test('a text caught by a loss of connection keeps Sending, and only a new check lets it out', async () => {
   const j = await connect([session]);
   try {
     const { work, optimisticId } = send(j);
     j.socket.close();
-    await expect(work).rejects.toThrow(unknown);
+    await expect(work).rejects.toThrow('Pentacle stream is not connected');
     await flush();
     expect(j.socket.sends()).toEqual([]);
-    expect(j.stream.getPentacleStreamState().optimisticSends?.[optimisticId])
-      .toMatchObject({status:'failed', failure_reason:unknown, text:'my draft'});
+    const saved = [...mockDisk.values()].find(bytes => bytes.toString().includes('my draft'))!.toString();
+    expect(saved).toContain('"unsent":true');
+    expect(j.stream.getPentacleStreamState().optimisticSends?.[optimisticId]).toMatchObject({ status: 'queued', text: 'my draft' });
   } finally { j.cleanup(); }
+  const fresh = await connect([session]);
+  try {
+    await flush();
+    expect(fresh.socket.sends()).toEqual([]);
+    answer(fresh);
+    await flush();
+    land(fresh);
+  } finally { fresh.cleanup(); }
 });
 
 test('authorization change during file admission does not write to the replacement scope', async () => {

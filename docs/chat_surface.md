@@ -68,8 +68,8 @@ types. This document does not prescribe a repository layout or dependency pin.
 A registered thread opened before in this run starts from its last confirmed
 answer, also while the connection is away. `threadChatCache` holds that answer
 in memory for one account and one protection mode. Until the service confirms
-the thread again, the chat shows its loaded messages and sends, answers and
-stops nothing. A refusal, a sign-out, another account or protection mode, a
+the thread again, the chat shows its loaded messages, answers and stops nothing,
+and what is sent waits on its row. A refusal, a sign-out, another account or protection mode, a
 changed lead and a closed or merged thread remove the answer and take an
 unconfirmed chat off the screen. When the account cannot be established, the
 chat waits for the service.
@@ -207,8 +207,9 @@ keeps only that.
 
 ## Composer
 
-The composer stays editable while work is in progress. The Send action follows
-the turn-phase and connection gates. The attachment menu collapses when the
+The composer stays editable while work is in progress and while the connection
+or a thread's record is away. Send is there whenever the box holds something.
+The attachment menu collapses when the
 user types, focuses the field, taps Send, or chooses an attachment.
 
 Chat shares input, attachments and recording controls across sessions and
@@ -218,6 +219,16 @@ keyboard correction cannot refill it. New typing stays editable, even when
 it repeats the same words. A successful send becomes Sent. A refusal, a
 failed save or a message returned by Stop stays on its row with Retry.
 Recovery after closing the app starts at the first successful save.
+
+What cannot go out yet keeps Sending on its row and is tried again by the phone,
+under the same request, for up to 30 minutes. In a thread's chat each attempt first
+reads the thread: an answer that names another agent or refuses access ends it with
+Retry, a missing answer is asked again after 1, 3 and then every 10 seconds and on
+each new connection. In a thread without a chat of its own `heldThreadSends` does the
+same in the order of the taps, also after the person has left the thread. After a
+restart such a message waits for Retry there. A reply addressed from another chat
+waits for Retry when its thread cannot be read. A saved photo goes on with the next
+connection.
 
 If another agent takes over, the thread still shows the unresolved text.
 For a confirmed failure, tapping Retry saves a new message for the current
