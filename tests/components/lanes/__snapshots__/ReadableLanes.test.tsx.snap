@@ -2222,7 +2222,7 @@ exports[`legacy fixture card and item remain visually unchanged without optional
         },
         {
           "children": [
-            "0.3h worked · 1 on it now",
+            "0.3h worked · 1 on it now · ~3h left",
           ],
           "props": {
             "style": {
@@ -2246,82 +2246,18 @@ exports[`legacy fixture card and item remain visually unchanged without optional
     },
     {
       "children": [
-        {
-          "children": [
-            {
-              "children": [
-                {
-                  "children": null,
-                  "props": {
-                    "style": {
-                      "backgroundColor": "#3dff66",
-                      "height": "100%",
-                      "width": "0%",
-                    },
-                  },
-                  "type": "View",
-                },
-              ],
-              "props": {
-                "style": {
-                  "backgroundColor": "#3dff661f",
-                  "borderRadius": 2,
-                  "flex": 1,
-                  "overflow": "hidden",
-                },
-              },
-              "type": "View",
-            },
-          ],
-          "props": {
-            "style": {
-              "flex": 1,
-              "height": 4,
-              "minWidth": 48,
-            },
-          },
-          "type": "View",
-        },
-        {
-          "children": [
-            {
-              "children": [
-                "0",
-                "/",
-                "5",
-              ],
-              "props": {
-                "style": {
-                  "color": "#9dc4b3",
-                },
-              },
-              "type": "Text",
-            },
-            " checks resolved · ~3h left",
-          ],
-          "props": {
-            "numberOfLines": 1,
-            "style": {
-              "color": "#7fa896",
-              "flexShrink": 0,
-              "fontFamily": "JetBrainsMono_400Regular",
-              "fontSize": 9.5,
-            },
-            "testID": "spec-bar-label",
-          },
-          "type": "Text",
-        },
+        "5 checks",
       ],
       "props": {
         "style": {
-          "alignItems": "center",
-          "flexDirection": "row",
-          "gap": 10,
-          "marginTop": 7,
+          "color": "#7fa896",
+          "fontFamily": "JetBrainsMono_400Regular",
+          "fontSize": 9.5,
+          "marginTop": 8,
         },
-        "testID": "spec-bar",
+        "testID": "spec-results",
       },
-      "type": "View",
+      "type": "Text",
     },
     {
       "children": [
