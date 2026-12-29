@@ -1,4 +1,3 @@
-import { orderedDestination } from '../../services/sendOrder';
 import { openExistingThread } from '../../services/threadNavigation';
 import { OriginContext, ThreadOriginRow, type Quote } from './ThreadOriginRow';
 import { SummarizedMessage, SummaryPoints, SummaryScrollContext, useHeldTop, useSummaryScroll } from './MessageSummary';
@@ -2321,7 +2320,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   handleLoadEarlierRef.current = handleLoadEarlier;
   const showOrigins = isFocused && compositeSession && streamId === ASSISTANT_STREAM_ID && !threadBinding;
   const labels = useThreadLabels(ASSISTANT_STREAM_ID, showOrigins, transcriptData);
-  const address = useThreadReply(labels);
+  const address = useThreadReply(labels, JSON.stringify([voiceScope, streamId, threadBinding?.threadId]));
   const [quoteJump, setQuoteJump] = useState<{ parent: Quote; id: string; offset: number; following: boolean; missing?: boolean }>();
   const leaveQuote = useCallback(() => {
     if (!quoteJump) return;
@@ -3233,7 +3232,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     if (address.target && (!registration || !address.current())) throw new Error('Choose the thread again.');
     if (registration) {
       try {
-        const verified = await orderedDestination(registeredDraftKey(registration), () => pentacleStreamRuntime.verifyChatRegistration(registration));
+        const verified = await address.checkDestination(registeredDraftKey(registration), () => pentacleStreamRuntime.verifyChatRegistration(registration));
         if (!verified) return;
       } catch (error) {
         if (!address.target) throw error;

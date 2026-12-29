@@ -27,6 +27,7 @@ type Address = {
 };
 const newId = () => 'thread-' + uuid.v4();
 const stale = 'Thread changed. Choose the thread again.';
+const notSent = 'Message was not sent. Try again.';
 const checkDelivery = 'Check delivery in the thread.';
 // The label can close between the two halves of a double tap. The second half
 // belongs to the reply, not to the composer that is now under the finger.
@@ -75,7 +76,7 @@ function hasDraft({target, home, binding, draftKey, text, media}: Address) {
   return !!(binding ? text : draftText(key)).trim() || !!media?.attachments?.length || hasStagedAttachments(key);
 }
 
-export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
+export function useThreadReply(labels: ReadonlyMap<string, Destination>, composer: string) {
   const {palette} = useActiveTheme();
   const live = useRef(labels);
   live.current = labels;
@@ -84,6 +85,20 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
   const selected = useRef(address);
   selected.current = address;
   const [notice, setNotice] = useState('');
+  const clearExpired = useCallback(() => setNotice(previous => previous === notSent ? '' : previous), []);
+  useLayoutEffect(() => {
+    clearExpired();
+    return () => { generation.current++; };
+  }, [composer, clearExpired]);
+  // A new tap clears the timeout. A cancelled reply cannot notify Home.
+  const checkDestination = async <T,>(key: string, read: () => Promise<T>) => {
+    const tap = generation.current, account = stream.voiceTransportSnapshot().scopeGeneration;
+    clearExpired();
+    const checked = await orderedDestination(key, read);
+    if (!checked && tap === generation.current && account === stream.voiceTransportSnapshot().scopeGeneration)
+      setNotice(notSent);
+    return checked;
+  };
   // Send was tapped without a connection. The line lasts until the connection is back.
   const [offline, setOffline] = useState(false);
   const {follow, dismiss, unclear} = useSentReplies();
@@ -117,7 +132,6 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
       if (sendRequestedAt === null && (recordingId === live || last && replyToMessageId === last)) voiceTakeStore.chooseReplyLine(recordingId, line);
   }, []);
   useLayoutEffect(() => () => {
-    generation.current++;
     selected.current = undefined;
     for (const stop of recordings.current.values()) stop();
     taps.current.clear();
@@ -247,7 +261,7 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
       setAddress(next);
     };
     try {
-      const checked = await orderedDestination(address.draftKey, () => readDestination(id)).catch(() => null);
+      const checked = await checkDestination(address.draftKey, () => readDestination(id)).catch(() => null);
       if (checked === undefined) return;
       const fresh = checked?.value;
       if (!fresh || !writable(fresh, ASSISTANT_STREAM_ID) || destinationKey(fresh) !== key ||
@@ -273,7 +287,12 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
           const current = selected.current;
           if (current?.draftKey === address.draftKey && current.revision === address.revision) {
             consumed?.();
-            const next = {...current, revision:newId(), text:'', media:undefined};
+            // Removing this submission can restore an earlier expired reply.
+            // Keep those words and their notice in the original reply box.
+            const saved = submitted ? binding.snapshot() : null;
+            const revision = saved?.threadDraftRevisions[current.draftKey];
+            const returned = revision && revision !== current.revision && saved?.threadDrafts[current.draftKey];
+            const next = {...current, revision:returned ? revision : newId(), text:returned || '', media:undefined};
             selected.current = next;
             setAddress(next);
           }
@@ -348,7 +367,7 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
     <Pressable accessibilityRole="button" accessibilityLabel="Cancel thread reply" onPress={() => { if (address.home) choose(); cancel(); }}
       style={{minWidth:56,minHeight:44,justifyContent:'center'}}><Text style={{color:palette.dim}}>Cancel</Text></Pressable>
   </View> : notice || line ? <Text accessibilityRole="alert" style={{color:palette.amber}}>{notice || line}</Text> : null;
-  return { select, banner, target:address?.home ? undefined : address?.target, replyTo:address?.home, valid, record, lock, dismiss, recording,
+  return { select, banner, checkDestination, target:address?.home ? undefined : address?.target, replyTo:address?.home, valid, record, lock, dismiss, recording,
     taken:(id: string) => {
       if (!address) return;
       // A home reply that fails is a failed row in this very chat.

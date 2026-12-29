@@ -217,7 +217,8 @@ Messages for one destination take turns writing to the connection. A later
 message can save while an earlier one is uploading. The next turn starts at
 the socket write, without waiting for a receipt. The existing ten-second
 limit lets later messages proceed if a write stalls. An expired destination
-check returns its words for another tap and ignores its late result. A saved
+check returns its words, shows “Message was not sent. Try again.” above
+the composer and ignores its late result. A saved
 thread uses the same ordering for its initial transport claims.
 
 Reply on a thread's line in the assistant chat opens a label above the

@@ -8164,6 +8164,44 @@ describe('ordinary desk thread reading and sending', () => {
       };
       return {cuts, release: () => release(), held: () => held, dropFailed: () => dropFailed, restore: () => { storage.io.write = write; release(); }};
     }
+    const notSent = 'Message was not sent. Try again.';
+    test.each(['registered','addressedSaved','addressedRegistered'])(
+      '%s shows one inline notice on an expired destination check and clears it on retry', async route => {
+        await mountRoute(route);
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        holdNextShow = true;
+        fireEvent.press(sendButton());
+        await tick(9900);
+        expect(screen.queryByText(notSent)).toBeNull();
+        await tick(300);
+        expect(screen.getByText(notSent)).toBeTruthy();
+        expect(input().props.value).toBe(line);
+        await act(async () => socket.message({...show, request_id:heldShowFrame!.request_id}));
+        await tick(300);
+        expect(sent()).toEqual([]);
+        expect(screen.getByText(notSent)).toBeTruthy();
+        fireEvent.press(sendButton());
+        await tick(600);
+        expect(sent()).toEqual([line]);
+        expect(screen.queryByText(notSent)).toBeNull();
+      });
+    test.each(['addressedSaved','addressedRegistered'])(
+      '%s does not show the expired reply notice in Home after Cancel', async route => {
+        await mountRoute(route);
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        holdNextShow = true;
+        fireEvent.press(sendButton());
+        await tick(150);
+        expect(heldShowFrame?.thread_id).toBe(thread_id);
+        fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+        await tick(11000);
+        expect(screen.queryByText(notSent)).toBeNull();
+        expect(input().props.value).toBe(unrelated);
+        expect(sent()).toEqual([]);
+      });
+
     test.each(['registered','addressedSaved','addressedRegistered'])(
       '%s retires an overtaken destination check and keeps the original for retry', async route => {
         await mountRoute(route);
@@ -8176,6 +8214,7 @@ describe('ordinary desk thread reading and sending', () => {
         fireEvent.changeText(input(), edit);
         fireEvent.press(sendButton());
         await tick(11300);
+        expect(screen.getByText(notSent)).toBeTruthy();
         const early = sent();
         await act(async () => socket.message({...show, request_id:heldShowFrame!.request_id}));
         await tick(1200);
@@ -8183,11 +8222,13 @@ describe('ordinary desk thread reading and sending', () => {
         expect(early).toEqual([edit]);
         expect(sent()).toEqual([edit]);
         expect(cold.composer).toEqual([line]);
-        if (route.startsWith('addressed') && !replyLabel()) await openReply();
+        if (route.startsWith('addressed')) expect(replyLabel()).toBeTruthy();
         expect(input().props.value).toBe(line);
         fireEvent.press(sendButton());
         await tick(600);
         expect(sent()).toEqual([edit, line]);
+        expect(screen.queryByText(notSent)).toBeNull();
+        if (route.startsWith('addressed')) expect(input().props.value).toBe(unrelated);
       });
 
     const sent = () => [...frames('send'), ...frames(append)].map(frame => frame.text ?? frame.message ?? frame.input);
