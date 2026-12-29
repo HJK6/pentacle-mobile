@@ -40,6 +40,7 @@ export interface RecordingDraft extends VoiceContextDestination {
   /** The assistant line this recording replies to. */
   replyToMessageId?: string;
   textPrefix: string;
+  revision?: string;
   images: ProcessedAsset[];
   operationKind?: 'voice_chat' | 'voice_answer';
   questionBinding?: VoiceQuestionSessionSnapshot;

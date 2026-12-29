@@ -1,4 +1,4 @@
-import { connect, retain, flush, originId, mockDisk } from './helpers/outboxTransport';
+import { connect, retain, flush, originId, mockDisk, scope, MockWebSocket } from './helpers/outboxTransport';
 
 test.each([
   ['uses the transcript field', 'speech held in the provider queue', 'speech held in the provider queue'],
@@ -301,5 +301,348 @@ test('manual checking after in-flight cancel without client intent accepts late 
     expect(j.store.get(take.recordingId)).toBeUndefined();
     expect(j.socket.frames('upload_blob_init')).toHaveLength(1);
     expect(j.socket.frames('transcribe_blob')).toEqual([]); expect(j.socket.sends()).toEqual([]);
+  } finally { j.cleanup(); }
+});
+
+
+test.each(['cancelled', 'in_flight', 'local removal', 'no_speech', 'legacy silence'])(
+  'server voice returns the prefix only for a definite stop (%s)', async outcome => {
+    const j = await connect(undefined, true);
+    try {
+      const {outboxStore} = require('../src/services/outboxStore') as typeof import('../src/services/outboxStore');
+      await outboxStore.setScope(scope);
+      await outboxStore.setDraft(originId, 'Typed');
+      const take = await retain(j, {prefix: {textPrefix:'Typed', revision:outboxStore.draftRevision(originId)!}});
+      expect(outboxStore.snapshot().drafts[originId]).toBe('');
+      if (outcome === 'legacy silence') {
+        j.socket.serverSend = false;
+        j.socket.transcript = ' ';
+      }
+      await j.voiceDelivery.send(take.recordingId);
+      await flush();
+      if (outcome === 'no_speech') {
+        j.socket.outboundState = 'failed';
+        j.socket.outboundCode = 'no_speech';
+        await j.voiceDelivery.drain();
+      } else if (outcome !== 'legacy silence') {
+        j.socket.outboundState = outcome;
+        await j.voiceDelivery.discard(take.recordingId, {removeLocalCopy: outcome === 'local removal'});
+      }
+      await flush();
+      expect(j.socket.sends()).toEqual([]);
+      expect(outboxStore.snapshot().drafts[originId]).toBe(
+        outcome === 'in_flight' || outcome === 'local removal' ? '' : 'Typed',
+      );
+      if (outcome === 'in_flight' || outcome === 'local removal')
+        expect(j.store.get(take.recordingId)?.draft.textPrefix).toBe('Typed');
+      if (outcome === 'no_speech' || outcome === 'legacy silence')
+        expect(j.store.get(take.recordingId)?.draft.textPrefix).toBe('');
+    } finally { j.cleanup(); }
+  },
+);
+
+test.each(['refused return', 'refused dispatch'])('X preserves the prefix after %s', async failure => {
+  const j = await connect(undefined, true);
+  try {
+    const {outboxStore} = require('../src/services/outboxStore') as typeof import('../src/services/outboxStore');
+    const {removeVoiceMessage} = require('../src/components/voice/VoiceMessageStatus') as typeof import('../src/components/voice/VoiceMessageStatus');
+    await outboxStore.setScope(scope);
+    await outboxStore.setDraft(originId, 'Prefix');
+    const take = await retain(j, {prefix:{textPrefix:'Prefix', revision:outboxStore.draftRevision(originId)!}});
+    const legacy = failure === 'refused dispatch';
+    const save = jest.spyOn(j.store, 'saveDispatchIntent');
+    if (legacy) {
+      j.socket.serverSend = false;
+      save.mockRejectedValueOnce(Error('storage_write_failed'));
+    }
+    try { await j.voiceDelivery.send(take.recordingId); await flush(); }
+    finally { save.mockRestore(); }
+    const row = () => j.voiceDelivery.snapshot().takes.find(t => t.recordingId === take.recordingId)!;
+    if (legacy) expect(row().manifest.transcription?.result.text).toBe('spoken detail');
+    else {
+      expect(row().status).toBe('server_owned');
+      jest.setSystemTime(Date.now() + 130_000);
+      expect(require('../src/services/voiceSendStatus').voiceSendNeedsAttention(row(), Date.now())).toBe(true);
+    }
+    j.socket.outboundState = legacy ? 'no_mandate' : 'cancelled';
+    const move = jest.spyOn(outboxStore, 'moveVoiceDraft');
+    if (!legacy) move.mockRejectedValueOnce(Error('storage_write_failed'));
+    try {
+      if (legacy) await removeVoiceMessage(row());
+      else await expect(removeVoiceMessage(row())).rejects.toThrow('storage_write_failed');
+    } finally { move.mockRestore(); }
+    await flush();
+    expect(j.socket.frames('outbound.cancel')).toHaveLength(1);
+    expect(j.socket.sends()).toEqual([]);
+    if (!legacy) {
+      expect(j.store.get(take.recordingId)?.draft.textPrefix).toBe('Prefix');
+      expect(row().status).toBe('failed');
+      expect(outboxStore.snapshot().drafts[originId]).toBe('');
+      await removeVoiceMessage(row());
+    }
+    expect(outboxStore.snapshot().drafts[originId]).toBe('Prefix');
+    expect(j.store.get(take.recordingId)).toBeUndefined();
+    expect(j.socket.sends()).toEqual([]);
+  } finally { j.cleanup(); }
+});
+
+const dispatchCases = [false, true].flatMap(revision => [false, true].flatMap(typed =>
+  [false, true].flatMap(landed => [false, true].map(restart => ({revision, typed, landed, restart})))));
+test.each(dispatchCases)(
+  'local recording X with revision=$revision typed=$typed landed=$landed restart=$restart',
+  async ({revision, typed, landed, restart}) => {
+    let j = await connect(undefined, false);
+    try {
+      const textPrefix = typed ? 'Typed' : '';
+      const take = await retain(j, {prefix:{textPrefix, ...(revision && {revision:'original-draft'})}});
+      if (restart) {
+        j.cleanup();
+        j = await connect(undefined, false);
+        await flush();
+      }
+      const id = take.recordingId;
+      expect(j.store.get(id)?.draft.textPrefix).toBe(textPrefix);
+      const sending = j.voiceDelivery.send(id);
+      await flush();
+      const [frame] = j.socket.sends();
+      expect(j.socket.sends()).toHaveLength(1);
+      const message = typed ? 'Typed\nspoken detail' : 'spoken detail';
+      expect(frame.message ?? frame.text).toBe(message);
+      const row = j.voiceDelivery.snapshot().takes.find(t => t.recordingId === id)!;
+      const path = j.store.ownedUri(take, 'manifest.json');
+      if (landed) {
+        j.socket.message({type:'send.result', request_id:frame.request_id, to_stream_id:originId, delivery:'landed'});
+        await sending;
+        await flush();
+      }
+      jest.setSystemTime(Date.now() + 130_000);
+      expect(require('../src/services/voiceSendStatus').voiceSendNeedsAttention(row, Date.now())).toBe(true);
+      await require('../src/components/voice/VoiceMessageStatus').removeVoiceMessage(row);
+      await flush();
+      const {outboxStore} = require('../src/services/outboxStore');
+      expect(outboxStore.snapshot().drafts[originId] ?? '').toBe('');
+      if (typed && !landed) {
+        expect(j.store.get(id)).toBeDefined();
+        const retained = j.store.get(id)!.dispatchIntent!;
+        expect(retained.payload.message ?? retained.payload.text).toBe(message);
+        expect(JSON.parse(mockDisk.get(path)!.toString()).dispatchIntent).toEqual(retained);
+        expect(j.voiceDelivery.snapshot().takes.map(t => t.recordingId)).toContain(id);
+        j.socket.message({type:'send.result', request_id:frame.request_id, to_stream_id:originId, delivery:'landed'});
+        await sending;
+        await flush();
+      }
+      expect(j.store.get(id)).toBeUndefined();
+      expect(mockDisk.has(path)).toBe(false);
+      expect(j.socket.sends()).toHaveLength(1);
+    } finally { j.cleanup(); }
+  },
+);
+
+test('X after a negative receipt returns the dispatch prefix once and preserves a later edit', async () => {
+  const j = await connect(undefined, false);
+  try {
+    const {outboxStore} = require('../src/services/outboxStore') as typeof import('../src/services/outboxStore');
+    const {removeVoiceMessage} = require('../src/components/voice/VoiceMessageStatus') as typeof import('../src/components/voice/VoiceMessageStatus');
+    await outboxStore.setScope(scope);
+    const take = await retain(j, {prefix:{textPrefix:'Original'}});
+    const sending = j.voiceDelivery.send(take.recordingId);
+    await flush();
+    await outboxStore.setDraft(originId, 'Later');
+    j.socket.message({type:'send.result', request_id:j.socket.sends()[0].request_id,
+      to_stream_id:originId, delivery:'not_landed', state:'not_landed'});
+    await sending;
+    await flush();
+    const row = () => j.voiceDelivery.snapshot().takes[0];
+    expect(row().status).toBe('not_landed');
+    const move = jest.spyOn(outboxStore, 'moveVoiceDraft').mockRejectedValueOnce(Error('storage_write_failed'));
+    try { await expect(removeVoiceMessage(row())).rejects.toThrow('storage_write_failed'); }
+    finally { move.mockRestore(); }
+    expect(outboxStore.snapshot().drafts[originId]).toBe('Later');
+    expect(row().status).toBe('not_landed');
+    await removeVoiceMessage(row());
+    expect(outboxStore.snapshot().drafts[originId]).toBe('Original\n\nLater');
+    expect(j.store.get(take.recordingId)).toBeUndefined();
+    expect(j.socket.sends()).toHaveLength(1);
+  } finally { j.cleanup(); }
+});
+
+test('after restarting with a saved dispatch, X keeps the unconfirmed words without resending', async () => {
+  let j = await connect();
+  try {
+    const {recordingId: id} = await retain(j, {prefix:{textPrefix:'Original'}});
+    const sending = j.voiceDelivery.send(id);
+    await flush();
+    const intent = j.store.get(id)!.dispatchIntent;
+    expect(intent).toBeDefined();
+    j.socket.close();
+    await sending;
+    j.cleanup();
+    // An accepted request is still unconfirmed, but it is not absent.
+    j = await connect(undefined, false, [], async () => {
+      MockWebSocket.instances.at(-1)!.receiptState = 'accepted';
+    });
+    await flush();
+    expect(j.voiceDelivery.snapshot().takes[0].receiptAbsent).toBe(false);
+    jest.setSystemTime(Date.now() + 130_000);
+    const row = j.voiceDelivery.snapshot().takes.find(t => t.recordingId === id)!;
+    await require('../src/components/voice/VoiceMessageStatus').removeVoiceMessage(row);
+    await flush();
+    expect(j.store.get(id)).toMatchObject({dispatchIntent:intent, dispatchPrefix:'Original'});
+    expect(j.voiceDelivery.snapshot().takes.map(t => t.recordingId)).toContain(id);
+    expect(j.socket.sends()).toHaveLength(0);
+  } finally { j.cleanup(); }
+});
+
+test('the retained recording control also returns typed words after a negative receipt', async () => {
+  const j = await connect();
+  try {
+    const {outboxStore} = require('../src/services/outboxStore') as typeof import('../src/services/outboxStore');
+    await outboxStore.setScope(scope);
+    const {recordingId: id} = await retain(j, {prefix:{textPrefix:'Original'}});
+    const sending = j.voiceDelivery.send(id);
+    await flush();
+    j.socket.message({type:'send.result', request_id:j.socket.sends()[0].request_id,
+      to_stream_id:originId, delivery:'not_landed', state:'not_landed'});
+    await sending;
+    await flush();
+    require('../src/components/voice/VoiceTakeControls').discardRetainedVoiceTake(j.voiceDelivery.snapshot().takes[0]);
+    await flush();
+    expect(outboxStore.snapshot().drafts[originId]).toBe('Original');
+    expect(j.store.get(id)).toBeUndefined();
+  } finally { j.cleanup(); }
+});
+
+test.each(['local', 'no_mandate', 'cancelled'])(
+  'refused draft return keeps the full %s Retry message across restart', async result => {
+    const advertised = result !== 'local';
+    let j = await connect(undefined, advertised);
+    try {
+      const {outboxStore} = require('../src/services/outboxStore') as typeof import('../src/services/outboxStore');
+      const {voiceTakeIO} = require('../src/services/voiceTakeStore') as typeof import('../src/services/voiceTakeStore');
+      const {removeVoiceMessage} = require('../src/components/voice/VoiceMessageStatus') as typeof import('../src/components/voice/VoiceMessageStatus');
+      await outboxStore.setScope(scope);
+      await outboxStore.setDraft(originId, 'Original');
+      const {recordingId: id} = await retain(j, {prefix:{textPrefix:'Original', revision:outboxStore.draftRevision(originId)!}});
+      j.socket.serverSend = false;
+      const sending = j.voiceDelivery.send(id);
+      await flush();
+      const [first] = j.socket.sends();
+      expect(first.message ?? first.text).toBe('Original\nspoken detail');
+      j.socket.message({type:'send.result', request_id:first.request_id, to_stream_id:originId,
+        delivery:'not_landed', state:'not_landed'});
+      await sending;
+      await flush();
+      const saved = j.store.get(id)!.dispatchIntent!;
+      j.socket.outboundState = result;
+      const write = voiceTakeIO.write;
+      let refused = 0;
+      const failing = jest.spyOn(voiceTakeIO, 'write').mockImplementation(async (uri, value) => {
+        if (!refused && uri.includes('/outbox-v1/') && JSON.parse(value).text === 'Original') {
+          refused++;
+          throw Error('storage_write_failed');
+        }
+        return write(uri, value);
+      });
+      try {
+        await expect(removeVoiceMessage(j.voiceDelivery.snapshot().takes[0])).rejects.toThrow('storage_write_failed');
+      } finally { failing.mockRestore(); }
+      expect(refused).toBe(1);
+      expect(j.socket.frames('outbound.cancel')).toHaveLength(advertised ? 1 : 0);
+      expect(outboxStore.snapshot().drafts[originId]).toBe('');
+      j.cleanup();
+      j = await connect(undefined, advertised);
+      await flush();
+      expect(j.socket.sends()).toEqual([]);
+      expect(j.store.get(id)?.dispatchIntent).toEqual(saved);
+      const retry = j.voiceDelivery.retry(id);
+      await flush();
+      const [next] = j.socket.sends();
+      expect(next).toEqual({...first, request_id:expect.any(String)});
+      expect(next.request_id).not.toBe(first.request_id);
+      j.socket.message({type:'send.result', request_id:next.request_id, to_stream_id:originId, delivery:'landed'});
+      await retry;
+      await flush();
+      expect(j.socket.sends()).toHaveLength(1);
+      expect(j.store.get(id)).toBeUndefined();
+    } finally { j.cleanup(); }
+  },
+);
+
+test('server cancellation during a check cannot erase an unconfirmed local dispatch', async () => {
+  const j = await connect(undefined, true);
+  try {
+    const {recordingId: id} = await retain(j, {prefix:{textPrefix:'Original'}});
+    j.socket.serverSend = false;
+    const sending = j.voiceDelivery.send(id);
+    await flush();
+    const intent = j.store.get(id)!.dispatchIntent!;
+    expect(intent.payload.message ?? intent.payload.text).toBe('Original\nspoken detail');
+    j.socket.message({type:'send.result', request_id:intent.requestId, to_stream_id:originId, delivery:'unknown'});
+    await sending;
+    await flush();
+    const queries = j.socket.frames('send.receipt.get').length;
+    j.socket.outboundState = 'cancelled';
+    await j.voiceDelivery.checkAgain(id);
+    await flush();
+    expect(j.store.get(id)?.dispatchIntent).toEqual(intent);
+    expect(j.socket.frames('send.receipt.get').length).toBeGreaterThan(queries);
+    expect(j.socket.sends()).toHaveLength(1);
+  } finally { j.cleanup(); }
+});
+
+test('X after losing the connection during upload keeps the typed recording and explains why', async () => {
+  const j = await connect(undefined, true);
+  const alert = jest.spyOn(require('react-native').Alert, 'alert').mockImplementation(() => {});
+  try {
+    const take = await retain(j, {prefix:{textPrefix:'Typed'}});
+    const send = j.socket.send.bind(j.socket);
+    j.socket.send = raw => {
+      if (JSON.parse(raw).type === 'upload_blob_init') { j.socket.sent.push(JSON.parse(raw)); return; }
+      send(raw);
+    };
+    const sending = j.voiceDelivery.send(take.recordingId);
+    await flush();
+    j.socket.close();
+    await sending;
+    await flush();
+    jest.setSystemTime(Date.now() + 130_000);
+    await require('../src/components/voice/VoiceMessageStatus').removeVoiceMessage(j.voiceDelivery.snapshot().takes[0]);
+    expect(j.store.get(take.recordingId)?.draft.textPrefix).toBe('Typed');
+    expect(alert).toHaveBeenCalledWith('Voice message', 'Not removed yet. Delivery is not confirmed.');
+    expect(alert).toHaveBeenCalledTimes(1);
+  } finally { alert.mockRestore(); j.cleanup(); }
+});
+
+test.each(['replaced', 'absent', 'stale'])('X uses current evidence for a typed send (%s)', async condition => {
+  const j = await connect();
+  try {
+    const {outboxStore} = require('../src/services/outboxStore') as typeof import('../src/services/outboxStore');
+    await outboxStore.setScope(scope);
+    const {recordingId:id} = await retain(j, {prefix:{textPrefix:'Typed'}});
+    const sending = j.voiceDelivery.send(id);
+    await flush();
+    j.socket.message({type:'send.result', request_id:j.socket.sends()[0].request_id,
+      to_stream_id:originId, delivery:'unknown'});
+    await sending;
+    await flush();
+    await outboxStore.setDraft(originId, 'Later');
+    if (condition === 'replaced') {
+      const sessions = j.stream.getPentacleStreamState().sessions.map(s => s.stream_id === originId
+        ? {...s, session_generation:'another-generation'} : s);
+      j.socket.message({type:'session.inventory', sessions});
+    } else {
+      await j.voiceDelivery.checkAgain(id);
+    }
+    await flush();
+    const row = j.voiceDelivery.snapshot().takes[0];
+    if (condition !== 'replaced') expect(row.receiptAbsent).toBe(true);
+    if (condition === 'stale') { j.socket.close(); await flush(); }
+    jest.setSystemTime(Date.now() + 130_000);
+    await require('../src/components/voice/VoiceMessageStatus').removeVoiceMessage(row);
+    await flush();
+    const kept = condition === 'stale';
+    expect(!!j.store.get(id)).toBe(kept);
+    expect(outboxStore.snapshot().drafts[originId]).toBe(kept ? 'Later' : 'Typed\n\nLater');
+    expect(j.socket.sends()).toHaveLength(1);
   } finally { j.cleanup(); }
 });

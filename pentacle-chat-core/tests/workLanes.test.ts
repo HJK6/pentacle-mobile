@@ -333,11 +333,11 @@ const optionalLane = (extra: Record<string, unknown>) => normalizeWorkLanesInven
 const optionalMember = (extra: Record<string, unknown>) => optionalLane({ members: [{ spec_id: 'sample', ...extra }] }).members![0];
 
 test('optional activity retains valid words and null, omits invalid values without dropping the lane', () => {
-  for (const value of ['working', 'waiting_on_dot', 'waiting_on_you', 'blocked', 'idle', null]) {
+  for (const value of ['working', 'waiting_on_dot', 'waiting_on_you', 'blocked', 'idle', 'unknown', null]) {
     const lane = optionalLane({ activity: value });
     assert.ok(lane); assert.equal(lane.activity, value);
   }
-  for (const value of [undefined, 'unknown', 1, {}, [], true]) {
+  for (const value of [undefined, 'unsupported', 1, {}, [], true]) {
     const lane = optionalLane({ activity: value });
     assert.ok(lane); assert.equal(Object.hasOwn(lane, 'activity'), false);
   }

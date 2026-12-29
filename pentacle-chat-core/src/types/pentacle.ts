@@ -857,7 +857,7 @@ export interface WorkLaneRecent {
 }
 
 /** Optional facts stay absent when an older or malformed projection omits them. */
-export type WorkLaneActivity = 'working' | 'waiting_on_dot' | 'waiting_on_you' | 'blocked' | 'idle';
+export type WorkLaneActivity = 'working' | 'waiting_on_dot' | 'waiting_on_you' | 'blocked' | 'idle' | 'unknown';
 export interface WorkLaneExternal {
   label: string;
   working: number;

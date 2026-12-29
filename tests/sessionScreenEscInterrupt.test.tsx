@@ -2,7 +2,7 @@
 // only while the agent is working and issues exactly ONE effective `send.interrupt`
 // per working turn (spamming is dangerous — ESC#2 cancels auto-flushed queued
 // work). A new working turn re-arms the interrupt. Also folds in the A1 QA nit: a
-// fast double-tap of Send dispatches exactly once (sendInFlightRef latch).
+// fast double-tap of Send dispatches exactly once.
 // queue case rows: docs/behavior-contract.md.
 
 import React from 'react';
@@ -65,6 +65,8 @@ jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));
 jest.mock('../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../src/services/pentacleStream', () => ({
+  onComposerSaved: (_id: string, saved: () => void) => saved(),
+  dropUnsavedComposer: () => false,
   usePentacleStreamActions: jest.fn(),
   usePentacleStreamSelectorWhen: jest.fn(),
   selectPentacleConnectionSlice: jest.fn((state) => ({ connected: state.connected, connecting: state.connecting })),
@@ -430,7 +432,7 @@ test('Case B: returned-to-prompt retraction restores an empty composer and leave
   expect(screen.getByTestId('composer-input').props.value).toBe('do not overwrite me');
 });
 
-test('rapid-send case: a fast double-tap of Send dispatches sendTurn + sendMessage exactly once (sendInFlightRef latch)', async () => {
+test('rapid-send case: a fast double-tap of Send dispatches sendTurn + sendMessage exactly once', async () => {
   render(<SessionScreen />);
   const input = screen.getByTestId('composer-input');
   fireEvent.changeText(input, 'only once');

@@ -82,6 +82,8 @@ jest.mock('../src/services/imageCapture', () => ({
 }));
 jest.mock('../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../src/services/pentacleStream', () => ({
+  onComposerSaved: (_id: string, saved: () => void) => saved(),
+  dropUnsavedComposer: () => false,
   usePentacleStreamActions: jest.fn(),
   usePentacleStreamSelectorWhen: jest.fn(),
   selectPentacleConnectionSlice: jest.fn((state) => ({ connected: state.connected, connecting: state.connecting })),

@@ -520,7 +520,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   }, [retireInput]);
   const send = useCallback((id: string, text: string, onConsumed?: () => void, media?: ThreadMedia, claim?: PhotoClaim) => {
     const current = bindingRef.current, target = showRef.current;
-    if (busyRef.current || !current?.isCurrent() || selectedRef.current !== id || !target || (!text.trim() && !media?.attachments?.length)) return;
+    if ((busyRef.current && pendingInput.current) || !current?.isCurrent() || selectedRef.current !== id || !target || (!text.trim() && !media?.attachments?.length)) return;
     // The show used for Send decides: a finished thread reopens at the revision it shows.
     const closed = closedRevision(target.show, id);
     const reopen = closed ? { route: 'reopen' as const, expected_revision: closed } : undefined;
@@ -730,7 +730,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
         revision: uploadRevision(), currentRevision: uploadRevision,
         enabled: recordEnabled && supportsThreadMedia(showRef.current?.show), saved: savedMedia,
         remove: index => { if (selected) edit(selected, drafts[selected] ?? '', savedMedia?.attachments?.filter((_, i) => i !== index)); }}}
-      sendEnabled={canSend} sendPending={busy} delivery={delivery} />
+      sendEnabled={canSend} sendPending={busy && !!pendingInput.current} delivery={delivery} />
     </ReviewReturn.Provider>
     </ThreadPosition.Provider>
   </View>;

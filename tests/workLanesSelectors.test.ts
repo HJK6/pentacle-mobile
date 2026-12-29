@@ -1,12 +1,12 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
-  applyWorkLanesInventory, initialPentacleStreamState,
+  applyWorkLanesInventory, initialPentacleStreamState, readableLaneClass, readableHomeCounts,
   type PentacleStreamState, type WorkLane, type WorkLaneMember,
 } from 'pentacle-chat-core';
 import {
   formatLaneCardProgress, formatLaneFreshness, formatWorkLaneEstimate,
-  laneCardStateLabel, laneDisplayWord, selectLaneCardViewModels,
+  laneCardStateLabel, laneDisplayWord, laneWorking, selectLaneCardViewModels,
 } from '../src/services/workLanes';
 import * as questionSelectors from '../src/components/questions/questionSelectors';
 import { selectPendingQuestionCount, selectQuestionDeck } from '../src/components/questions/questionSelectors';
@@ -274,4 +274,45 @@ test('ownerless active inventory survives decoding without deriving lead loss', 
   const lanes = stateFor([raw as WorkLane]).workLanes!.lanes;
   expect(lanes).toHaveLength(1);
   expect(lanes[0].state_reason).toBe('fd');
+});
+
+test('lane activity controls the working flag, class and home counts before preview and goal hints', () => {
+  const lane = base();
+  const lead = { ...lane.lead!, presence: { ...lane.lead!.presence, working: true } };
+  const members = [{ ...lane.members![0], seats: [{
+    stream_id: 'host:other', role: null, host: null, visibility: null, activity: 'working' as const, last_activity: null,
+  }] }];
+  const cases: Partial<WorkLane>[] = [
+    { activity: 'idle', lead, goal_classes: 'm-' },
+    { activity: 'idle', members },
+    { activity: 'idle', goal_classes: 'w-' },
+    { activity: 'blocked', goal_road: 'w' },
+    { activity: 'working' },
+    { activity: 'working', state: 'paused', lead },
+    { activity: 'working', parked: { at: null, reason: null }, lead },
+    { lead }, { activity: null, members }, { goal_road: 'w' },
+  ];
+  const rows = cases.map(patch => {
+    const item = { ...lane, ...patch };
+    const working = laneWorking(item);
+    return { working, cls: readableLaneClass(item, working) };
+  });
+  expect(rows.map(row => [row.working, row.cls])).toEqual([
+    [false, 'moving'], [false, 'idle'], [false, 'idle'], [false, 'idle'],
+    [true, 'working'], [false, 'paused'], [false, 'parked'],
+    [true, 'working'], [true, 'working'], [false, 'working'],
+  ]);
+  expect(readableHomeCounts(rows.map(row => row.cls))).toEqual({ working: 4, moving: 1, quiet: 4, parked: 1 });
+});
+
+test('unknown lane activity survives decoding even when a lead works elsewhere', () => {
+  const lane = base();
+  const lead = { ...lane.lead!, presence: { ...lane.lead!.presence, working: true } };
+  const state = applyWorkLanesInventory(initialPentacleStreamState, {
+    lanes: [{ ...lane, lead, activity: 'unknown', goal_classes: 'w-' }],
+  });
+  const decoded = state.workLanes!.lanes[0];
+  expect(decoded.activity).toBe('unknown');
+  expect(laneWorking(decoded)).toBe(false);
+  expect(readableLaneClass(decoded, laneWorking(decoded))).not.toBe('working');
 });

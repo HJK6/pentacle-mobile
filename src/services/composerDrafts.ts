@@ -7,6 +7,7 @@ import { useCallback, useState, useSyncExternalStore } from 'react';
 // draft) from a late failed send restoring older text.
 const drafts = new Map<string, { text: string; revision: number }>();
 const listeners = new Set<() => void>();
+export const savedDraftRevision = (streamId: string) => outboxStore.draftRevision(streamId);
 export const draftRevision = (streamId: string) => drafts.get(streamId)?.revision ?? 0;
 export const draftText = (streamId: string) => drafts.get(streamId)?.text ?? '';
 export function setDraft(streamId: string, value: string | ((text: string) => string)) {
@@ -15,16 +16,39 @@ export function setDraft(streamId: string, value: string | ((text: string) => st
   if (outboxStore.scopeHash()) void outboxStore.setDraft(streamId,text).catch(() => undefined);
   for (const listener of listeners) listener();
 }
-// The words of a message on its way are no draft: an accepted one clears them, a refused one leaves them.
-const leaving = new Map<string, Promise<void>>();
-/** Settles once the message that is leaving this composer has gone or was refused. */
-export const draftLeaving = (streamId: string) => leaving.get(streamId);
-export function markDraftLeaving(streamId: string) {
-  let settle!: () => void;
-  const mine = new Promise<void>(resolve => { settle = resolve; });
-  leaving.set(streamId, mine);
-  return () => { if (leaving.get(streamId) === mine) leaving.delete(streamId); settle(); };
+// Claims span remounts. A second tap may add different words or another
+// selection while the first write still owns the original words and files.
+type Claim = { revision: number; assets: ProcessedAsset[]; done: Promise<void>; followed: boolean };
+const leaving = new Map<string, Set<Claim>>();
+export function draftLeaving(streamId: string) {
+  const claims = leaving.get(streamId);
+  return claims && Promise.all([...claims].map(c => c.done));
 }
+export function unclaimedDraft(streamId: string, revision: number, selected: ProcessedAsset[]) {
+  const earlier = [...(leaving.get(streamId) ?? [])];
+  const ownsWords = !earlier.some(c => c.revision === revision);
+  const assets = selected.filter(asset => !earlier.some(c => c.assets.includes(asset)));
+  return { ownsWords, assets };
+}
+export function submitSelection(streamId: string, revision: number, selected: ProcessedAsset[]) {
+  const claims = leaving.get(streamId) ?? new Set<Claim>();
+  const { ownsWords, assets } = unclaimedDraft(streamId, revision, selected);
+  if (!assets.length && (!ownsWords || !draftText(streamId).trim())) return;
+  let settle!: () => void;
+  const done = new Promise<void>(resolve => { settle = resolve; });
+  const claim = { revision, assets, done, followed:false };
+  for (const prior of claims) prior.followed = true;
+  claims.add(claim);
+  leaving.set(streamId, claims);
+  const release = () => {
+    if (!claims.delete(claim)) return;
+    if (!claims.size && leaving.get(streamId) === claims) leaving.delete(streamId);
+    settle();
+  };
+  return { assets, ownsWords, release, followed: () => claim.followed };
+}
+export const assetLeaving = (streamId: string, asset: ProcessedAsset) =>
+  [...(leaving.get(streamId) ?? [])].some(c => c.assets.includes(asset));
 /** The words and photos go on in another composer. Those of a message on its way stay. */
 export function moveDraft(from: string, to: string) {
   if (leaving.has(from)) return;
@@ -59,7 +83,7 @@ let scope: string | null = null;
 const hydrateDrafts = () => {
   const currentScope = outboxStore.scopeHash(), snapshot = outboxStore.snapshot();
   let changed = scope !== currentScope;
-  if (changed) { drafts.clear(); resetStagedAttachments(true); scope = currentScope; }
+  if (changed) { drafts.clear(); leaving.clear(); resetStagedAttachments(true); scope = currentScope; }
   if (!snapshot.ready) { if (changed) for (const listener of listeners) listener(); return; }
   if (snapshot.draftReturns && snapshot.draftReturns !== returned) {
     returned = snapshot.draftReturns;

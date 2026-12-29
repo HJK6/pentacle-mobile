@@ -7,6 +7,11 @@ import { ComposerBar, TranscriptRow, hostChrome } from '../app/pentacle/session/
 import { voiceRecorder, setVoiceLifecycle } from '../src/services/voiceRecordingEngine';
 import { uuid } from 'expo-modules-core';
 import { voiceDelivery, voiceTakeRow } from '../src/services/voiceDelivery';
+import { outboxStore } from '../src/services/outboxStore';
+jest.mock('../src/services/outboxStore', () => {
+  const actual = jest.requireActual('../src/services/outboxStore');
+  return {...actual, outboxStore: new actual.OutboxStore(require('./helpers/threadDisk').disk().io)};
+});
 import { voiceTakeStore } from '../src/services/voiceTakeStore';
 import HeaderVoiceMic from '../src/components/voice/HeaderVoiceMic';
 import VoiceRecordingOverlay from '../src/components/voice/VoiceRecordingOverlay';
@@ -54,7 +59,8 @@ jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({
 let resolveTranscript: (value: any) => void;
 let telemetry: TelemetryPayload[];
 let fixtureId = 0;
-beforeEach(() => {
+beforeEach(async () => {
+  await outboxStore.setScope({serverIdentity:'wss://synthetic.invalid/ws', credentialId:'123e4567-e89b-12d3-a456-426614174000'});
   resetVoicePresentationForTests();
   mockPermissionPromise = null;
   mockNativeStarts = 0;
@@ -74,6 +80,9 @@ afterEach(async () => {
     await voiceRecorder.discard();
     for (const take of voiceDelivery.snapshot().takes) await voiceDelivery.discard(take.recordingId);
     voiceDelivery.clearLast();
+    // Discard can return the typed prefix. The next journey starts with a fresh box.
+    for (const key of Object.keys(outboxStore.snapshot().drafts)) await outboxStore.setDraft(key, '');
+    await outboxStore.setScope(null);
   });
   setTelemetrySink(null);
   jest.useRealTimers();
@@ -486,5 +495,80 @@ describe('M1 voice diagnostic callbacks in the real composer', () => {
       if (flag === '1') expect(origins).toContain(origin); else expect(origins).not.toContain(origin);
     }
     spy.mockRestore();
+  });
+});
+
+describe('typed words move between the composer and the retained recording', () => {
+  test.each(['', '   '])('a silent recording (%j) returns its words from the saved take exactly once', async text => {
+    const view = render(<><HeaderVoiceMic testID="chat-header-mic" /><ComposerBar {...props} streamId="hosta:origin" /></>);
+    fireEvent.changeText(view.getByTestId('composer-input'), 'A saved draft');
+    await act(async () => fireEvent.press(view.getByTestId('chat-header-mic')));
+    await act(async () => fireEvent.press(view.getByTestId('chat-header-mic')));
+    expect(view.getByTestId('composer-input').props.value).toBe('');
+    expect(voiceDelivery.snapshot().takes[0].draft?.textPrefix).toBe('A saved draft');
+    await act(async () => { resolveTranscript({ text, model: 'synthetic', duration_s: 1.408 }); await voiceDelivery.drain(); });
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(voiceDelivery.snapshot().takes[0]).toMatchObject({ status: 'failed', draft: { textPrefix: '' } });
+    expect(view.getByTestId('composer-input').props.value).toBe('A saved draft');
+    fireEvent.changeText(view.getByTestId('composer-input'), '');
+  });
+
+  test.each(['', 'Spoken'])('a late transcript (%j) after returning to the chat preserves the newer edit', async text => {
+    const tree = (id: string) => <><HeaderVoiceMic testID="chat-header-mic" /><ComposerBar {...props} streamId={id} /></>;
+    const view = render(tree('hosta:other'));
+    fireEvent.changeText(view.getByTestId('composer-input'), 'Other chat');
+    view.rerender(tree('hosta:origin'));
+    fireEvent.changeText(view.getByTestId('composer-input'), 'Original');
+    await act(async () => fireEvent.press(view.getByTestId('chat-header-mic')));
+    await act(async () => fireEvent.press(view.getByTestId('chat-header-mic')));
+    view.rerender(tree('hosta:other'));
+    view.rerender(tree('hosta:origin'));
+    expect(view.getByTestId('composer-input').props.value).toBe('');
+    fireEvent.changeText(view.getByTestId('composer-input'), 'Newer');
+    await act(async () => { resolveTranscript({text, model:'synthetic', duration_s:3}); await voiceDelivery.drain(); });
+    expect(view.getByTestId('composer-input').props.value).toBe(text ? 'Newer' : 'Original\n\nNewer');
+    await act(async () => jest.advanceTimersByTime(3000));
+    view.rerender(tree('hosta:other'));
+    expect(view.getByTestId('composer-input').props.value).toBe('Other chat');
+    expect(mockSend).toHaveBeenCalledTimes(text ? 1 : 0);
+    if (text) expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({text:'Original\nSpoken'}));
+    fireEvent.changeText(view.getByTestId('composer-input'), '');
+  });
+
+  test.each(['transcription', 'outgoing message'])('a failed %s keeps the typed prefix on the failed take until discard', async failure => {
+    const view = render(<><HeaderVoiceMic testID="chat-header-mic" /><ComposerBar {...props} streamId="hosta:origin" /></>);
+    fireEvent.changeText(view.getByTestId('composer-input'), 'Original');
+    const save = jest.spyOn(voiceTakeStore, 'saveDispatchIntent');
+    if (failure === 'transcription') mockTranscribe.mockRejectedValueOnce(new Error('transcribe_unavailable'));
+    else save.mockRejectedValueOnce(new Error('storage_write_failed'));
+    try {
+      await act(async () => fireEvent.press(view.getByTestId('chat-header-mic')));
+      await act(async () => fireEvent.press(view.getByTestId('chat-header-mic')));
+      await act(async () => {
+        if (failure === 'outgoing message') resolveTranscript({text:'Spoken', model:'synthetic', duration_s:3});
+        await voiceDelivery.drain();
+      });
+      expect(save).toHaveBeenCalledTimes(failure === 'transcription' ? 0 : 1);
+      expect(mockSend).not.toHaveBeenCalled();
+      expect(view.getByTestId('composer-input').props.value).toBe('');
+      const failed = voiceDelivery.snapshot().takes[0];
+      expect(failed.draft?.textPrefix).toBe('Original');
+      await act(async () => { await voiceDelivery.discard(failed.recordingId); });
+      expect(view.getByTestId('composer-input').props.value).toBe('Original');
+    } finally {
+      save.mockRestore();
+      fireEvent.changeText(view.getByTestId('composer-input'), '');
+    }
+  });
+
+  test('discarding a recording releases the unchanged prefix for Send', async () => {
+    const view = render(<><HeaderVoiceMic testID="chat-header-mic" /><ComposerBar {...props} streamId="hosta:origin" /></>);
+    fireEvent.changeText(view.getByTestId('composer-input'), 'Discard only the recording');
+    await act(async () => fireEvent.press(view.getByTestId('chat-header-mic')));
+    await act(async () => { await voiceRecorder.discard(); });
+    expect(view.getByTestId('composer-input').props.value).toBe('Discard only the recording');
+    expect(view.getByTestId('composer-send-button').props.accessibilityState.disabled).toBe(false);
+    expect(mockSend).not.toHaveBeenCalled();
+    fireEvent.changeText(view.getByTestId('composer-input'), '');
   });
 });

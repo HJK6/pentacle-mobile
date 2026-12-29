@@ -1,4 +1,4 @@
-// Videos in chat: availability, save from disk, the page and threads (not yet run).
+// Videos in chat: availability, save from disk, the page and threads.
 const mockDownload = jest.fn();
 const mockCancel = jest.fn();
 const mockCreateDownload = jest.fn();
@@ -114,7 +114,7 @@ test('a released page ignores both a late 200 and its own play button', async ()
   const play = jest.fn(async () => {});
   const video = { play, pause:jest.fn(), paused:true, addEventListener:jest.fn(), removeAttribute:jest.fn(), load:jest.fn() };
   const button = { setAttribute:jest.fn(), onclick:()=>{} };
-  const document = { getElementById:(id:string) => id==='v' ? video : id==='p' ? button : {} };
+  const document = { getElementById:(id:string) => id==='v' ? video : id==='p' ? button : {setAttribute:jest.fn()} };
   const window = { ReactNativeWebView:{postMessage:jest.fn()} };
   let resolve!: (result:{status:number})=>void;
   const pending = new Promise<{status:number}>(done=>{resolve=done;});
@@ -127,4 +127,34 @@ test('a released page ignores both a late 200 and its own play button', async ()
   await pending;
   button.onclick();
   expect(play).not.toHaveBeenCalled();
+});
+
+test('a film can turn and change sound without reloading, then close at the actual seek time', async () => {
+  const src = ORIGIN + '/api/chat/video/' + film.upload_id;
+  const html = filmPage({ origin: ORIGIN, src, start: 0, length: '4:48' });
+  const media = { play: jest.fn(async () => {}), paused: false, muted: false, currentTime: 0,
+    duration: 288, addEventListener: jest.fn() };
+  const buttons: Record<string, {
+    onclick?: () => void; onchange?: () => void; value: string; setAttribute: jest.Mock;
+  }> = {};
+  const toggle = jest.fn(() => true);
+  const document = { body: { classList: { toggle } }, getElementById: (id: string) =>
+    id === 'v' ? media : (buttons[id] ??= { setAttribute: jest.fn(), value: '' }) };
+  const postMessage = jest.fn();
+  const head = jest.fn(async () => ({ status: 200 }));
+  new Function('window', 'document', 'fetch', html.split('<script>')[1].split('</script>')[0])(
+    { ReactNativeWebView: { postMessage } }, document, head);
+  await Promise.resolve();
+  expect(media.play).toHaveBeenCalledTimes(1);
+  expect(media.muted).toBe(false);
+  buttons.m.onclick!();
+  expect(media.muted).toBe(true);
+  buttons.s.value = '500';
+  buttons.s.onchange!();
+  buttons.r.onclick!();
+  expect(toggle).toHaveBeenCalledWith('rotated');
+  expect(media.currentTime).toBe(144);
+  expect(head).toHaveBeenCalledTimes(1);
+  buttons.c.onclick!();
+  expect(readFilmPageMessage(postMessage.mock.calls.at(-1)![0])).toEqual({ state: 'closed', t: 144 });
 });

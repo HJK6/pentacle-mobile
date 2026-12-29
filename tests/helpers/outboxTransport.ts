@@ -396,6 +396,7 @@ export async function retain(
   journey: Journey,
   options: {
     withImage?: boolean;
+    prefix?: { textPrefix: string; revision?: string };
     streamId?: string;
     originGeneration?: string;
     seconds?: number;
@@ -416,6 +417,7 @@ export async function retain(
     },
     draft: {
       textPrefix: options.withImage ? 'Photo note' : '',
+      ...options.prefix,
       images: options.withImage ? [image] : [],
     },
     operationKind: options.answers ? 'voice_answer' : 'voice_chat',

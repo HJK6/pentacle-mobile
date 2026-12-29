@@ -33,7 +33,7 @@ function tap(stream: Stream, text: string, streamId = chat, options: Frame = {})
   const id = stream.sendTurn(streamId, text, undefined, reply, registration)
     || stream.enqueueTurn(streamId, text, undefined, reply, {registration});
   expect(id).toBeTruthy();
-  if (onSaved) stream.onReplySaved(id, onSaved);
+  if (onSaved) stream.onComposerSaved(id, onSaved);
   void stream.sendPentacleMessage({streamId, text, optimisticId:id, ...reply}).catch(() => undefined);
   return id;
 }

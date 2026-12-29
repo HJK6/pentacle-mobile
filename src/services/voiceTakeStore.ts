@@ -99,6 +99,7 @@ export type VoiceTakeManifest = {
   replyToMessageId?: string;
   draft: {
     textPrefix: string;
+    revision?: string;
     images: Array<Omit<ProcessedAsset, 'uri'> & { path: string }>;
   };
   operation: VoiceOperation;
@@ -124,9 +125,12 @@ export type VoiceTakeManifest = {
   attachments?: ChatAttachment[];
   sequence: number;
   dispatchIntent?: VoiceDispatchIntent;
+  /** Local part of the saved dispatch. A draft revision can be absent on older takes. */
+  dispatchPrefix?: string;
   serverMandate?: { intent: VoiceDispatchIntent; mandate: Record<string, unknown> };
   serverMandateFailed?: boolean;
 };
+type DiscardOptions = { nativeUri?: string; removeLocalCopy?: boolean; returnLocal?: boolean; cancellation?: 'cancelled' | 'no_mandate' };
 export type VoiceRecoveryFailure = {
   id: string;
   scopeHash: string;
@@ -240,6 +244,8 @@ function validManifest(
     if (
       !t.draft ||
       typeof t.draft.textPrefix !== 'string' ||
+      (t.dispatchPrefix !== undefined && typeof t.dispatchPrefix !== 'string') ||
+      (t.draft.revision !== undefined && (typeof t.draft.revision !== 'string' || !t.draft.revision)) ||
       !Array.isArray(t.draft.images) ||
       !Array.isArray(t.levels) ||
       !t.levels.every((n) => typeof n === 'number' && Number.isFinite(n))
@@ -372,6 +378,16 @@ export function holdReplyLine(line: NonNullable<typeof openReply>): () => void {
 }
 export type ReplyAtTap = { line?: string };
 
+// A server mandate starts with an empty placeholder. Legacy transcription
+// can fill that same identity locally. Cancelling the mandate has no authority
+// over the completed message, even if the draft return also failed.
+function dispatchText(intent?: VoiceDispatchIntent) {
+  return String(intent?.payload.message ?? intent?.payload.text ?? '');
+}
+function retireServerMandate(t: VoiceTakeManifest) {
+  return {...t, serverMandateFailed: true, dispatchIntent: dispatchText(t.dispatchIntent) ? t.dispatchIntent : undefined};
+}
+
 /** Single disk writer. An atomic manifest commit always precedes publication. */
 export class VoiceTakeStore {
   private records = new Map<string, VoiceTakeManifest>();
@@ -391,7 +407,27 @@ export class VoiceTakeStore {
     recoveryFailures: [],
     ready: false,
   };
-  constructor(private readonly io: VoiceTakeIO = voiceTakeIO) {}
+  constructor(private readonly io: VoiceTakeIO = voiceTakeIO,
+    private readonly drafts?: Pick<import('./outboxStore').OutboxStore, 'moveVoiceDraft' | 'acknowledgeVoiceReturn'>) {}
+  private draftStore() {
+    return this.drafts ?? (require('./outboxStore') as typeof import('./outboxStore')).outboxStore;
+  }
+  /** A completed return is authoritative even if the take's next write fails. */
+  private async movePrefix(t: VoiceTakeManifest, returning?: 'silence' | 'discard'): Promise<VoiceTakeManifest> {
+    if (!t.draft.textPrefix && !t.dispatchPrefix) return t;
+    if (returning === 'silence' && (t.dispatchIntent || (t.upload?.serverSend && !t.serverMandateFailed))) return t;
+    const receipt = await this.draftStore().moveVoiceDraft(t, returning, !this.loaded);
+    if (!receipt) return t;
+    // A crash here must not turn Discard or silence into another automatic send.
+    const released: VoiceTakeManifest = freeze({...t, dispatchPrefix: undefined,
+      draft:{...t.draft, textPrefix:'', revision:undefined},
+      ...(receipt === 'discard' && {storage:'discarded' as const}),
+      ...(receipt === 'silence' && {delivery:{...t.delivery, phase:'failed' as const, error:'no_speech', retryAt:null}})});
+
+    this.records.set(t.recordingId, released);
+    this.publish();
+    return released;
+  }
   snapshot = (): VoiceTakeSnapshot => this.state;
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
@@ -502,6 +538,8 @@ export class VoiceTakeStore {
     guard();
     const committed = freeze(clone(next));
     this.records.set(next.recordingId, committed);
+    if (!committed.draft.textPrefix && (committed.storage === 'discarded' || committed.delivery.error === 'no_speech'))
+      this.draftStore().acknowledgeVoiceReturn(committed);
     this.epochs.set(next.recordingId, Math.max(this.epoch(next.recordingId), next.epoch));
     this.publish();
     return committed;
@@ -523,16 +561,21 @@ export class VoiceTakeStore {
       const ids = await this.io.list(`${this.io.root}${scopeHash}/`);
       for (const id of ids.filter((s) => UUID.test(s))) {
         const dir = this.directory({ scopeHash, recordingId: id });
-        let t: VoiceTakeManifest;
+        let t: VoiceTakeManifest | undefined;
         try {
           const raw = JSON.parse(await this.io.read(`${dir}manifest.json`));
           if (!validManifest(raw, scopeHash, id)) throw new VoiceStorageError('recovery_failed');
           t = freeze(raw);
-          this.records.set(id, t);
           this.epochs.set(id, t.epoch);
           if (terminal(t)) {
-            await this.cleanup(t).catch(() => undefined);
+            await this.removeTake(t).catch(() => undefined);
             continue;
+          }
+          // Reconcile either interrupted move before this recording can retry.
+          const reconciled = await this.movePrefix(t);
+          if (reconciled !== t) {
+            t = await this.commit(reconciled);
+            if (terminal(t)) { await this.removeTake(t).catch(() => undefined); continue; }
           }
           if (
             t.storage === 'finalizing' &&
@@ -618,11 +661,19 @@ export class VoiceTakeStore {
               delivery: { ...t.delivery, phase: 'queued', retryAt: null },
             });
           }
+          if (!this.records.has(id)) this.records.set(id, t);
           voiceLifecycle(id, 'storage', 'recovered');
         } catch {
           voiceLifecycle(id, 'storage', 'failed', { error: 'recovery_failed' });
-          this.records.delete(id);
-          this.failures.set(id, { id, scopeHash, error: 'recovery_failed' });
+          // Do not demote a readable owner to a disposable orphan on an IO
+          // error. A completed return in memory takes priority over old bytes.
+          const retained = this.records.get(id) ?? t;
+          if (retained && (retained.draft.textPrefix || retained.dispatchPrefix || this.records.has(id))) {
+            if (!terminal(retained)) this.records.set(id, freeze({
+              ...retained, storage: 'failed',
+              delivery: {...retained.delivery, phase: 'failed', error: 'storage_write_failed', retryAt: null},
+            }));
+          } else this.failures.set(id, { id, scopeHash, error: 'recovery_failed' });
         }
       }
     }
@@ -674,7 +725,7 @@ export class VoiceTakeStore {
     origin: VoiceTakeManifest['origin'];
     threadDestination?: ThreadVoiceDestination;
     replyToMessageId?: string;
-    draft?: { textPrefix: string; images: ProcessedAsset[] };
+    draft?: { textPrefix: string; revision?: string; images: ProcessedAsset[] };
     operationKind?: VoiceOperation['operation_kind'];
     questionBinding?: VoiceQuestionSessionSnapshot;
   }): Promise<VoiceTakeManifest> {
@@ -734,7 +785,7 @@ export class VoiceTakeStore {
           origin,
           ...(input.threadDestination !== undefined ? { threadDestination: clone(input.threadDestination) } : {}),
           ...(input.replyToMessageId !== undefined ? { replyToMessageId: input.replyToMessageId } : {}),
-          draft: { textPrefix: input.draft?.textPrefix ?? '', images: [] },
+          draft: { textPrefix: input.draft?.textPrefix ?? '', revision: input.draft?.revision, images: [] },
           operation: {
             version: 1,
             operation_id: id,
@@ -763,11 +814,15 @@ export class VoiceTakeStore {
             if (scopeHash !== this.currentScope) throw new VoiceStorageError('auth_needed');
           }
           const committed = await this.commit(take);
+          // Only the saved recording can take the draft from its composer.
+          if (committed.draft.revision) await this.movePrefix(committed);
           voiceLifecycle(id, 'storage', 'owned');
           return committed;
         } catch (error) {
-          // The draft has not transferred. Only our newly allocated owned directory is removed.
-          await this.io.remove(this.directory(take)).catch(() => undefined);
+          // Once the first manifest exists an aborted start follows the same
+          // checked removal as X, even if the account has since changed.
+          if (this.records.has(id)) await this.discard(id).catch(() => undefined);
+          else await this.removeTake({scopeHash, recordingId: id}).catch(() => undefined);
           throw error;
         }
       });
@@ -776,13 +831,13 @@ export class VoiceTakeStore {
   }
   private mutate(
     id: string,
-    change: (take: VoiceTakeManifest) => VoiceTakeManifest,
+    change: (take: VoiceTakeManifest) => VoiceTakeManifest | Promise<VoiceTakeManifest>,
   ): Promise<VoiceTakeManifest> {
     const epoch = this.epoch(id);
     return this.serial(id, async () => {
       const t = this.get(id);
       if (!t || this.epoch(id) !== epoch) throw new VoiceStorageError('voice_cancelled');
-      return this.commit(change(clone(t)));
+      return this.commit(await change(clone(t)));
     });
   }
   noteCapture(
@@ -930,10 +985,13 @@ export class VoiceTakeStore {
     id: string,
     delivery: Partial<VoiceTakeManifest['delivery']>,
   ): Promise<VoiceTakeManifest> {
-    return this.mutate(id, (t) => ({
-      ...t,
-      delivery: { ...t.delivery, ...delivery },
-    }));
+    return this.mutate(id, async (t) => {
+      if (delivery.error === 'no_speech') {
+        try { t = await this.movePrefix(t, 'silence'); }
+        catch { return {...t, delivery:{...t.delivery, ...delivery, error:'storage_write_failed'}}; }
+      }
+      return {...t, delivery: { ...t.delivery, ...delivery }};
+    });
   }
   checkpointUpload(id: string, progress: VoiceUploadProgress): Promise<VoiceTakeManifest> {
     return this.mutate(id, (t) => ({ ...t, upload: clone(progress) }));
@@ -954,9 +1012,13 @@ export class VoiceTakeStore {
     });
   }
   retryServerMandate(id: string) {
-    return this.mutate(id, t => ({ ...t, serverMandateFailed: true, dispatchIntent: undefined,
-      sequence: t.delivery.phase === 'not_landed' ? t.sequence + 1 : t.sequence,
-      delivery: { phase: 'queued', retryAt: null, retryCount: 0 } }));
+    return this.mutate(id, t => {
+      const retired = retireServerMandate(t);
+      if (retired.dispatchIntent) return {...retired, delivery: {...t.delivery,
+        phase: t.delivery.phase === 'not_landed' ? 'not_landed' : 'checking', retryAt: null}};
+      return {...retired, sequence: t.delivery.phase === 'not_landed' ? t.sequence + 1 : t.sequence,
+        delivery: { phase: 'queued', retryAt: null, retryCount: 0 }};
+    });
   }
   saveDispatchIntent(id: string, intent: VoiceDispatchIntent): Promise<VoiceTakeManifest> {
     return this.mutate(id, (t) => {
@@ -964,6 +1026,11 @@ export class VoiceTakeStore {
         throw new VoiceStorageError('immutable_dispatch_intent');
       return {
         ...t,
+        // The complete retryable payload now owns the words, in this write.
+        ...(dispatchText(intent) && t.draft.textPrefix && {
+          dispatchPrefix: t.draft.textPrefix,
+          draft: {...t.draft, textPrefix: ''},
+        }),
         dispatchIntent: clone(intent),
         delivery: { ...t.delivery, phase: 'checking', retryAt: null },
       };
@@ -976,6 +1043,7 @@ export class VoiceTakeStore {
         !t.dispatchIntent ||
         t.sequence >= 1000 ||
         intent.sequence !== t.sequence + 1 ||
+        dispatchText(intent) !== dispatchText(t.dispatchIntent) ||
         intent.optimisticId !== t.dispatchIntent.optimisticId ||
         intent.msgId !== t.dispatchIntent.msgId
       )
@@ -996,13 +1064,13 @@ export class VoiceTakeStore {
   async landed(id: string): Promise<void> {
     await this.terminate(id, 'landed');
   }
-  async discard(id: string, options: { nativeUri?: string } = {}): Promise<void> {
+  async discard(id: string, options: DiscardOptions = {}): Promise<void> {
     await this.terminate(id, 'discarded', options);
   }
   private terminate(
     id: string,
     storage: 'landed' | 'discarded',
-    options: { nativeUri?: string } = {},
+    options: DiscardOptions = {},
     onTerminalized?: (recordingId: string) => void,
   ): Promise<void> {
     const t = this.records.get(id);
@@ -1014,29 +1082,85 @@ export class VoiceTakeStore {
     this.epochs.set(id, epoch);
     return this.serial(id, async () => {
       const current = this.records.get(id);
-      if (!current) return;
-      const tombstone = await this.commit({
-        ...current,
-        ...(nativeUri ? { nativeUri } : {}),
-        epoch,
-        storage,
-      });
-      onTerminalized?.(id);
-      await this.cleanup(tombstone);
+      if (current) await this.removeTake(current, {storage, epoch, ...options, nativeUri, onTerminalized});
     });
   }
-  private async cleanup(t: VoiceTakeManifest): Promise<void> {
-    const dir = this.directory(t);
-    // This recursively removes only the UUID take directory, after a durable tombstone.
+  /** The only path that removes an owned directory. A landed receipt or a
+   * completed draft return permits removal. Without either, only a recording
+   * with no typed words can be discarded. Recovery replays the tombstone. */
+  private async removeTake(
+    entry: VoiceTakeManifest | Pick<VoiceTakeManifest, 'scopeHash' | 'recordingId'>,
+    request?: DiscardOptions & {
+      storage: 'discarded' | 'landed'; epoch: number; onTerminalized?: (id: string) => void;
+    },
+  ): Promise<void> {
+    const {recordingId: id} = entry;
+    const dir = this.directory(entry);
+    if (!('storage' in entry)) {
+      // A partial allocation or an explicitly discarded unreadable fragment.
+      // Never treat a read failure or an invalid take containing words as empty.
+      if (this.records.has(id)) throw new VoiceStorageError('recovery_failed');
+      for (const file of ['manifest.json', 'manifest.tmp.json']) {
+        if (!(await this.io.stat(dir + file)).exists) continue;
+        const raw = await this.io.read(dir + file);
+        if (!/[^\s{}]/.test(raw)) continue;
+        // Damaged audio may still have a readable, wordless manifest.
+        let saved: unknown;
+        try { saved = JSON.parse(raw); } catch { throw new VoiceStorageError('recovery_failed'); }
+        if (!validManifest(saved, entry.scopeHash, id) || saved.draft.textPrefix || saved.dispatchPrefix)
+          throw new VoiceStorageError('recovery_failed');
+      }
+      await this.io.remove(dir);
+      this.failures.delete(id);
+      this.publish();
+      return;
+    }
+
+    let t = entry;
+    if (request && !terminal(t)) {
+      const {storage, epoch, nativeUri, cancellation} = request;
+      if (storage === 'discarded' && (t.draft.textPrefix || t.dispatchPrefix)) {
+        // Cancellation covers the server mandate only. A local dispatch can
+        // still land. Neither an error nor a transcript proves delivery.
+        const stopped = t.dispatchIntent
+          ? t.delivery.phase === 'not_landed' || (cancellation === 'cancelled' && t.upload?.serverSend && !dispatchText(t.dispatchIntent))
+          : !t.serverMandate || t.serverMandateFailed || !!cancellation;
+        const returnLocal = request.returnLocal && !!dispatchText(t.dispatchIntent);
+        if (!returnLocal && (request.removeLocalCopy || !stopped)) {
+          this.records.set(id, freeze({...t, epoch}));
+          this.publish();
+          return;
+        }
+        try {
+          t = await this.movePrefix(t, 'discard');
+          if (t.draft.textPrefix || t.dispatchPrefix) throw new VoiceStorageError('storage_write_failed');
+        } catch (error) {
+          // Keep one retryable owner. A confirmed cancellation stays cancelled
+          // even if writing the original account's draft failed.
+          const failed: VoiceTakeManifest = {
+            ...(cancellation ? retireServerMandate(t) : t), epoch, storage: t.audio ? t.storage : 'failed',
+            delivery: t.delivery.phase === 'not_landed' ? t.delivery :
+              {...t.delivery, phase: 'failed', retryAt: null, error: 'storage_write_failed'},
+          };
+          this.records.set(id, freeze(failed));
+          this.publish();
+          await this.commit(failed).catch(() => undefined);
+          throw error;
+        }
+      }
+      t = await this.commit({...t, ...(nativeUri ? {nativeUri} : {}), epoch, storage});
+      request.onTerminalized?.(id);
+    }
+    if (!terminal(t) || (t.storage === 'discarded' && (t.draft.textPrefix || t.dispatchPrefix)))
+      throw new VoiceStorageError('recovery_failed');
     if (t.nativeUri) await this.io.remove(this.nativeUri(t.nativeUri));
     const names = await this.io.list(dir);
     for (const name of names) if (name !== 'manifest.json') await this.io.remove(dir + leaf(name));
     const remaining = await this.io.list(dir);
-    if (remaining.some((name) => name !== 'manifest.json'))
-      throw new VoiceStorageError('cleanup_failed');
-    await this.io.remove(`${dir}manifest.json`);
+    if (remaining.some((name) => name !== 'manifest.json')) throw new VoiceStorageError('cleanup_failed');
+    await this.io.remove(dir + 'manifest.json');
     await this.io.remove(dir);
-    this.records.delete(t.recordingId);
+    this.records.delete(id);
     this.publish();
   }
   async discardHeld(onTerminalized?: (recordingId: string) => void): Promise<void> {
@@ -1049,18 +1173,22 @@ export class VoiceTakeStore {
     const failureIds = [...this.failures.values()]
       .filter((failure) => failure.scopeHash !== scope)
       .map((failure) => failure.id);
+    // Finish the selected batch, then report its first failure.
+    let failure: unknown;
     for (const id of recordingIds) {
-      // Notify at durable terminalization, before any potentially blocked cleanup.
-      await this.terminate(id, 'discarded', {}, onTerminalized);
+      try { await this.terminate(id, 'discarded', {}, onTerminalized); }
+      catch (error) { failure ??= error; }
     }
-    for (const id of failureIds) await this.removeRecoveryFailure(id);
+    for (const id of failureIds) {
+      try { await this.removeRecoveryFailure(id); }
+      catch (error) { failure ??= error; }
+    }
+    if (failure) throw failure;
   }
   async removeRecoveryFailure(id: string): Promise<void> {
     const f = this.failures.get(id);
     if (!f) return;
-    await this.io.remove(this.directory({ scopeHash: f.scopeHash, recordingId: id }));
-    this.failures.delete(id);
-    this.publish();
+    await this.removeTake({scopeHash: f.scopeHash, recordingId: id});
   }
 }
 export const voiceTakeIO: VoiceTakeIO = {

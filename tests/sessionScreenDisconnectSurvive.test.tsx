@@ -1,3 +1,4 @@
+import { composerCredential, composerWelcome } from './helpers/composerOutbox';
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 
@@ -47,6 +48,7 @@ class MockWebSocket {
   open() {
     this.readyState = MockWebSocket.OPEN;
     this.onopen?.();
+    this.message(composerWelcome());
   }
 
   message(payload: unknown) {
@@ -179,7 +181,9 @@ beforeEach(() => {
     CLOSED: MockWebSocket.CLOSED,
   });
   global.WebSocket = MockWebSocket as unknown as typeof WebSocket;
-  (usePentacleToken as jest.Mock).mockReturnValue({ isReady: true, token: 'test' });
+  const credential = composerCredential();
+  require('../src/services/pentacleStream').setPentacleAuthToken(credential);
+  (usePentacleToken as jest.Mock).mockReturnValue({ isReady: true, token: credential });
   (useUserPreference as jest.Mock).mockReturnValue([false, jest.fn()]);
   mockAlert.mockClear();
   mockKeyboardDismiss.mockClear();
@@ -278,6 +282,7 @@ test('definitive daemon rejection keeps the composer empty and exposes retry in 
 
   fireEvent.changeText(screen.getByTestId('composer-input'), text);
   fireEvent.press(screen.getByTestId('composer-send-button'));
+  await waitFor(() => expect(screen.getByTestId('composer-input').props.value).toBe(''));
   const sendPayload = socket.sent
     .map((payload) => JSON.parse(payload) as { type?: string; request_id?: string })
     .find((payload) => payload.type === 'send');

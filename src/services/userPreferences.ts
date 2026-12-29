@@ -12,7 +12,7 @@ export const USER_PREFERENCES_STORAGE_KEY = 'pentacle-mobile:user-preferences:v1
 
 const DEFAULT_USER_PREFERENCES: UserPreferences = Object.freeze({
   showToolActions: false,
-  showTurnDuration: false,
+  showTurnDuration: true,
   theme: DEFAULT_THEME_NAME,
 });
 

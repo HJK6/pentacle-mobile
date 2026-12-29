@@ -70,6 +70,8 @@ jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));
 jest.mock('../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../src/services/pentacleStream', () => ({
+  onComposerSaved: (_id: string, saved: () => void) => saved(),
+  dropUnsavedComposer: () => false,
   usePentacleStreamActions: jest.fn(),
   usePentacleStreamSelectorWhen: jest.fn(),
   selectPentacleConnectionSlice: jest.fn((state) => ({ connected: state.connected, connecting: state.connecting })),
@@ -317,77 +319,26 @@ test('a refused send with no optimistic row leaves the draft intact', async () =
   expect(screen.getByTestId('composer-input').props.value).toBe('keep unsent text');
 });
 
-test('a second non-empty tap surfaces feedback, retains its draft, and can send after settlement', async () => {
-  let resolveFirst!: () => void;
-  const first = new Promise<void>((resolve) => {
-    resolveFirst = resolve;
-  });
-  mockActions.sendMessage.mockReset();
-  mockActions.sendMessage.mockReturnValueOnce(first).mockResolvedValue(true);
-  const rendered = render(<SessionScreen />);
-  const input = screen.getByTestId('composer-input');
-  fireEvent.changeText(input, 'first message');
-  const sendButton = screen.getByTestId('composer-send-button');
-  act(() => {
-    fireEvent.press(screen.getByTestId('composer-send-button'));
-  });
-  fireEvent.changeText(screen.getByTestId('composer-input'), 'second message');
-  act(() => {
-    fireEvent.press(screen.getByTestId('composer-send-button'));
-  });
-
-  expect(mockActions.sendMessage).toHaveBeenCalledTimes(1);
-  expect(screen.getByTestId('composer-input').props.value).toBe('second message');
-  expect(mockAlert).toHaveBeenCalledWith('Pentacle', 'A message is already sending. Please wait.');
-
-  await act(async () => {
-    resolveFirst();
-    await first;
-  });
-  mockState = {
-    ...mockState,
-    workingByStream: {
-      ...(mockState.workingByStream ?? {}),
-      'hostc:codex:one': { phase: 'idle' },
-    },
-  };
-  rendered.rerender(<SessionScreen />);
-  await act(async () => {
-    fireEvent.press(screen.getByTestId('composer-send-button'));
-  });
-  expect(mockActions.sendMessage).toHaveBeenCalledTimes(2);
-  expect(mockActions.sendMessage).toHaveBeenLastCalledWith({
-    streamId: 'hostc:codex:one',
-    text: 'second message',
-  });
-});
-
-test('the in-flight modal is suppressed and the feedback outcome is recorded', () => {
-  process.env.EXPO_PUBLIC_HARNESS = '1';
+test.each(['0', '1'])('a second draft queues without an alert or a suppressed error (harness=%s)', async flag => {
+  process.env.EXPO_PUBLIC_HARNESS = flag;
   const core = require('pentacle-chat-core') as typeof import('pentacle-chat-core');
   const seen: import('pentacle-chat-core').TelemetryPayload[] = [];
-  core.setTelemetrySink((payload) => seen.push(payload));
+  core.setTelemetrySink(payload => seen.push(payload));
+  mockActions.enqueueTurn.mockReset().mockReturnValueOnce('second-row');
   const rendered = render(<SessionScreen />);
-  const input = screen.getByTestId('composer-input');
-  fireEvent.changeText(input, 'first message');
-  const sendButton = screen.getByTestId('composer-send-button');
-  act(() => {
-    fireEvent.press(screen.getByTestId('composer-send-button'));
-  });
-  fireEvent.changeText(screen.getByTestId('composer-input'), 'second message');
-  act(() => {
-    fireEvent.press(screen.getByTestId('composer-send-button'));
-  });
-
-  expect(mockAlert).not.toHaveBeenCalled();
-  expect(seen).toEqual(expect.arrayContaining([
-    expect.objectContaining({
-      message: core.TELEMETRY_EVENTS.HARNESS_SEND_ERROR_SUPPRESSED,
-      data: expect.objectContaining({
-        message: 'A message is already sending. Please wait.',
-      }),
-    }),
-  ]));
-  core.setTelemetrySink(null);
-  rendered.unmount();
+  try {
+    for (const text of ['first message', 'second message']) {
+      fireEvent.changeText(screen.getByTestId('composer-input'), text);
+      fireEvent.press(screen.getByTestId('composer-send-button'));
+    }
+    expect(mockActions.sendMessage).toHaveBeenCalledTimes(1);
+    expect(mockActions.enqueueTurn).toHaveBeenCalledWith(session().stream_id, 'second message', undefined);
+    expect(mockActions.dispatchQueuedSendsByOptimisticId).toHaveBeenCalledWith(session().stream_id, 'second-row');
+    expect(screen.getByTestId('composer-input').props.value).toBe('');
+    expect(mockAlert).not.toHaveBeenCalled();
+    expect(seen.some(event => event.message === core.TELEMETRY_EVENTS.HARNESS_SEND_ERROR_SUPPRESSED)).toBe(false);
+  } finally {
+    core.setTelemetrySink(null);
+    rendered.unmount();
+  }
 });

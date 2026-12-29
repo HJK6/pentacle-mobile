@@ -640,12 +640,12 @@ test('a document reply to an assistant line is refused before anything is stored
   const j = await connectHome();
   const optimisticId = j.stream.sendTurn(home, 'Please read', pending, link)!;
   const saved = jest.fn();
-  j.stream.onReplySaved(optimisticId, saved);
+  j.stream.onComposerSaved(optimisticId, saved);
   const staged = await stageDocument();
   await expect(j.stream.sendPhotoOutbox(optimisticId, [staged])).rejects.toMatchObject({
     code: 'documents_in_thread', message: 'Only images can be attached in a thread.' });
   expect(outbox().snapshot().entries).toEqual([]);
-  expect(j.stream.dropUnsavedReply(optimisticId)).toBe(true);
+  expect(j.stream.dropUnsavedComposer(optimisticId)).toBe(true);
   await flush();
   expect(j.stream.getPentacleStreamState().optimisticSends?.[optimisticId]).toBeUndefined();
   expect(saved).not.toHaveBeenCalled();
@@ -683,7 +683,7 @@ test('beside the offer for replies an ordinary document goes out as before, and 
   const documentId = j.stream.sendTurn(home, 'Same words', pending)!;
   const photoId = j.stream.enqueueTurn(home, 'Same words', [{ key: 'local', mime: 'image/jpeg' }], link)!;
   const saved = jest.fn();
-  j.stream.onReplySaved(photoId, saved);
+  j.stream.onComposerSaved(photoId, saved);
   const documentWork = j.stream.sendPhotoOutbox(documentId, [asset]);
   await settle(() => j.socket.sends().length === 1);
   // The saved document says nothing about the reply that waits beside it.

@@ -1,3 +1,6 @@
+import { OutboxStore } from '../src/services/outboxStore';
+import { disk } from './helpers/threadDisk';
+import { registeredDraftKey } from '../src/services/threadSendProtocol';
 import { Platform } from 'react-native';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
@@ -18,7 +21,7 @@ const origin = {
   label: 'Synthetic',
 };
 let counter = 0;
-function fixture() {
+function fixture(drafts?: OutboxStore) {
   const files = new Map<string, string>();
   const dirs = new Set<string>();
   const calls: string[] = [];
@@ -77,7 +80,7 @@ function fixture() {
       };
     },
   };
-  const store = new VoiceTakeStore(io);
+  const store = new VoiceTakeStore(io, drafts);
   const create = async () => {
     await store.setScope(scope);
     return store.create({ scope, origin });
@@ -97,6 +100,199 @@ beforeEach(() => {
 });
 const threadId = 'thr-' + 'a'.repeat(32);
 const registration = { threadId, streamId: origin.streamId, generation: origin.generation };
+describe('draft ownership at a recording write', () => {
+  const addressed = { ...registration, addressed: true } as const;
+  const key = registeredDraftKey(addressed);
+  async function start() {
+    const d = disk(), drafts = new OutboxStore(d.io), f = fixture(drafts);
+    await drafts.setScope(scope);
+    await f.store.setScope(scope);
+    await drafts.setDraft(origin.streamId, 'Unrelated chat');
+    await drafts.setDraft(key, 'Prefix');
+    const revision = drafts.draftRevision(key)!;
+    const capture = () => f.store.create({scope, origin:{...origin, registration:addressed},
+      draft:{textPrefix:'Prefix', revision, images:[]}});
+    const restart = async () => {
+      const box = new OutboxStore(d.io), takes = new VoiceTakeStore(f.io, box);
+      await box.setScope(scope);
+      await takes.setScope(scope);
+      expect(box.snapshot().drafts[origin.streamId]).toBe('Unrelated chat');
+      return {box, takes};
+    };
+    return {d, drafts, f, capture, restart};
+  }
+
+  test.each([false, true])('restart between saving the take and clearing the addressed draft, refused clear=%s', async refused => {
+    const {d, f, capture} = await start();
+    const saved = fixture(), outbox = disk();
+    const write = d.io.write;
+    d.io.write = async (path, value) => {
+      if (!saved.files.size) {
+        for (const [file, contents] of f.files) saved.files.set(file, contents);
+        for (const dir of f.dirs) saved.dirs.add(dir);
+        for (const [file, contents] of d.files) outbox.files.set(file, contents);
+        for (const dir of d.dirs) outbox.dirs.add(dir);
+      }
+      await write(path, value);
+    };
+    const take = await capture();
+    const box = new OutboxStore(outbox.io), takes = new VoiceTakeStore(saved.io, box);
+    await box.setScope(scope);
+    expect(box.snapshot().drafts[key]).toBe('Prefix');
+    const original = box.draftRevision(key);
+    const writeDraft = outbox.io.write;
+    if (refused) outbox.io.write = async () => { throw Error('storage full'); };
+    await takes.setScope(scope);
+    if (refused) {
+      outbox.io.write = writeDraft;
+      outbox.io.uuid = () => 'different-edit';
+      expect(box.snapshot().drafts[key]).toBe('Prefix');
+      await box.setDraft(key, 'Prefix edited');
+      expect(box.draftRevision(key)).not.toBe(original);
+      await takes.discard(take.recordingId);
+      expect(box.snapshot().drafts[key]).toBe('Prefix edited');
+      return;
+    }
+    expect(box.snapshot().drafts[key]).toBe('');
+    expect(takes.get(take.recordingId)?.draft.textPrefix).toBe('Prefix');
+    await takes.discard(take.recordingId);
+    expect(box.snapshot().drafts[key]).toBe('Prefix');
+    expect(takes.get(take.recordingId)).toBeUndefined();
+  });
+
+  test('a refused move before native capture leaves only the original words', async () => {
+    const {d, drafts, f, capture, restart} = await start();
+    const write = d.io.write;
+    d.io.write = async () => { throw Error('storage full'); };
+    await expect(capture()).rejects.toThrow('storage full');
+    d.io.write = write;
+    expect(drafts.snapshot().drafts[key]).toBe('Prefix');
+    expect(f.store.snapshot().takes).toHaveLength(0);
+    const cold = await restart();
+    expect(cold.box.snapshot().drafts[key]).toBe('Prefix');
+    expect(cold.takes.snapshot().takes).toHaveLength(0);
+  });
+
+  test('discard before the native checkpoint returns to the original reply, including an identical retype', async () => {
+    const {drafts, f, capture, restart} = await start();
+    const take = await capture();
+    expect(drafts.snapshot().drafts[key]).toBe('');
+    await drafts.setDraft(key,'Prefix');
+    await f.store.discard(take.recordingId);
+    expect(drafts.snapshot().drafts[key]).toBe('Prefix\n\nPrefix');
+    const cold = await restart();
+    expect(cold.box.snapshot().drafts[key]).toBe('Prefix\n\nPrefix');
+    expect(cold.takes.get(take.recordingId)).toBeUndefined();
+  });
+
+  test.each(['discard','silence'])('restart after the draft write but before %s is saved does not return words twice', async mode => {
+    const {drafts, f, capture, restart} = await start();
+    const take = await capture();
+    const id = take.recordingId;
+    await f.finish(id);
+    await f.store.requestSend(id);
+    await drafts.setDraft(key, 'Later');
+    const write = f.io.write;
+    f.io.write = async () => { throw Error('storage full'); };
+    await expect(mode === 'discard' ? f.store.discard(id) :
+      f.store.setDelivery(id,{phase:'failed',error:'no_speech'})).rejects.toThrow();
+    expect(drafts.snapshot().drafts[key]).toBe('Prefix\n\nLater');
+    expect(f.store.get(id)?.draft.textPrefix ?? '').toBe('');
+    await drafts.setDraft(key, 'Prefix\n\nLater edit');
+    f.io.write = write;
+    const cold = await restart();
+    if (mode === 'discard') expect(cold.takes.get(id)).toBeUndefined();
+    else expect(cold.takes.get(id)).toMatchObject({draft:{textPrefix:''}, delivery:{phase:'failed',error:'no_speech'}});
+    expect(cold.box.snapshot().drafts[key]).toBe('Prefix\n\nLater edit');
+    await cold.takes.discard(id);
+    expect(cold.box.snapshot().drafts[key]).toBe('Prefix\n\nLater edit');
+  });
+
+  test('a refused draft return leaves the prefix with the failed take until discard succeeds', async () => {
+    const {d, drafts, f, capture} = await start();
+    const {recordingId:id} = await capture();
+    await f.finish(id);
+    await f.store.requestSend(id);
+    await drafts.setDraft(key, 'New edit');
+    const write = d.io.write;
+    d.io.write = async () => { throw Error('storage full'); };
+    await f.store.setDelivery(id,{phase:'failed',error:'no_speech'});
+    await expect(f.store.discard(id)).rejects.toThrow();
+    expect(f.store.get(id)).toMatchObject({draft:{textPrefix:'Prefix'},delivery:{phase:'failed'}});
+    expect(drafts.snapshot().drafts[key]).toBe('New edit');
+    d.io.write = write;
+    await f.store.setDelivery(id, {phase:'queued', retryAt:null});
+    await f.store.discard(id);
+    expect(drafts.snapshot().drafts[key]).toBe('Prefix\n\nNew edit');
+  });
+
+  test('an edit during the return cannot give a saved prefix back to Retry if the edit write fails', async () => {
+    const {d, drafts, f, capture, restart} = await start();
+    const {recordingId:id} = await capture();
+    await f.finish(id);
+    await f.store.requestSend(id);
+    const write = d.io.write;
+    let edit: Promise<void> | undefined;
+    d.io.write = async (path, raw) => {
+      if (!edit) edit = drafts.setDraft(key, 'Typed during save').catch(() => undefined);
+      if (JSON.parse(raw).text.includes('Typed during save')) throw Error('storage full');
+      await write(path, raw);
+    };
+    await f.store.setDelivery(id, {phase:'failed', error:'no_speech'});
+    await edit;
+    expect(f.store.get(id)?.draft.textPrefix).toBe('');
+    d.io.write = write;
+    await drafts.saveDrafts();
+    const cold = await restart();
+    expect(cold.box.snapshot().drafts[key]).toBe('Prefix\n\nTyped during save');
+    expect(cold.takes.get(id)?.draft.textPrefix).toBe('');
+  });
+
+  test('local-only removal never returns the prefix to another account', async () => {
+    const {drafts, f, capture, restart} = await start();
+    const take = await capture();
+    await drafts.setScope({...scope, credentialId:'other'});
+    await drafts.setDraft(key, 'Other account');
+    await f.store.discard(take.recordingId, {removeLocalCopy:true});
+    expect(drafts.snapshot().drafts[key]).toBe('Other account');
+    const cold = await restart();
+    expect(cold.box.snapshot().drafts[key]).toBe('');
+    expect(cold.takes.get(take.recordingId)?.draft.textPrefix).toBe('Prefix');
+  });
+
+  test('a held take keeps the original account and survives a refused return across restart', async () => {
+    const {d, drafts, f, capture, restart} = await start();
+    const {recordingId:id} = await capture();
+    const other = {...scope, credentialId:'other'};
+    await drafts.setScope(other);
+    await drafts.setDraft(key, 'Other account');
+    await f.store.setScope(other);
+    const write = d.io.write;
+    d.io.write = async () => { throw Error('storage full'); };
+    await expect(f.store.discardHeld()).rejects.toThrow('storage full');
+    expect(f.store.snapshot().heldCount).toBe(1);
+    expect(drafts.snapshot().drafts[key]).toBe('Other account');
+    d.io.write = write;
+    const cold = await restart();
+    expect(cold.takes.get(id)).toMatchObject({draft:{textPrefix:'Prefix'}, delivery:{phase:'failed'}});
+    await cold.takes.discard(id);
+    expect(cold.box.snapshot().drafts[key]).toBe('Prefix');
+    expect(cold.takes.get(id)).toBeUndefined();
+  });
+
+  test('a damaged take with typed words cannot be deleted as an empty fragment', async () => {
+    const {f, capture, restart} = await start();
+    const take = await capture();
+    const path = f.store.ownedUri(take, 'manifest.json');
+    const damaged = JSON.stringify({...take, version: 99});
+    f.files.set(path, damaged);
+    const {takes} = await restart();
+    await expect(takes.removeRecoveryFailure(take.recordingId)).rejects.toThrow('recovery_failed');
+    expect(f.files.get(path)).toBe(damaged);
+    expect(takes.snapshot().recoveryFailures).toHaveLength(1);
+  });
+});
+
 test.each([
   { kind: 'ordinary', version: 1, target: {} },
   { kind: 'saved', version: 2, target: {} },
@@ -815,9 +1011,9 @@ test.each(['manifest', 'cleanup'] as const)(
       await remove(p);
     };
     await expect(f.store.discardHeld((id) => notified.push(id))).rejects.toThrow();
-    expect(notified).toEqual([first.recordingId]);
+    expect(notified).toEqual(failure === 'cleanup' ? [first.recordingId, second.recordingId] : [first.recordingId]);
     await f.store.setScope(scope);
-    expect(f.store.get(second.recordingId)).toBeDefined();
+    expect(!!f.store.get(second.recordingId)).toBe(failure === 'manifest');
     f.io.write = write;
     f.io.remove = remove;
     await f.store.setScope({ ...scope, credentialId: 'operator-b' });
@@ -998,4 +1194,36 @@ test('invalid or body-bearing context is never persisted and corruption becomes 
   const restored = new VoiceTakeStore(f.io); await restored.setScope(scope);
   expect(restored.get(t.recordingId)).toBeUndefined();
   expect(restored.snapshot().recoveryFailures).toHaveLength(1);
+});
+
+test.each([false, true])('discard a damaged recording after returning any typed words (typed=%s)', async typed => {
+  const drafts = new OutboxStore(disk().io), f = fixture(drafts);
+  await drafts.setScope(scope);
+  await f.store.setScope(scope);
+  const take = await f.store.create({scope, origin, draft:{textPrefix:typed ? 'Typed' : '', images:[]}});
+  await f.finish(take.recordingId);
+  const audio = f.store.audioUri(f.store.get(take.recordingId)!);
+  f.files.set(audio, 'damaged');
+  const again = new VoiceTakeStore(f.io, drafts);
+  await again.setScope(scope);
+  if (typed) await again.discard(take.recordingId);
+  else await again.removeRecoveryFailure(take.recordingId);
+  expect(again.snapshot().recoveryFailures).toHaveLength(0);
+  expect(again.get(take.recordingId)).toBeUndefined();
+  expect(f.files.has(audio)).toBe(false);
+  expect(drafts.snapshot().drafts[origin.streamId] ?? '').toBe(typed ? 'Typed' : '');
+});
+
+test('one unreadable damaged recording does not prevent discarding the next held recording', async () => {
+  const f = fixture();
+  const first = await f.create(), second = await f.create();
+  f.files.set(f.store.ownedUri(first, 'manifest.json'), 'unreadable');
+  await f.finish(second.recordingId);
+  const audio = f.store.audioUri(f.store.get(second.recordingId)!);
+  f.files.set(audio, 'damaged');
+  const again = new VoiceTakeStore(f.io);
+  await again.setScope({...scope, credentialId:'other'});
+  await expect(again.discardHeld()).rejects.toThrow('recovery_failed');
+  expect(again.snapshot().heldCount).toBe(1);
+  expect(f.files.has(audio)).toBe(false);
 });

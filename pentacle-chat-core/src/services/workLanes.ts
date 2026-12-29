@@ -215,7 +215,7 @@ function normalizeRecent(value: unknown): WorkLaneRecent[] | undefined {
   return result;
 }
 
-const LANE_ACTIVITIES: readonly WorkLaneActivity[] = ['working', 'waiting_on_dot', 'waiting_on_you', 'blocked', 'idle'];
+const LANE_ACTIVITIES: readonly WorkLaneActivity[] = ['working', 'waiting_on_dot', 'waiting_on_you', 'blocked', 'idle', 'unknown'];
 const EXTERNAL_STATES: readonly WorkLaneMemberExternal['state'][] = ['working', 'queued', 'review'];
 const EVENT_KINDS: readonly WorkLaneLatestEvent['kind'][] = ['review_passed', 'review_failed', 'reported_done'];
 const nonblank = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;

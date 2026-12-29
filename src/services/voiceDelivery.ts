@@ -240,10 +240,11 @@ export class VoiceDelivery {
   clearLast = () => {};
   private project() {
     const snapshot = this.store.snapshot();
+    const outbox = (require('./outboxStore') as typeof import('./outboxStore')).outboxStore.snapshot();
     this.state = {
       ...this.state,
       last: null,
-      heldCount: snapshot.heldCount + (require('./outboxStore') as typeof import('./outboxStore')).outboxStore.snapshot().heldCount,
+      heldCount: snapshot.heldCount + (outbox.heldSendCount ?? outbox.heldCount),
       recoveryFailures: snapshot.recoveryFailures,
       takes: snapshot.takes
         .filter((t) => !['recording', 'paused'].includes(t.storage))
@@ -562,22 +563,28 @@ export class VoiceDelivery {
   discard = async (id: string, options: { nativeUri?: string; removeLocalCopy?: boolean } = {}): Promise<void> => {
     const t = this.store.get(id);
     if (!t) return;
+    let cancellation: 'cancelled' | 'no_mandate' | undefined;
     if (t.serverMandate && !t.serverMandateFailed && !options.removeLocalCopy) {
       if (!this.enabled() || !this.io.outboundCancel) throw new VoiceStorageError('server_owned_remove_local');
       const result = await this.io.outboundCancel(id);
-      if (!['cancelled','no_mandate'].includes(result.state)) {
+      if (result.state !== 'cancelled' && result.state !== 'no_mandate') {
         await this.store.setDelivery(id, {phase:'checking',retryAt:null}); await this.drain(); return;
       }
+      cancellation = result.state;
     }
+    // Use this connection's evidence at X, never a stale rendered row.
+    const returnLocal = !!options.removeLocalCopy && !!t.dispatchIntent && (this.receiptAbsent(t)
+      || this.io.origin(t.origin.streamId, t.origin.generation) === 'unavailable');
     this.absent.delete(id);
-    const work = this.store.discard(id, options); // Invalidates the operation epoch synchronously.
-    releaseVoiceAnswersBinding(id);
-    if (t.dispatchIntent) {
-      this.io.discardOptimistic?.(t.dispatchIntent);
-      this.io.forget(t.dispatchIntent);
-    }
+    const work = this.store.discard(id, {...options, cancellation, returnLocal}); // Invalidates the operation epoch synchronously.
     try {
       await work;
+      if (this.store.get(id)) return;
+      releaseVoiceAnswersBinding(id);
+      if (t.dispatchIntent) {
+        this.io.discardOptimistic?.(t.dispatchIntent);
+        this.io.forget(t.dispatchIntent);
+      }
       if (t.threadDestination) await this.io.discardThread?.(t);
       this.clearStorageFailure();
       voiceLifecycle(id, 'delivery', 'cancelled');
@@ -588,7 +595,8 @@ export class VoiceDelivery {
     void this.drain();
   };
   discardHeld = async () => {
-    await (require('./outboxStore') as typeof import('./outboxStore')).outboxStore.discardHeld();
+    // A draft returned to another account is not a held recording.
+    await (require('./outboxStore') as typeof import('./outboxStore')).outboxStore.discardHeld({keepDrafts:true});
     await this.store.discardHeld((id) => {
       completeVoiceQuestionSession(id, 'discarded');
       releaseVoiceAnswersBinding(id);
@@ -672,6 +680,16 @@ export class VoiceDelivery {
       await this.run(t);
     }
   }
+  /** A completed local message still needs its own receipt after a server cancellation. */
+  private async retireMandate(t: VoiceTakeManifest) {
+    const retired = await this.store.retryServerMandate(t.recordingId);
+    if (retired.dispatchIntent) {
+      void this.drain();
+      return false;
+    }
+    if (t.serverMandate) this.io.forget(t.serverMandate.intent);
+    return true;
+  }
   private async run(initial: VoiceTakeManifest) {
     const id = initial.recordingId,
       epoch = this.store.epoch(id),
@@ -684,8 +702,7 @@ export class VoiceDelivery {
         const status = await this.io.outboundGet(id); guard();
         if (status.state === 'failed' || status.state === 'cancelled') {
           const code = String(status.milestones.server_finish_failed_code ?? status.milestones.transcribe_failed_code ?? 'voice_failed');
-          this.io.forget(initial.serverMandate.intent);
-          await this.store.retryServerMandate(id);
+          if (!await this.retireMandate(initial)) return;
           await this.store.setDelivery(id, {phase: code === 'not_landed' ? 'not_landed' : code === 'credential_revoked' ? 'auth_needed' : code === 'origin_unavailable' ? 'origin_unavailable' : 'failed',error:code,retryAt:null});
           return;
         }
@@ -874,7 +891,7 @@ export class VoiceDelivery {
     if (!t || errorCode(error) === 'voice_cancelled') return;
     try {
       if (t.serverMandate && !t.serverMandateFailed && /^(unsupported_in_v2|unknown_verb|unsupported)$/.test(errorCode(error))) {
-        this.io.forget(t.serverMandate.intent); await this.store.retryServerMandate(id);
+        if (!await this.retireMandate(t)) return;
         await this.store.setDelivery(id,{phase:'queued',retryAt:this.now()+1}); return;
       }
       if (t.serverMandate && !t.serverMandateFailed && (t.delivery.phase === 'server_owned' || t.upload?.serverSend && t.upload.complete)) {
@@ -1124,7 +1141,7 @@ export function voiceTakeRow(take: VoiceTake): PentacleTranscriptItem {
     tone: 'user',
     provider: '',
     source: 'voice',
-    text: '',
+    text: take.status === 'failed' ? take.draft?.textPrefix ?? '' : '',
     kind: 'USER',
     isUser: true,
     eventCase: 'USER',

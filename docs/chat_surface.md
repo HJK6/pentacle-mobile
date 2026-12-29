@@ -149,9 +149,8 @@ transcript-ready animation gate controls only list visibility.
 
 ## Preferences
 
-`showToolActions` and `showTurnDuration` default to false and use the ordinary
-preference store described in `docs/user_preferences.md`. Hydration does not
-block layout. The Settings screen exposes both switches.
+Completed turn times are visible by default. Tool actions are hidden by default.
+Both switches in Settings use the [preference store](user_preferences.md).
 
 ## Working indicator
 
@@ -207,14 +206,19 @@ The composer stays editable while work is in progress. The Send action follows
 the turn-phase and connection gates. The attachment menu collapses when the
 user types, focuses the field, taps Send, or chooses an attachment.
 
-Chat shares the input, photo staging, recording and progress controls across
-sessions, existing threads and thread openings. A send claims a draft revision
-and a photo selection across screen changes. A registered send saves its
-outbox entry before clearing the claimed draft. A later edit survives even
-if the user retypes the same words. In assistant and agent chats, a second
-tap while the first send is pending keeps the new text and asks the user
-to wait. In a saved thread the next send can start after local admission.
-A retained recording owns its status and controls until acknowledgement.
+Chat shares input, attachments and recording controls across sessions and
+threads. Send claims the current words and files until the outbox saves the
+message. A second tap on the same draft does nothing. An edit or another
+selection can go next. Each save clears only its own revision and files,
+even if the user retypes the same words. A failed save leaves unchanged
+words in the box. Once saved, the message owns its delivery and retry status.
+
+Messages for one destination take turns writing to the connection. A later
+message can save while an earlier one is uploading. The next turn starts at
+the socket write, without waiting for a receipt. The existing ten-second
+limit lets later messages proceed if a write stalls. An expired destination
+check returns its words for another tap and ignores its late result. A saved
+thread uses the same ordering for its initial transport claims.
 
 Reply on a thread's line in the assistant chat opens a label above the
 composer. The label closes once the reply is taken over: the outbox entry or
@@ -744,16 +748,41 @@ file and calls authenticated `transcribe_blob`. Before text dispatch, Discard
 removes the row, deletes the file and prevents late completion from sending.
 Upload/transcription failure or empty text leaves a failed row with Retry and
 Discard. Retry preserves the transcription request ID and recorded origin.
+The first saved take owns the typed prefix. The app clears only the
+original draft revision. A failed transcription or outgoing save shows
+the words on the failed row. Retry uses that row alone. Silence and
+discard before dispatch return the prefix once, ahead of later edits in
+the original chat or addressed thread. Removing a local copy or checking
+an uncertain delivery never returns words.
 
-A nonempty transcript immediately replaces the pending voice row with the
-ordinary optimistic text send, explicitly identified by its optimistic ID.
-Only text and `meta: {voice: {duration_s}}` are sent to the agent. The audio file
-is deleted after receiving the transcript; after text dispatch, the existing
-receipt/reconnect/retry lifecycle owns delivery. `pentacleStream.ts` preserves
-voice metadata on the optimistic event and every retry payload. Daemon echoes
-and history project `item.voice`, so the text bubble's mic/duration caption
-survives reload. Recording/transcription state is process-local; app restart
-does not recover unfinished takes.
+Startup cancellation, X and removal of held recordings all use the same
+check. A recording with typed words can be removed only after delivery
+is confirmed or the original account's draft durably owns the words.
+A saved transcript alone proves neither. If the return fails, the row
+keeps the words for Retry. Discarding held recordings leaves drafts alone.
+
+The take and draft are separate files. The phone saves the take before
+clearing the draft. On return it writes the recording ID with the draft
+before releasing the prefix in the take. Recovery checks the original
+account, composer key, draft revision and recording ID to finish an
+interrupted move. Identical words typed again count as a new edit.
+
+For local transcription the phone saves the complete outgoing message
+in the take. In the same write the typed prefix moves from the draft to
+the saved dispatch. This preserves the words even on older recordings
+without a draft revision. X keeps an unconfirmed message with typed
+words visible and says “Not removed yet. Delivery is not confirmed.”
+If the current connection finds no receipt, the original agent is gone,
+or the server confirms it did not land, X saves the words back to the
+original draft before removing the local recording. If that write fails,
+Retry keeps the complete saved message, even after a restart.
+Discard also works with damaged audio when the manifest proves there
+are no typed words. If one removal fails, the phone still tries the rest.
+Server cancellation can retire the empty server placeholder only. The ordinary
+optimistic row and its retries use the saved message and voice metadata.
+For server transcription the existing send mandate owns delivery. A
+confirmed cancellation or empty transcript can return the words. A
+pending receipt never holds the composer.
 
 Lifecycle evidence uses tagged `chat.voice.*` events with `mobile_voice`, the
 voice spec's `bug_ref`, origin stream and recording identity. Focused coverage:
