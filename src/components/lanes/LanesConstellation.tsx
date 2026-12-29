@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Easing, Pressable, Text, View, type GestureResponderEvent } from "react-native";
+import { Animated, Easing, Pressable, Text, View, type GestureResponderEvent, type TextProps } from "react-native";
 import Svg, { Circle, Ellipse, Path } from "react-native-svg";
-import { lanesMapStates, mapSwing, projectConnector, projectDotAt, readableAge, type ReadableLaneEntry, type LaneClass, type WorkLane } from "pentacle-chat-core";
+import { lanesMapStates, mapSwing, projectConnector, projectDotAt, readableAge, type MapBox, type ReadableLaneEntry, type LaneClass, type WorkLane } from "pentacle-chat-core";
 import { Fonts, type MachineSigilKind } from "@/constants/Colors";
 import MachineSigil from "../MachineSigil";
 import LaneIcon from "./LaneIcon";
@@ -45,7 +45,9 @@ function Link({ id, from, to, kind, motion, strokeOpacity }: { id: string; from:
   );
 }
 /** A lane on the single-ring map: 52 point ring, name and age under it. */
-function Node({ node, point, size, labelOpacity, hidden = false }: { node: ConstellationNode; point: MapPoint; size: number; labelOpacity?: Animated.AnimatedInterpolation<number>; hidden?: boolean }) {
+type Caption = { onTitle?: TextProps['onTextLayout']; onAge?: TextProps['onLayout'] };
+
+function Node({onTitle, onAge, node, point, size, labelOpacity, hidden = false }: Caption & { node: ConstellationNode; point: MapPoint; size: number; labelOpacity?: Animated.AnimatedInterpolation<number>; hidden?: boolean }) {
   const width = 124, ring = useRef<View>(null), Label = labelOpacity ? Animated.View : View;
   return (
     <View style={{ position: "absolute", left: point.x - width / 2, top: point.y - size / 2, width, alignItems: "center" }}>
@@ -60,9 +62,9 @@ function Node({ node, point, size, labelOpacity, hidden = false }: { node: Const
       <Label style={{ marginTop: 5, ...(labelOpacity ? { opacity: labelOpacity } : {}) }}>
         <View testID={`lanes-map-label-${node.id}`} collapsable={false} accessible accessibilityRole="text" accessibilityLabel={`${node.title}, ${node.state}`}
           style={{ width, height: 32, alignItems: "center" }}>
-          <Text accessible={false} numberOfLines={1} style={{ maxWidth: width, color: p.text, backgroundColor: p.ink, paddingHorizontal: 5, borderRadius: 4,
+          <Text onTextLayout={onTitle} accessible={false} numberOfLines={1} style={{ maxWidth: width, color: p.text, backgroundColor: p.ink, paddingHorizontal: 5, borderRadius: 4,
             fontFamily: Fonts.rajdhani.bold, fontSize: 14, lineHeight: 16 }}>{node.title}</Text>
-          {node.state ? <Text accessible={false} numberOfLines={1} style={{ ...mono, maxWidth: width, color: node.kind === 'working' ? p.green : p.muted, backgroundColor: p.ink,
+          {node.state ? <Text onLayout={onAge} accessible={false} numberOfLines={1} style={{ ...mono, maxWidth: width, color: node.kind === 'working' ? p.green : p.muted, backgroundColor: p.ink,
             paddingHorizontal: 5, borderRadius: 4, fontSize: 9, lineHeight: 13, letterSpacing: 1, textTransform: 'uppercase' }}>{node.state}</Text> : null}
         </View>
       </Label>
@@ -70,7 +72,7 @@ function Node({ node, point, size, labelOpacity, hidden = false }: { node: Const
   );
 }
 /** A lane on the two-circle map: inner lanes carry the name and age, outer lanes the name only (at most two lines). */
-function RingedNode({ node, point, outer, labelOpacity, hidden = false }: { node: ConstellationNode; point: MapPoint; outer: boolean; labelOpacity?: Animated.AnimatedInterpolation<number>; hidden?: boolean }) {
+function RingedNode({onTitle, onAge, node, point, outer, labelOpacity, hideLabel, hidden = false }: Caption & { hideLabel?: boolean; node: ConstellationNode; point: MapPoint; outer: boolean; labelOpacity?: Animated.AnimatedInterpolation<number>; hidden?: boolean }) {
   const quiet = node.kind === 'quiet', size = outer ? OUTER.size : INNER.size, width = outer ? OUTER.max : INNER.max, ring = useRef<View>(null), Label = labelOpacity ? Animated.View : View;
   return (
     <View style={{ position: "absolute", left: point.x - width / 2, top: point.y - size / 2, width, alignItems: "center" }}>
@@ -83,12 +85,12 @@ function RingedNode({ node, point, outer, labelOpacity, hidden = false }: { node
         {node.question && !quiet ? <View testID={`lane-needs-you-${node.id}`} style={{ position: 'absolute', right: -5, top: -4 }}>
           <Bang question color={p.yellow} size={15} filled /></View> : null}
       </Pressable>
-      <Label testID={`lanes-map-label-${node.id}`} collapsable={false} pointerEvents="none" style={{ width, alignItems: "center", marginTop: outer ? OUTER.gap : INNER.gap, ...(labelOpacity ? {opacity:labelOpacity} : {}) }}>
-        <Text accessible={false} numberOfLines={outer ? OUTER.lines : undefined} style={{ maxWidth: width, textAlign: "center", color: quiet ? p.muted : p.text,
+      {!hideLabel && <Label testID={`lanes-map-label-${node.id}`} collapsable={false} pointerEvents="none" style={{ width, alignItems: "center", marginTop: outer ? OUTER.gap : INNER.gap, ...(labelOpacity ? {opacity:labelOpacity} : {}) }}>
+        <Text onTextLayout={onTitle} accessible={false} numberOfLines={outer ? OUTER.lines : undefined} style={{ maxWidth: width, textAlign: "center", color: quiet ? p.muted : p.text,
           backgroundColor: p.ink, paddingHorizontal: outer ? 4 : 5, borderRadius: 4, fontFamily: Fonts.rajdhani.bold, fontSize: outer ? 12 : 13, lineHeight: outer ? OUTER.lh : INNER.lh }}>{node.title}</Text>
-        {!outer && node.state ? <Text accessible={false} numberOfLines={1} style={{ ...mono, maxWidth: width, color: node.kind === 'working' ? p.green : p.muted, backgroundColor: p.ink,
+        {!outer && node.state ? <Text onLayout={onAge} accessible={false} numberOfLines={1} style={{ ...mono, maxWidth: width, color: node.kind === 'working' ? p.green : p.muted, backgroundColor: p.ink,
           paddingHorizontal: 5, borderRadius: 4, fontSize: 9, lineHeight: INNER.mono, letterSpacing: 1, textTransform: 'uppercase' }}>{node.state}</Text> : null}
-      </Label>
+      </Label>}
     </View>
   );
 }
@@ -174,12 +176,43 @@ type Entries = ReadableLaneEntry<Member>[];
 type Move = { from: string; to: string; value: Animated.Value; token: number };
 type ProjectMapProps = { width: number; entries: Entries; nodes: ConstellationNode[]; assistantName: string; assistantSigil?: MachineSigilKind; motion: Motion; reduceMotion: boolean | null; onMore?(ids: string[]): void };
 function ProjectsMap({width, entries, nodes, assistantName, assistantSigil = 'djinni', motion, reduceMotion, onMore}: ProjectMapProps) {
-  const states = useMemo(() => lanesMapStates(entries, width), [entries, width]);
   const [open, setOpen] = useState('');
-  // The map sets its end state itself. While a move runs its places are drawn from that move's own value; at rest the open state is drawn
-  // with plain styles in fresh views, and nothing reads a value, a listener or a native frame.
   const [moving, setMoving] = useState<Move | null>(null);
   const [progress, setProgress] = useState(1);
+  const measuredProject = open || moving?.from;
+  const [heading, setHeading] = useState<{id: string; height: number}>();
+  const base = useMemo(() => lanesMapStates(entries, width), [entries, width]);
+  // Measure the rendered native lines, including the padding on each side.
+  // Keep the last widths while a caption is temporarily out of view.
+  type Bounds = { title?: MapBox[]; age?: MapBox[] };
+  const [bounds, setBounds] = useState<Record<string, Bounds>>({});
+  const states = useMemo(() => {
+    if (!measuredProject || width < 440 || base.at[''][measuredProject]?.ring !== 'in') return base;
+    const boxes: Record<string, MapBox[]> = {};
+    for (const [id, place] of Object.entries(base.at[measuredProject])) {
+      const size = place.ring === 'out' ? OUTER.size : base.plans[measuredProject].size;
+      const measured = bounds[JSON.stringify([id, place.node.title, size])];
+      if (measured?.title) boxes[id] = [...measured.title, ...(measured.age ?? [])];
+    }
+    return Object.keys(boxes).length ? lanesMapStates(entries, width, {project: measuredProject, boxes, heading: heading?.id === measuredProject ? heading.height : undefined}) : base;
+  }, [base, bounds, entries, heading, measuredProject, width]);
+  function measure(id: string, title: string, size: number, project: boolean): Caption {
+    if (width < 440) return {};
+    const key = JSON.stringify([id, title, size]);
+    const rim = size === OUTER.size;
+    const top = size/2 + (rim ? OUTER.gap : size === 52 ? 5 : INNER.gap) + (project ? 9 : 0);
+    function record(part: keyof Bounds, lines: MapBox[]) {
+      setBounds(old => JSON.stringify(old[key]?.[part]) === JSON.stringify(lines) ? old
+        : {...old, [key]: {...old[key], [part]: lines}});
+    }
+    return {
+      onTitle: ({nativeEvent}) => record('title', nativeEvent.lines.map(line => {
+        const half = line.width/2 + (project ? 0 : rim ? 4 : 5);
+        return [-half, top + line.y, half, top + line.y + line.height];
+      })),
+      onAge: ({nativeEvent: {layout: {width: w, height, y}}}) => record('age', [[-w/2, top+y, w/2, top+y+height]]),
+    };
+  }
   const live = useRef<{ token: number; value: Animated.Value } | null>(null), tokens = useRef(0);
   // A finger down on the map, and a move's end held for it: the end swap would unmount the view under the finger and lose its press.
   const down = useRef(false), held = useRef<{ token: number; timer: ReturnType<typeof setTimeout> } | null>(null);
@@ -260,10 +293,10 @@ function ProjectsMap({width, entries, nodes, assistantName, assistantSigil = 'dj
     const size=current.ring==='in'?plan.size:40, hidden=inert;
     return <Place key={`${layer}:${id}`} pointerEvents={hidden ? 'none' : 'box-none'} accessibilityElementsHidden={hidden} importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
       style={{position:'absolute',left:-size/2,top:-size/2,width:size,height:size,opacity,transform:[{translateX},{translateY},{scale}]}}>
-      {isProject ? <ProjectNode entry={entry} point={still ?? current} size={size} dots={states.dots[id] ?? []} motion={motion} labelOpacity={labelOpacity} hideDots={!!a && !b || !a && !!b && at < 1} hidden={hidden} onPress={()=>move(id)} /> : (() => {
+      {isProject ? <ProjectNode {...measure(id,entry.title,size,true)} hideLabel={current.hideLabel} entry={entry} point={still ?? current} size={size} dots={states.dots[id] ?? []} motion={motion} labelOpacity={labelOpacity} hideDots={!!a && !b || !a && !!b && at < 1} hidden={hidden} onPress={()=>move(id)} /> : (() => {
         const node=nodeById.get(id); if(!node) return null;
         const wrapped={...node,state:current.node.group && current.ring==='in' && node.kind==='quiet' ? (entry.cls === 'moving' ? 'in progress' : entry.cls) : node.state,onPress:(e:GestureResponderEvent,ref:React.RefObject<View|null>)=>{if(open && current.node.group!==open) move(''); node.onPress(e,ref);}};
-        return plan.size===52 && current.ring==='in' ? <Node node={wrapped} point={{x:size/2,y:size/2}} size={size} labelOpacity={labelOpacity} hidden={hidden} /> : <RingedNode node={wrapped} point={{x:size/2,y:size/2}} outer={current.ring==='out'} labelOpacity={labelOpacity} hidden={hidden} />;
+        return plan.size===52 && current.ring==='in' ? <Node {...measure(id,node.title,size,false)} node={wrapped} point={{x:size/2,y:size/2}} size={size} labelOpacity={labelOpacity} hidden={hidden} /> : <RingedNode {...measure(id,node.title,size,false)} hideLabel={current.hideLabel} node={wrapped} point={{x:size/2,y:size/2}} outer={current.ring==='out'} labelOpacity={labelOpacity} hidden={hidden} />;
       })()}
     </Place>;
   });
@@ -298,7 +331,10 @@ function ProjectsMap({width, entries, nodes, assistantName, assistantSigil = 'dj
         {plan.outerRadius ? <Circle testID="lanes-map-outer-circle" cx={plan.cx} cy={plan.cy} r={plan.outerRadius} stroke={p.green} strokeOpacity={0.13} strokeWidth={1} strokeDasharray="2 4" fill="none" /> : null}
         {arcIds.map(id => { const arc = projectConnector(states.dots[id] ?? [], positions, plan.cx, plan.cy); return arc ? <Arc key={`${layer}:${id}`} testID="lanes-map-project-arc" d={arc} stroke={p.green} strokeWidth={1.5} opacity={id===transition.to?fadeIn:fadeOut} fill="none" /> : null; })}
       </Svg>
-      {arcIds.map(id=>{const name=states.names[id];return name ? <Name key={`${layer}:${id}`} testID="lanes-map-project-name" style={{...label,position:'absolute',left:plan.cx+name.x-40,top:plan.cy+name.y-7,width:80,textAlign:'center',backgroundColor:p.ink,opacity:id===transition.to?nameIn:nameOut}}>{name.title}</Name> : null;})}
+      {arcIds.map(id=>{const name=states.names[id];return name ? <Name key={`${layer}:${id}`} testID="lanes-map-project-name"
+        onLayout={id === open && width >= 440 ? ({nativeEvent: {layout: {height}}}) =>
+          setHeading(prev => prev?.id === id && prev.height === height ? prev : {id, height}) : undefined}
+        style={{...label,position:'absolute',left:plan.cx+name.x-40,top:plan.cy+name.y-(heading?.id === id ? heading.height/2 : 7),width:80,textAlign:'center',backgroundColor:p.ink,opacity:id===transition.to?nameIn:nameOut}}>{name.title}</Name> : null;})}
       {linksInMotion}
       <Pressable onPress={()=>{if(open)move('');}}><Hub point={{x:plan.cx,y:plan.cy}} size={plan.hub} assistantName={assistantName} assistantSigil={assistantSigil} /></Pressable>
       {visible}
@@ -314,7 +350,7 @@ function ProjectsMap({width, entries, nodes, assistantName, assistantSigil = 'dj
     </View>
   </Pressable>;
 }
-function ProjectNode({entry,point,size,dots,motion,onPress,labelOpacity,hideDots,hidden=false}: {entry:ReadableLaneEntry;point:{x:number;y:number};size:number;dots:string[];motion:Motion;onPress():void;labelOpacity?:Animated.AnimatedInterpolation<number>;hideDots:boolean;hidden?:boolean}) {
+function ProjectNode({onTitle, onAge, entry,point,size,dots,motion,onPress,labelOpacity,hideDots,hideLabel,hidden=false}: Caption & {hideLabel?:boolean;entry:ReadableLaneEntry;point:{x:number;y:number};size:number;dots:string[];motion:Motion;onPress():void;labelOpacity?:Animated.AnimatedInterpolation<number>;hideDots:boolean;hidden?:boolean}) {
   const quiet=entry.cls==='idle'||entry.cls==='paused', tone=quiet?p.muted:p.green;
   return <View style={{position:'absolute',left:0,top:0,width:size,alignItems:'center'}}>
     <Pressable testID={`lanes-map-project-${entry.id}`} accessibilityRole="button" accessibilityLabel={`${entry.title}, project, ${entry.lanes.length} lanes`} onPress={onPress} disabled={hidden || undefined} style={{width:size,height:size,borderRadius:size/2,borderWidth:1,borderColor:tone,backgroundColor:p.ink,alignItems:'center',justifyContent:'center'}}>
@@ -324,8 +360,8 @@ function ProjectNode({entry,point,size,dots,motion,onPress,labelOpacity,hideDots
       {!hideDots && dots.map((id,i)=>{const member=entry.lanes.find(l=>l.lane.lane_id===id);if(!member)return null; const pos=projectDotAt(point,size,i,dots.length), busy=member.cls==='working'||member.cls==='moving', color=member.question?p.yellow:busy?p.green:p.muted;
         return <Animated.View key={id} testID={`lanes-map-project-dot-${id}`} accessibilityValue={{text:member.question?'needs-you':member.cls}} style={{position:'absolute',left:size/2+pos.x-point.x-4.5,top:size/2+pos.y-point.y-4.5,width:9,height:9,borderRadius:4.5,borderWidth:busy||member.question?0:1,borderColor:color,backgroundColor:busy||member.question?color:'transparent',opacity:member.cls==='working'&&motion.moving?motion.phase.interpolate({inputRange:[0,0.5,1],outputRange:[1,0.4,1]}):1}} />;})}
     </Pressable>
-    <Animated.View testID={`lanes-map-project-label-${entry.id}`} style={{opacity:labelOpacity ?? 1,alignItems:'center',marginTop:size===52?14:size===46?13:12,width:100}}><Text style={{fontFamily:Fonts.rajdhani.bold,color:quiet?p.muted:p.text,fontSize:size===52?14:size===46?13:12,textAlign:'center'}}>{entry.title}</Text>
-      {size!==40 ? <Text style={{...mono,color:entry.cls==='working'?p.green:p.muted}}>{quiet ? entry.cls : entry.stamp ? `${readableAge(entry.stamp)} ago` : ''}</Text> : null}</Animated.View>
+    {!hideLabel && <Animated.View testID={`lanes-map-project-label-${entry.id}`} style={{opacity:labelOpacity ?? 1,alignItems:'center',marginTop:size===52?14:size===46?13:12,width:100}}><Text onTextLayout={onTitle} style={{fontFamily:Fonts.rajdhani.bold,color:quiet?p.muted:p.text,fontSize:size===52?14:size===46?13:12,textAlign:'center'}}>{entry.title}</Text>
+      {size!==40 ? <Text onLayout={onAge} style={{...mono,color:entry.cls==='working'?p.green:p.muted}}>{quiet ? entry.cls : entry.stamp ? `${readableAge(entry.stamp)} ago` : ''}</Text> : null}</Animated.View>}
   </View>;
 }
 export default function LanesConstellation(props: Parameters<typeof LanesWithoutProjects>[0] & {entries?: Entries; reduceMotion?: boolean | null}) {

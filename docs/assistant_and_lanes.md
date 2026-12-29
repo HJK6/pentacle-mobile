@@ -131,10 +131,13 @@ and map height stay fixed. Motion follows the circle over 460 ms, or jumps when
 Reduce Motion is enabled. A project lane keeps its project title in the lane
 header, and parked lanes stay in Parked without a project heading.
 
-Opening, switching or closing a project moves only the ring it stands on; every
-place on the other ring stays where the closed map has it. On a map 440 wide
-the outer ring stays whole while an inner project is open: nothing on it hides,
-fades or moves. Only on a narrower map does an outer place that an opened inner
+Opening, switching or closing a project moves only its own ring. On a map 440
+points wide, the map measures the native text lines. Only crossing captions can
+turn the inner ring. It uses the smallest clear turn up to 45 degrees, or the
+least overlap within that range. The project heading stays visible.
+If a quiet outer name still crosses another label, it disappears until the
+project closes. Its button stays in place with its accessible name and action.
+Only on a narrower map does an outer place that an opened inner
 project's names would cover fade where it stands, and it cannot be pressed or
 reached by accessibility until that project closes. An opened inner
 ring holds at most eight entries. The map ends each move itself: by the
