@@ -57,6 +57,7 @@ export interface UploadLegActions {
  * (Retry affordance) and the error is rethrown. Callers must not wrap this in
  * the send-leg "keep pending on transport error" swallow.
  */
+export const waitsForConnection = (error: unknown) => (error as { code?: string } | null)?.code === 'disconnected';
 export async function settleUploadLeg(args: {
   optimisticId: string;
   optimisticAttachments?: ChatAttachment[];
@@ -74,6 +75,8 @@ export async function settleUploadLeg(args: {
   try {
     wireAttachments = upload.durable ? await sendPhotoOutbox(optimisticId, upload.staged) : await upload.promise;
   } catch (error) {
+    // Saved, and the next connection takes it on by itself: nothing has failed yet.
+    if (upload.durable && waitsForConnection(error)) throw error;
     actions.markOptimisticFailed(optimisticId, error instanceof Error ? error.message : 'upload_error');
     throw error;
   }

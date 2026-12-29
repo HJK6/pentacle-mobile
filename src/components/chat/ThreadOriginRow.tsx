@@ -57,7 +57,8 @@ export function ThreadOriginRow({ origin, messageId, duty, children }: {
     writable:record?.writable ?? false,
   } : record;
   if (!label) return <>{children}</>;
-  const parent = origin.parent;
+  // A message without words, such as a photo, leaves nothing to quote.
+  const parent = origin.parent?.preview ? origin.parent : undefined;
   // Paint on the same native bounds as the rail, even when a reply reflows.
   return <View testID={parent ? 'thread-quoted-answer-' + label.id : 'thread-named-answer-' + label.id}
     style={[styles.answer, {

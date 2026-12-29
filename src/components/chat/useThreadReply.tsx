@@ -312,9 +312,9 @@ export function useThreadReply(labels: Labels, composer: string) {
     });
   };
   const send: RecordSend = async (text, consumed, media, claim) => {
-    if (!address || !valid || !binding || selected.current !== address) throw new Error(stale);
-    const {id, key} = address.target;
     const typed = !media && !claim;
+    if (!address || !valid && !(typed && sameAccount) || !binding || selected.current !== address) throw new Error(stale);
+    const {id, key} = address.target;
     const requestId = claim?.requestId ?? newId();
     const sent = {kind:'record' as const, id:requestId, account:address.account};
     const validate = async (retry?: Binding) => {
@@ -335,20 +335,7 @@ export function useThreadReply(labels: Labels, composer: string) {
       }
       return true;
     };
-    if (typed) {
-      selected.current = {...address, revision:newId(), text:''};
-      setAddress(selected.current);
-      consumed?.();
-    } else {
-      if (!await validate()) { lock(); return; }
-      if (selected.current !== address) return;
-      await binding.setDraft(text, address.revision, address.media);
-      if (selected.current !== address || !binding.isCurrent()) return;
-    }
-    const target = address.target.show;
-    let taken = false;
-    dismiss();
-    if (typed) follow({...sent, target:address.target, retry:async () => {
+    const again = async () => {
       // A socket rotation retires the old binding, never the saved request.
       if (!sameWay(address)) return;
       const fresh = await bind(address.target, address.draftKey).catch(() => null);
@@ -362,11 +349,37 @@ export function useThreadReply(labels: Labels, composer: string) {
       const take = () => close(address.tap);
       if (entry.error === 'not_saved') return fresh.coordinator.send(entry.intent, take, undefined, checked);
       return fresh.coordinator.resumeUnstarted(entry.intent, take, checked);
-    }});
+    };
+    const target = address.target.show;
+    const intent = {threadId:id, requestId, input:threadPhotoInput(text, media),
+      draftRevision:address.revision, ...media, ...(canWriteThreadRecord(target,id,true)
+        ? {protocol:'composite_v2' as const} : {expectedLead:target.append_target!})};
+    if (typed) {
+      selected.current = {...address, revision:newId(), text:''};
+      setAddress(selected.current);
+      consumed?.();
+    }
+    if (typed && !valid) {
+      dismiss();
+      follow({...sent, target:address.target, unclear:true, retry:again});
+      close(address.tap);
+      try {
+        await outboxStore.prepareThreadIntent(intent, undefined, address.draftKey);
+        await outboxStore.clearThreadDraftIfRevision(address.draftKey, address.revision);
+      } catch { setNotice(notSent); }
+      return;
+    }
+    if (!typed) {
+      if (!await validate()) { lock(); return; }
+      if (selected.current !== address) return;
+      await binding.setDraft(text, address.revision, address.media);
+      if (selected.current !== address || !binding.isCurrent()) return;
+    }
+    let taken = false;
+    dismiss();
+    if (typed) follow({...sent, target:address.target, retry:again});
     try {
-      await binding.coordinator.send({threadId:id, requestId, input:threadPhotoInput(text, media),
-        draftRevision:address.revision, ...media, ...(canWriteThreadRecord(target,id,true)
-          ? {protocol:'composite_v2' as const} : {expectedLead:target.append_target!})}, () => {
+      await binding.coordinator.send(intent, () => {
         taken = true;
         follow(sent);
         const current = selected.current;

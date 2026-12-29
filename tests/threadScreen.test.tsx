@@ -209,7 +209,8 @@ test('an already classified ordinary link keeps its reader while the protected r
   expect(screen.getByLabelText('select')).toBeTruthy();
   expect(mockChildProps.reader).toBe(reader);
   expect(mockChildProps.initialThreadId).toBe(id);
-  expect(mockChildProps.sendEnabled).toBe(false);
+  // A text sent now waits in its row until the thread is confirmed again.
+  expect(mockChildProps.sendEnabled).toBe(true);
   await act(async () => finish({ type: resolve + '.error', error_code: 'thread_not_found' }));
   expect(mockChildProps.reader).toBe(reader);
   expect(mockRead.mock.calls.filter(([frame]) => frame.type === resolve)).toHaveLength(2);

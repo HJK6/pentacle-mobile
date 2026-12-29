@@ -102,7 +102,7 @@ import { voiceDelivery, useVoiceDelivery, voiceTakeRow, voiceTakeRowId, retryVoi
 import { WandCastSendIcon } from '../../../src/components/SendGlyphs';
 import ChatActionSheet from '../../../src/components/ChatActionSheet';
 import { selectQuestionDeck, threadQuestionEntry } from '../questions/questionSelectors';
-import QuestionDeckCard, { type ThreadDeck } from '../questions/QuestionDeckCard';
+import QuestionDeckCard, { CompletedQuestionCard, type CompletedQuestion, type ThreadDeck } from '../questions/QuestionDeckCard';
 import { createQuestionCardStore, questionCardStore } from '../questions/questionCardStore';
 import { ChatConfirmed } from './ChatConfirmed';
 import { ReviewReturn } from '../questions/designAnswerReturn';
@@ -143,6 +143,7 @@ import { releaseStagedDocument } from '../../../src/services/stagedDocuments';
 import {
   beginStagedUpload,
   settleUploadLeg,
+  waitsForConnection,
   withRenderUris,
   type StagedUpload,
 } from '../../../src/services/optimisticSendUnit';
@@ -182,6 +183,7 @@ import { MISSING_SESSION_REDIRECT_MS, shouldArmRedirectTimer } from '../../../sr
 import { autoscrollTelemetryReason, followingBottom, planScroll, queueBottomScroll } from '../../../src/services/sessionScreenScroll';
 import { INITIAL_CHAT_FETCH_LIMIT } from '../../../src/services/chatLoadTuning';
 import { newestReadPause, selectChatBehind } from '../../../src/services/chatRuns';
+import { orderedDestination } from '../../../src/services/sendOrder';
 import { createChatReaderHold, DRAG_RUN_OUT_WAIT_MS, JUMP_HOLD_MS } from '../../../src/services/chatReaderHold';
 import { selectChatOpenLoadState, shouldPromoteChatOpenTranscript, shouldSelectChatOpenTranscript } from '../../../src/services/chatOpenLoadState';
 import { acknowledgeChatRowNavigationIntent } from '../../../src/services/chatOpenNavigationIntent';
@@ -226,7 +228,7 @@ import { MOBILE_TELEMETRY_EVENTS } from '../../../src/services/mobileTelemetryEv
 import { logTelemetry } from 'pentacle-chat-core';
 import { TELEMETRY_EVENTS } from 'pentacle-chat-core';
 import { buildPentacleQuestionAnswerText, parsePentacleQuestionAnswerText } from 'pentacle-chat-core';
-import { parseNotificationAnswerNotice } from 'pentacle-chat-core';
+import { parseNotificationAnswerNotice, savedQuestionAnswer, privateQuestionCard, threadAnswerId } from 'pentacle-chat-core';
 import type { PentacleEvent, PentacleNotification, PentacleQuestion, PentacleQuestionAnswerDisplay, PentacleQuestionAnswerValue, PentacleSessionSummary } from 'pentacle-chat-core';
 
 type SessionQuestionSource =
@@ -234,6 +236,7 @@ type SessionQuestionSource =
   | { kind: 'durable'; model: DurableQuestionCardModel; itemIndex: number };
 
 type SessionQuestionAnswerProjection = {
+  completed?: CompletedQuestion;
   key: string;
   attemptId: number;
   source: 'pane' | 'durable';
@@ -882,41 +885,41 @@ export function formatNotificationAnswerTellItem(item: PentacleTranscriptItem): 
   };
 }
 
+type HistoryQuestion = NonNullable<PentacleNotification['question']> & {
+  questions?: HistoryQuestion[]; title?: string; header?: string;
+};
+
+function privateHistoryAnswer(record: PentacleNotification) {
+  const question = record.question as HistoryQuestion | undefined;
+  return privateQuestionCard(question?.card) || question?.questions?.some(item => privateQuestionCard(item?.card));
+}
+
 export function resolvedDurableQuestionProjections(notification: PentacleNotification) {
-  const model = durableQuestionCardModel(notification);
-  const payload = notification.question as (PentacleNotification['question'] & {
-    questions?: Array<{ answer?: Record<string, unknown> | null }>;
-  }) | null | undefined;
-  if (!model || !payload) return [];
-  const rawItems = Array.isArray(payload.questions) && payload.questions.length > 0 ? payload.questions : [payload];
+  const payload = notification.question as HistoryQuestion | undefined;
+  const status = notification as PentacleNotification & { client_resolution_pending?: boolean; client_resolution_error?: string };
+  if (!payload || !['answered', 'resolved'].includes(notification.state) ||
+    status.client_resolution_pending || status.client_resolution_error || privateHistoryAnswer(notification)) return [];
+  // Legacy text answers can predate the options array required by the live form.
+  const model = durableQuestionCardModel(Array.isArray(payload.options) ? notification :
+    { ...notification, question: { ...payload, options: [] } });
+  if (!model) return [];
+  const rawItems = payload.questions?.length ? payload.questions : [payload];
   return model.items.flatMap((item, index) => {
-    const raw = rawItems[index]?.answer;
-    if (!raw) return [];
-    const values = Array.isArray(raw.selections)
-      ? raw.selections.map(String)
-      : (typeof raw.value === 'string' ? [raw.value] : []);
-    const selectedIndices = [...item.optionValues.entries()]
-      .filter(([, value]) => values.includes(value))
-      .map(([optionIndex]) => optionIndex);
-    const customText = typeof raw.custom_text === 'string' ? raw.custom_text : '';
-    const note = typeof raw.note === 'string' ? raw.note : '';
-    const text = typeof raw.text === 'string' ? raw.text : '';
-    const answer: MobileQuestionAnswer = text
-      ? { text, ...(note ? { note } : {}) }
-      : {
-        ...(selectedIndices.length > 0
-          ? (item.question.multiSelect
-            ? { selectedOptionIndices: selectedIndices }
-            : { selectedOptionIndex: selectedIndices[0] })
-          : {}),
-        ...(customText ? { customText } : {}),
-        ...(note ? { note } : {}),
-      };
-    const displayAnswer = customText && selectedIndices.length === 0
-      ? { text: customText, ...(note ? { note } : {}) }
-      : answer;
-    if (!text && !customText && selectedIndices.length === 0) return [];
+    const raw = rawItems[index];
+    if (!raw?.answer) return [];
+    const options = raw.options || payload.options;
+    const answer = savedQuestionAnswer({ ...raw, options, state: raw.state || payload.state });
+    if (!answer) return [];
+    const { text, note, selectedIndices } = answer;
+    const selections = selectedIndices.map(number => item.question.options[number - 1]?.label).filter(Boolean);
+    const question = mobileQuestionItems(item.question)[0];
+    const completed = question && item.questionId && (raw.header || raw.title || notification.title)?.trim() ? {
+      streamId: agentQuestionSurfaceStreamId(notification), answer,
+      // Never use the interactive form's synthetic acknowledgement in history.
+      question: options?.length ? question : { ...question, options: [] },
+    } : undefined;
     return [{
+      ...(completed && { completed }),
       key: durableAnswerProjectionKey(notification.notification_id, item, index),
       notificationId: String(notification.notification_id || ''),
       // How many answerable children this notification has in total. A multi-question
@@ -930,17 +933,14 @@ export function resolvedDurableQuestionProjections(notification: PentacleNotific
         questionId: item.questionId,
         actionKind: String(notification.resolution?.action_kind || 'answered'),
         ...(text ? { text } : {}),
-        ...(customText ? { customText } : {}),
-        ...(selectedIndices.length > 0
-          ? { selections: durableQuestionDisplaySelections(item, displayAnswer) }
-          : {}),
+        ...(selections.length ? { selections } : {}),
         ...(note ? { note } : {}),
       }),
     }];
   });
 }
 
-type QuestionTimelineItem = PentacleTranscriptItem & { answerTimestamp?: string };
+type QuestionTimelineItem = PentacleTranscriptItem & { answerTimestamp?: string; completed?: CompletedQuestion };
 
 export function answerClock(timestamp?: string) {
   const date = timestamp ? new Date(timestamp) : null;
@@ -948,7 +948,7 @@ export function answerClock(timestamp?: string) {
     ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
 }
 
-export function sessionQuestionProjectionItem(projection: Pick<SessionQuestionAnswerProjection, 'key' | 'text' | 'pending' | 'answeredAt'>): QuestionTimelineItem {
+export function sessionQuestionProjectionItem(projection: Pick<SessionQuestionAnswerProjection, 'key' | 'text' | 'pending' | 'answeredAt' | 'completed'>): QuestionTimelineItem {
   const interpreted = interpretPentacleEvent({
     daemon_seq: -1,
     host: '',
@@ -965,6 +965,7 @@ export function sessionQuestionProjectionItem(projection: Pick<SessionQuestionAn
     timestampLabel: answerClock(projection.answeredAt),
     timestamp: projection.answeredAt,
     answerTimestamp: projection.answeredAt,
+    ...(!projection.pending && projection.completed && { completed: projection.completed }),
     label: interpreted.label,
     tone: interpreted.tone,
     provider: '',
@@ -1047,6 +1048,8 @@ export function orderChatRows(
 }
 
 type ChatFeed = {
+  hiddenAnswers?: ReadonlySet<string>;
+  threadAnswers?: ReadonlyMap<string, PentacleNotification>;
   linkedEntries?: readonly ThreadTimelineEntry[];
   events?: readonly ThreadRow[];
   ledger?: Pick<LedgerSource, 'pages' | 'messages' | 'intents' | 'coveredConfirmed' | 'readOnly' | 'sourceDetail' | 'inlineHome'>
@@ -1075,7 +1078,15 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
     const seen = new Set<string>();
     events = ledger.pages ? mergeThreadTimelinePages(ledger.pages).flatMap(entry => {
       const event = ledgerEvent(entry, inline, seen, !!ledger.readOnly, !!ledger.sourceDetail);
-      return event ? [event] : [];
+      if (!event) return [];
+      const id = threadAnswerId(entry);
+      const record = id && source.threadAnswers?.get(id);
+      if (record && record.question?.question_id === entry.subject_id) {
+        if (privateHistoryAnswer(record)) return [];
+        const saved = resolvedDurableQuestionProjections(record).find(answer => answer.completed?.question.question_id === entry.subject_id);
+        if (saved?.completed) return [{ ...event, completed: saved.completed, text: sessionQuestionProjectionItem({ ...saved, pending: false }).text }];
+      }
+      return [event];
     }) : ledger.messages.map(ledgerMessage);
   }
   const echoes = new Map<string, string | null>();
@@ -1141,6 +1152,7 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
   const complete = fullyCoveredAnswerNotificationIds(authoritative);
   const texts = new Set(local.map(item => item.text));
   const visible = suppressLocalQuestionAnswerEchoes(entries.filter(row =>
+    !(row.eventCase === 'agent-question-answer' && row.notificationId && source.hiddenAnswers?.has(row.notificationId)) &&
     !(row.isUser && row.pending && texts.has(row.text))),
     new Set([...complete, ...fullyCoveredAnswerNotificationIds(local)]));
   const keys = new Set(authoritative.map(item => item.key));
@@ -1500,7 +1512,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     earlierLocalScope,
     earlierLocalRows,
   } = streamSlice;
-  useTranscriptQuestionBackfill(streamId, isFocused && connectionSlice.connected, detail?.transcriptItems);
+  useTranscriptQuestionBackfill(streamId, isFocused && connectionSlice.connected, detail?.transcriptItems, true);
   const historyFetchInFlight = historyLoadState.requestStatus === 'loading' ||
     historyLoadState.requestStatus === 'prefetching';
   const session = selectedSession ?? shellSlice.session;
@@ -2173,9 +2185,10 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     // The session's last text would stand above rows that still wait.
     events: presentEarlierLocalMessages((detail?.transcriptItems ?? []).filter((item) => !chatBehind || !item.id.startsWith('fallback:')),
       earlierLocalMessageIds, earlierLocalRows),
+    hiddenAnswers: new Set(questionNotifications.filter(privateHistoryAnswer).map(record => record.notification_id)),
     authoritative: authoritativeQuestionAnswerProjections, projections: questionAnswerProjections,
     timestamps: questionEventTimestamps, takes: voiceState.takes.filter(t => t.streamId === streamId),
-  }), [authoritativeQuestionAnswerProjections, !!chatBehind, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
+  }), [questionNotifications, authoritativeQuestionAnswerProjections, !!chatBehind, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
     questionAnswerProjections, questionEventTimestamps, voiceState, streamId, timeZone]);
   // Only the displayed list gets these authorized rows. Native history, receipts,
   // unread counts and saved positions still use the original session transcript.
@@ -2354,8 +2367,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const quoteRow = quoteJump && !quoteJump.missing && isFocused && transcriptReady
     ? transcriptData.find(item => item.messageId === quoteJump.parent.messageId &&
       item.eventKey === quoteJump.parent.streamId + ':' + quoteJump.parent.daemonSeq &&
-      item.threadOrigin?.direction === 'for' && item.threadOrigin.threadIds.length === 1 &&
-      item.threadOrigin.threadIds[0] === quoteJump.id)?.id : undefined;
+      item.threadOrigin?.direction === 'for' && (item.threadOrigin.sentThreadIds?.includes(quoteJump.id)
+        || item.threadOrigin.threadIds.length === 1 && item.threadOrigin.threadIds[0] === quoteJump.id))?.id : undefined;
   const quoteTarget = useMemo(() => quoteRow && quoteJump ? {
     id: quoteRow,
     unavailable: () => setQuoteJump(current => current === quoteJump ? {...current, missing:true} : current),
@@ -3220,12 +3233,16 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     if (!typed && address.target && (!registration || !address.current())) throw new Error('Choose the thread again.');
     if (registration && !typed) {
       try {
-        const verified = await address.checkDestination(registeredDraftKey(registration), () => pentacleStreamRuntime.verifyChatRegistration(registration));
-        if (!verified) return;
+        const check = address.target ? address.checkDestination : orderedDestination;
+        const verified = await check(registeredDraftKey(registration), () => pentacleStreamRuntime.verifyChatRegistration(registration));
+        if (!verified && address.target) return;
       } catch (error) {
-        if (!address.target) throw error;
-        address.lock();
-        return;
+        // In the thread itself only another agent stops it. The outbox checks again before anything is written.
+        if (!address.target && (error as {code?: string})?.code === 'chat_agent_changed') throw error;
+        if (address.target) {
+          address.lock();
+          return;
+        }
       }
       if ((current && !current('destination')) || (address.target && !address.current())) return;
     }
@@ -3319,6 +3336,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     if (typed) {
       onAdmitted();
       if (address.target) address.started(optimisticId);
+      // A label that is no longer valid has nothing else to do here.
+      if (address.target && !address.valid) address.taken(optimisticId);
     }
     if (!address.target) isWorkingRef.current = true;
     const trace = {stream_id: streamId, optimistic_id: optimisticId, attachment_count: optimisticRowAttachments?.length ?? 0};
@@ -3332,7 +3351,12 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       else afterSend();
     }
     owner.settle = false;
-    const wireAttachments = upload ? await settleUpload(optimisticId) : optimisticAttachments;
+    let wireAttachments = optimisticAttachments;
+    try { if (upload) wireAttachments = await settleUpload(optimisticId); }
+    catch (error) {
+      if (waitsForConnection(error)) return;
+      throw error;
+    }
     // A submitted revision needs the result of its own write, even while
     // working. The fire-and-forget dispatcher cannot return a failed save.
     if (queued && !registration && !replyMetadata && !submitted) {
@@ -3852,8 +3876,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           threadVoiceDestination: address.record && address.target ? {threadId:address.target.id} : undefined,
           voiceSurfaceId: address.target ? undefined : voiceSurfaceId,
           voiceOriginLabel: address.target?.title ?? title, host: hostTitle, conversationVisible,
-          disabled: !!(address.target || address.replyTo) && !address.valid,
-          submissionDisabled: address.target ? !address.valid : !sessionSendEligible || !!address.replyTo && !address.valid,
+          disabled: false, locked: !!(address.target || address.replyTo) && !address.valid,
+          submissionDisabled: !address.target && !sessionSendEligible,
           refocusToken: 0, onFocus: handleComposerFocus,
           onSend: handleComposerSend, onError: presentSendError,
           onRecording: address.recording, secondTap: address.secondTap, replyTo: address.replyTo,
@@ -4330,6 +4354,9 @@ export const TranscriptRow = memo(function TranscriptRow({
     opacity: fade,
     transform: [{ translateY: lift }],
   };
+
+  const { completed } = item as ThreadRow;
+  if (completed) return <CompletedQuestionCard key={item.id} {...completed} />;
 
   if (hidesTurnDuration) {
     return null;
@@ -5215,6 +5242,7 @@ const NO_THREAD_TAKES: readonly VoiceTake[] = [];
 const OVERDUE = 'Overdue';
 
 type ThreadRow = PentacleTranscriptItem & {
+  completed?: CompletedQuestion;
   linkedHome?: boolean;
   threadSourcePointer?: Readonly<Record<string, unknown>>;
   sourceKey?: string;
@@ -5386,11 +5414,22 @@ function LedgerChat({source, actions, extras, history}: LedgerConversation & His
   }, [voice, threadId, readOnly]);
   const home = usePentacleStreamSelectorWhen(!!source.inlineHome, state => source.inlineHome
     ? selectSessionDetail(state, ASSISTANT_STREAM_ID, {visibleCount: 'all', includeDraft: false})?.transcriptItems : undefined);
+  const answerRows = useMemo(() => (pages ?? []).flatMap(page => page.entries.flatMap(entry => {
+    const notificationId = threadAnswerId(entry);
+    return notificationId ? [{ eventCase: 'agent-question-answer', notificationId }] : [];
+  })), [pages]);
+  const connected = usePentacleStreamSelectorWhen(answerRows.length > 0, state => state.connected);
+  useTranscriptQuestionBackfill(threadId || '', !!connected && !!answerRows.length, answerRows);
+  const records = usePentacleStreamSelectorWhen(answerRows.length > 0, state =>
+    (state.notifications ?? []).filter(record => isAgentQuestionNotification(record) &&
+      answerRows.some(row => row.notificationId === record.notification_id)), sameNotificationIds);
+  const threadAnswers = useMemo(() => new Map(records.map(record => [record.notification_id, record])), [records]);
   const submitting = source.delivery?.submitting;
   const feed = useMemo<ChatFeed>(() => ({
     ledger: {pages, messages, home, preview, submitting, inlineHome:source.inlineHome, readOnly, sourceDetail, intents, coveredConfirmed},
+    threadAnswers,
     takes:retainedTakes,
-  }), [pages, messages, home, preview, submitting, source.inlineHome, retainedTakes, readOnly, sourceDetail, intents, coveredConfirmed]);
+  }), [threadAnswers, pages, messages, home, preview, submitting, source.inlineHome, retainedTakes, readOnly, sourceDetail, intents, coveredConfirmed]);
   const transcriptData = useChatTranscript(feed, sourceNavigation?.exact);
   const nextKey = pages?.at(-1)?.next_key;
   const paging = earlierHistory(pages?.at(-1), nextKey && onLoadEarlier ? () => onLoadEarlier(nextKey) : undefined);
@@ -6478,6 +6517,7 @@ export function ComposerBar({
   chrome,
   disabled,
   submissionDisabled = false,
+  locked = false,
   dismissToken,
   refocusToken,
   onFocus,
@@ -6498,6 +6538,8 @@ export function ComposerBar({
   host: string;
   chrome: HostChrome;
   disabled: boolean;
+  /** The reply label in the box is no longer valid: its words can only be sent, and their row then has Retry. */
+  locked?: boolean;
   submissionDisabled?: boolean;
   dismissToken: number;
   refocusToken: number;
@@ -6532,7 +6574,7 @@ export function ComposerBar({
   const [voiceBusy, setVoiceBusy] = useState(false);
   const voiceBusyRef = useRef(false);
   useEffect(() => voiceRecorder.subscribe(setRecording), []);
-  const mediaEnabled = (!record || mediaDraft?.enabled) && focused && !disabled && !submissionDisabled;
+  const mediaEnabled = (!record || mediaDraft?.enabled) && focused && !disabled && !locked && !submissionDisabled;
   const voiceHidesComposer = voiceBarOccupies || !!recording;
   const voiceBarDocked = voiceBarVisible && !voiceHidesComposer;
   const [uploading, setUploading] = useState(false);
@@ -6694,8 +6736,9 @@ export function ComposerBar({
   // A voice message cannot carry a document.
   const micDisabled = mediaBusy || voiceHidesComposer || !voiceDestinationId || !mediaEnabled || (!!record && hasPhotos)
     || stagedAttachments.some(isDocumentAsset);
-  const sendInactive = (!composer.trim() && !hasPhotos) || disabled || submissionDisabled || voiceHidesComposer || mediaBusy
-    || (!mediaEnabled && requiresMedia);
+  // A chat takes a message at any time. Its row says Sending until the connection and the agent are there.
+  const sendInactive = (!composer.trim() && !hasPhotos) || disabled || (locked && requiresMedia) || voiceHidesComposer || mediaBusy
+    || (!!record && (submissionDisabled || (!mediaEnabled && requiresMedia)));
   const handleSend = async () => {
     if (sendInactive || voiceBusyRef.current || inputEpoch !== inputEpochRef.current || secondTap?.()) return;
     if (mediaSending.current) return;
@@ -6844,7 +6887,7 @@ export function ComposerBar({
           multiline
           textAlignVertical="center"
           keyboardAppearance={getActiveTheme().scheme}
-          editable={!disabled && !voiceHidesComposer}
+          editable={!disabled && !locked && !voiceHidesComposer}
           returnKeyType="default"
           blurOnSubmit={false}
           onFocus={() => {

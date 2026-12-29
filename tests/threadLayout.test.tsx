@@ -15,7 +15,13 @@ jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {}, observePentacleStream: () => () => {},
   subscribeAssistantOriginsChanged: () => () => {},
-  usePentacleStreamSelectorWhen: () => null, useThreadLaneInventoryCurrent: () => false,
+  usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: any) => unknown, equal: (a: unknown, b: unknown) => boolean = Object.is) => {
+    // As the stream does, an equal answer keeps its identity.
+    const kept = jest.requireActual<typeof import('react')>('react').useRef<{ value: unknown }>(undefined);
+    const value = select({ sessions: [], notifications: [], workLanes: null });
+    if (!kept.current || !equal(kept.current.value, value)) kept.current = { value };
+    return kept.current.value;
+  }, useThreadLaneInventoryCurrent: () => false,
   // The detail tabs have independent optional reads. Do not consume the
   // ordered conversation RPC fixtures or count those reads as history paging.
   readThreadLedger: (request: Record<string, unknown>, requestId: string) => {

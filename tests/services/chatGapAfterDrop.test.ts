@@ -101,6 +101,8 @@ async function sendIn(id: string, ...words: string[]) {
 }
 const accepted = () => { for (const frame of socket.sent.filter(f => f.type === 'send'))
   socket.message({type: 'send.result', request_id: frame.request_id, delivery: 'landed', reason: 'batch_submitted'}); };
+const behind = () => (require('../../src/services/chatRuns') as typeof import('../../src/services/chatRuns'))
+  .selectChatBehind(stream.getPentacleStreamState());
 const now = (ms = 0) => ({timestamp: new Date(Date.now() + ms).toISOString()});
 
 beforeEach(async () => {
@@ -154,6 +156,61 @@ describe('the answer decides', () => {
     expect(held()).toEqual(numbers(76, 102));
     expect([earlier(), position()]).toEqual([true, 76]);
     expect(newest()).toHaveLength(1);
+  });
+
+  test.each([['in front', 300], ['not in front', 25]] as const)(
+    'the first piece reaches a row held: the new rows are there at once, not after the last piece, chat %s', async (place, limit) => {
+      if (place === 'in front') front();
+      await fill(1, 340);
+      await reconnect();
+      live(row(343));
+      await settle();
+      const request = newest()[0];
+      expect(request.limit).toBe(limit);
+      part(request, rows(336, 343));
+      await settle(0);
+      expect(held()).toEqual(numbers(1, 343));
+      expect(behind()).toBeUndefined();
+      live(row(344));
+      await settle();
+      expect(held()).toEqual(numbers(1, 344));
+      // The other pieces take 40 seconds, and nothing waits for them.
+      for (let last = 335; last > 343 - limit; last -= 8) { await settle(1000); part(request, rows(Math.max(344 - limit, last - 7), last)); }
+      end(request);
+      await settle();
+      expect(texts()).toEqual(written(1, 344));
+      expect([newest().length, position()]).toEqual([1, 1]);
+    });
+
+  test('pieces above every row held decide nothing until one reaches it', async () => {
+    front();
+    await fill(1, 40);
+    await reconnect();
+    live(row(61));
+    await settle();
+    part(newest()[0], rows(54, 61));
+    part(newest()[0], rows(46, 53));
+    await settle();
+    expect(held()).toEqual(numbers(1, 40));
+    part(newest()[0], rows(38, 45));
+    await settle(0);
+    expect(held()).toEqual(numbers(1, 61));
+  });
+
+  test.each([
+    ['an ignored piece before it', () => part(newest()[0], rows(42, 49), {stream_id: 'home:codex:other'}), {}],
+    ['another session', () => undefined, {session_generation: 'earlier'}],
+  ])('a piece that reaches a row held decides nothing after %s', async (_, first, extra) => {
+    front();
+    await fill(1, 40);
+    await reconnect();
+    live(row(49));
+    await settle();
+    first();
+    part(newest()[0], rows(34, 41), extra);
+    await settle();
+    expect(held()).toEqual(numbers(1, 40));
+    expect(behind()).toBeDefined();
   });
 
   test('nothing missed: a full answer joins and nothing leaves', async () => {
@@ -1050,8 +1107,6 @@ describe('a reader on older rows', () => {
 });
 
 describe('what the chat in front knows while it is behind', () => {
-  const behind = () => (require('../../src/services/chatRuns') as typeof import('../../src/services/chatRuns'))
-    .selectChatBehind(stream.getPentacleStreamState());
   const waiting = () => stream.countWaitingRows(stream.getPentacleStreamState(), one);
 
   test('from the drop to the decision, only for the chat in front', async () => {

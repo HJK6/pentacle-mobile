@@ -96,8 +96,10 @@ jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused }
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));
 jest.mock('../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../src/services/pentacleStream', () => ({
+  listNotifications: jest.fn(async () => []),
   usePentacleStreamActions: jest.fn(),
   usePentacleStreamSelectorWhen: jest.fn(),
+  usePentacleStreamSelector: jest.fn((selector) => selector(mockState)),
   selectPentacleConnectionSlice: jest.fn((state) => ({ connected: state.connected, connecting: state.connecting })),
   selectOptimisticQuestionAnswerIdentities: jest.fn((state) => Object.values(state.optimisticSends ?? {}).flatMap((send: any) => {
     try {
@@ -671,7 +673,9 @@ test('durable agent question renders in-chat, submits, and does not restore its 
   });
   expect(mockActions.queueOptimisticQuestionAnswer).toHaveBeenCalledWith('optimistic_question_1');
   view.rerender(<SessionScreen />);
-  expect(screen.getAllByText('Operator answered: with a canary first')).toHaveLength(1);
+  // Once saved, the answer stands in its completed card instead of the short line.
+  expect(screen.getAllByRole('button', { name: /^Answer sent, .*, with a canary first$/ })).toHaveLength(1);
+  expect(screen.queryByText('Operator answered: with a canary first')).toBeNull();
   const authoritativeRows = screen.getByTestId('transcript-list').props.data.filter(
     (item: { notificationId?: string }) => item.notificationId === 'n-question',
   );
@@ -694,7 +698,8 @@ test('durable agent question renders in-chat, submits, and does not restore its 
     } as PentacleQuestion,
   })];
   render(<SessionScreen />);
-  expect(screen.getAllByText('Operator answered: with a canary first')).toHaveLength(1);
+  expect(screen.getAllByRole('button', { name: /^Answer sent, .*, with a canary first$/ })).toHaveLength(1);
+  expect(screen.queryByText('Operator answered: with a canary first')).toBeNull();
   expect(screen.queryByTestId('question-fab')).toBeNull();
 });
 

@@ -82,6 +82,7 @@ jest.mock('../src/services/imageCapture', () => ({
 }));
 jest.mock('../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../src/services/pentacleStream', () => ({
+  listNotifications: jest.fn(async () => []),
   onComposerSaved: (_id: string, saved: () => void) => saved(),
   dropUnsavedComposer: () => false,
   usePentacleStreamActions: jest.fn(),

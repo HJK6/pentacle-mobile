@@ -339,8 +339,8 @@ describe('the thread header', () => {
   let sessions: Record<string, unknown>[];
   beforeEach(() => {
     sessions = [session];
-    selector = jest.spyOn(stream, 'usePentacleStreamSelectorWhen').mockImplementation(((enabled: boolean, select: any) =>
-      enabled ? select({ sessions, notifications: [] }) : null) as any);
+    selector = jest.spyOn(stream, 'usePentacleStreamSelectorWhen').mockImplementation(((_enabled: boolean, select: any) =>
+      select({ sessions, notifications: [] })) as any);
   });
   afterEach(() => selector.mockRestore());
   const meta = () => {
@@ -398,7 +398,8 @@ describe('the thread header', () => {
   test('a change of the lead\'s model, effort or work reaches the header', async () => {
     pane({});
     await screen.findByLabelText('Message input');
-    const same = selector.mock.calls.filter(([, , equal]) => equal?.length === 2).at(-1)![2];
+    const same = selector.mock.calls.filter(([, select, equal]) => equal?.length === 2
+      && (select as any)({ sessions, notifications: [] }) === session).at(-1)![2];
     expect(same(session, { ...session, title: 'Renamed' })).toBe(true);
     for (const change of [{ model: 'claude-opus-5-5' }, { effort: 'low' }, { working: true }])
       expect(same(session, { ...session, ...change })).toBe(false);

@@ -74,6 +74,7 @@ jest.mock('expo-clipboard', () => ({
   setStringAsync: (text: string) => mockSetStringAsync(text),
 }));
 jest.mock('../../../src/services/pentacleStream', () => ({
+  listNotifications: jest.fn(async () => []),
   onComposerSaved: (_id: string, saved: () => void) => saved(),
   dropUnsavedComposer: () => false,
   usePentacleStreamActions: jest.fn(),
@@ -796,7 +797,7 @@ test('primary input action sends composer text', async () => {
   expect(mockActions.clearDraft).toHaveBeenCalledWith('hostc:codex:one');
 });
 
-test('starting preserves the typed draft and waits for exact-stream ready before one send', async () => {
+test('an agent that still starts takes one text at once, and its harness handler waits for exact-stream ready', async () => {
   process.env.EXPO_PUBLIC_HARNESS = '1';
   mockState.sessions = [{
     ...mockState.sessions[0],
@@ -805,13 +806,16 @@ test('starting preserves the typed draft and waits for exact-stream ready before
   }];
   const rendered = render(<SessionScreen />);
   const input = screen.getByTestId('composer-input');
-  fireEvent.changeText(input, 'held until ready');
+  fireEvent.changeText(input, 'sent while it starts');
 
   expect(input.props.editable).toBe(true);
-  expect(screen.getByTestId('composer-send-button').props.accessibilityState.disabled).toBe(true);
-  fireEvent.press(screen.getByTestId('composer-send-button'));
-  expect(mockActions.sendTurn).not.toHaveBeenCalled();
-  expect(screen.getByTestId('composer-input').props.value).toBe('held until ready');
+  // The app holds the text until the session list calls the agent ready (tests/registeredChatDispatch.test.ts).
+  expect(screen.getByTestId('composer-send-button').props.accessibilityState.disabled).toBe(false);
+  await act(async () => {
+    fireEvent.press(screen.getByTestId('composer-send-button'));
+  });
+  expect(mockActions.sendTurn).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId('composer-input').props.value).toBe('');
   expect(mockRegisterSendHandler).not.toHaveBeenCalled();
 
   mockState = {
@@ -821,11 +825,6 @@ test('starting preserves the typed draft and waits for exact-stream ready before
   rendered.rerender(<SessionScreen />);
 
   await waitFor(() => expect(mockRegisterSendHandler).toHaveBeenCalled());
-  expect(screen.getByTestId('composer-input').props.value).toBe('held until ready');
-  expect(screen.getByTestId('composer-send-button').props.accessibilityState.disabled).toBe(false);
-  await act(async () => {
-    fireEvent.press(screen.getByTestId('composer-send-button'));
-  });
   expect(mockActions.sendTurn).toHaveBeenCalledTimes(1);
 });
 

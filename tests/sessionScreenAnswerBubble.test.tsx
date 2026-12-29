@@ -1,7 +1,7 @@
 import React from 'react';
 import { Platform, Text } from 'react-native';
 import { act, fireEvent, render, type RenderAPI } from '@testing-library/react-native';
-import { sessionQuestionProjectionItem, TranscriptRow, rowSelectionBlocks, transcriptSelectionRows } from '../app/pentacle/session/[streamId]';
+import { resolvedDurableQuestionProjections, assembleChatRows, sessionQuestionProjectionItem, TranscriptRow, rowSelectionBlocks, transcriptSelectionRows } from '../app/pentacle/session/[streamId]';
 import { buildDurableQuestionAnswerText } from '../src/services/agentQuestionNotifications';
 import { buildPentacleQuestionAnswerText } from 'pentacle-chat-core';
 import type { PentacleTranscriptItem } from 'pentacle-chat-core';
@@ -281,4 +281,109 @@ test('mounted chat user and assistant rows preserve exact long multiline bodies'
   } finally {
     Object.defineProperty(Platform, 'OS', { configurable: true, value: originalOS });
   }
+});
+
+const historyRecord = {
+  notification_id: 'saved-decision', producer: 'agent_question.v1', state: 'answered',
+  title: 'Choose a route', body: 'Choose one', resolved_at: '2026-10-27T05:47:08.081Z',
+  question: {
+    question_id: 'route', producer_stream_id: 'alpha:example', response_mode: 'single_choice', state: 'answered',
+    options: [{ label: 'Route A', value: 'first', description: 'Shorter' }, { label: 'Route B', value: 'second' }],
+    card: { v: 1, kind: 'decision', recommended: 'first', blocks: [{ type: 'text', text: 'Two routes' }],
+      blocks_after: [{ type: 'text', label: 'Why A', text: 'Less walking' }] },
+    answer: { selections: ['second'], note: 'One\nTwo' },
+  },
+};
+
+test('a reloaded decision opens read-only at the saved choice, even with a different recommendation', () => {
+  const authoritative = resolvedDurableQuestionProjections(JSON.parse(JSON.stringify(historyRecord)));
+  const rows = assembleChatRows({ authoritative, events: [] });
+  expect(rows).toHaveLength(1);
+  const view = render(<TranscriptRow item={rows[0]} chrome={chrome} />);
+  const heading = () => view.getByRole('button', { name: /Answer sent.*Choose a route.*Route B/i });
+  expect(heading().props.accessibilityState.expanded).toBe(false);
+  expect(view.queryByText(/Route A/)).toBeNull();
+  expect(view.getByText('Route B')).toBeTruthy();
+  fireEvent.press(heading());
+  expect(heading().props.accessibilityState.expanded).toBe(true);
+  expect(view.getByLabelText('Route A, Recommended, Shorter')).toBeTruthy();
+  expect(view.getByLabelText('Route B, Selected')).toBeTruthy();
+  for (const text of ['Two routes', 'Shorter', 'Route B', 'Less walking', /One\s+Two/]) {
+    expect(view.getByText(text)).toBeTruthy();
+  }
+  expect(view.queryAllByRole('button')).toHaveLength(1);
+  expect(view.queryAllByRole('radio')).toHaveLength(0);
+  fireEvent.press(heading());
+  expect(view.queryByText(/Route A/)).toBeNull();
+});
+
+test('a confirmed spend answer replaces the local row and the echoed answer on reconnect', () => {
+  const record = { ...historyRecord, title: 'Buy this?', question: { ...historyRecord.question,
+    options: [{ label: 'Approve', value: 'approve' }, { label: 'Don’t buy', value: 'decline' }],
+    card: { v: 1, kind: 'approval', subkind: 'spend', recommended: 'approve',
+      blocks: [{ type: 'amount', value: '$10', caption: 'Once' }] },
+    answer: { selections: ['decline'] },
+  } };
+  const authoritative = resolvedDurableQuestionProjections(JSON.parse(JSON.stringify(record)));
+  const projection = { ...authoritative[0], pending: true, source: 'durable' as const, attemptId: 1 };
+  const projections = { [projection.key]: projection };
+  const [pending] = assembleChatRows({ projections });
+  const view = render(<TranscriptRow item={pending} chrome={chrome} />);
+  expect(view.queryByText('Answer sent')).toBeNull();
+  const echo = { ...pending, id: 'echo', notificationId: record.notification_id, eventCase: 'agent-question-answer' as const };
+  for (const feed of [{ projections, authoritative, events: [echo] }, { authoritative }, { authoritative, events: [echo] }]) {
+    const rows = assembleChatRows(feed);
+    expect(rows).toHaveLength(1);
+    view.rerender(<TranscriptRow item={rows[0]} chrome={chrome} />);
+    fireEvent.press(view.getByRole('button', { name: /Answer sent.*SPEND.*Don’t buy/ }));
+    expect(view.getByLabelText('Don’t buy, Selected')).toBeTruthy();
+    expect(view.getByLabelText('Approve, Recommended')).toBeTruthy();
+    expect(view.getByText('$10')).toBeTruthy();
+    fireEvent.press(view.getByRole('button'));
+  }
+});
+
+test('multiple choices, custom text and a saved note survive expansion', () => {
+  const record = { ...historyRecord, question: { ...historyRecord.question, response_mode: 'multi_choice',
+    answer: { selections: ['first', 'second'], custom_text: 'Third\nroute', note: 'Keep\nboth' } } };
+  const authoritative = resolvedDurableQuestionProjections(JSON.parse(JSON.stringify(record)));
+  const [row] = assembleChatRows({ authoritative });
+  const view = render(<TranscriptRow item={row} chrome={chrome} />);
+  expect(view.getByText(/Third\s+route/)).toBeTruthy();
+  fireEvent.press(view.getByRole('button'));
+  expect(view.getAllByLabelText(/Selected/)).toHaveLength(2);
+  expect(view.getByText(/Third\s+route/)).toBeTruthy();
+  expect(view.getByText(/Keep\s+both/)).toBeTruthy();
+});
+
+test('secret, failed, skipped and unsettled answers cannot be completed cards', () => {
+  for (const change of [{ state: 'open' }, { client_resolution_pending: true }, { client_resolution_error: 'failed' },
+    { question: { ...historyRecord.question, card: { kind: 'input', subkind: 'secret' } } },
+    { question: { ...historyRecord.question, answer: { text: 'Skipped by operator' } } }]) {
+    expect(resolvedDurableQuestionProjections(JSON.parse(JSON.stringify({ ...historyRecord, ...change })))).toEqual([]);
+  }
+});
+
+test('a thread only reopens the full answer for the exact visible question identity', () => {
+  const entry = { author: 'operator', happened_at: historyRecord.resolved_at, opening_words: 'Route B', detail: '',
+    subject_kind: 'answer', subject_stream: '', entry_kind: 'answer', subject_id: 'route',
+    pointer: { question_id: 'route', notification_id: historyRecord.notification_id },
+    full_text: true, text: 'Route B', source_missing: false };
+  const threadAnswers = new Map([[historyRecord.notification_id, JSON.parse(JSON.stringify(historyRecord))]]);
+  const row = (change = {}) => assembleChatRows({ threadAnswers, ledger: { messages: [],
+    pages: [{ type: 'thread_ledger.timeline.ok', entries: [{ ...entry, ...change }], next_key: null }] } })[0];
+  expect(row().completed?.answer.selectedIndices).toEqual([2]);
+  for (const change of [{ source_missing: true }, { full_text: false }, { subject_id: 'other' }]) {
+    expect(row(change)?.completed).toBeUndefined();
+  }
+});
+
+test('an old answer with no original title or options keeps only its known text', () => {
+  const record = { ...historyRecord, title: '', question: { ...historyRecord.question, options: undefined,
+    card: undefined, answer: { custom_text: 'Known reply' } } };
+  const authoritative = resolvedDurableQuestionProjections(JSON.parse(JSON.stringify(record)));
+  const [row] = assembleChatRows({ authoritative });
+  expect(row.completed).toBeUndefined();
+  expect(row.text).toContain('Known reply');
+  expect(row.text).not.toMatch(/Acknowledge|Answer sent/);
 });

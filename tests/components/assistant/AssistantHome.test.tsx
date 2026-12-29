@@ -75,6 +75,7 @@ jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockIsFocused
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: mockBottomInset, left: 0, right: 0, top: 0 }) }));
 jest.mock('../../../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../../../src/services/pentacleStream', () => ({
+  listNotifications: jest.fn(async () => []),
   onComposerSaved: (_id: string, saved: () => void) => saved(),
   dropUnsavedComposer: () => false,
   // The row of open threads has its own tests. Its list never answers here, so only history reads are counted.

@@ -32,6 +32,17 @@ test.each(['named', 'quoted'])('%s reply paints the tint on the full text contai
   }
 });
 
+test('an answer to a message without words shows the thread name alone', async () => {
+  const parent = { streamId:'home', messageId:'photo', daemonSeq:1 };
+  render(<OriginContext.Provider value={{labels:new Map(), open:jest.fn(), quote:jest.fn(), reply:jest.fn()}}>
+    <ThreadOriginRow origin={{direction:'from', threadId:'music', title:'Music composer', handover:true, parent}}><Text>Use navy.</Text></ThreadOriginRow>
+  </OriginContext.Provider>);
+  expect(screen.getByText('Music composer')).toBeTruthy();
+  expect(screen.queryByText(/[“”]|undefined|Original/)).toBeNull();
+  expect(screen.getByLabelText('Open Music composer')).toBeTruthy();
+  expect(screen.queryByLabelText(/^Show original/)).toBeNull();
+});
+
 test('a held message shows the lead state after the thread name in the same row', async () => {
   const label = { id:'music', title:'Music composer', mark:'M1 5L9 2', color:'#55cfe7', writable:false };
   const row = (duty?: { threadId:string; state:'waiting'|'working'|'acknowledged'|'answered' }) =>

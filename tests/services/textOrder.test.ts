@@ -262,15 +262,15 @@ describe('the first text does not go out in its turn', () => {
     expect(order()).toEqual([first, second, third, 'a last one']);
     j.cleanup();
   });
-  test('a text in a thread chat waits, then its connection is replaced: it says so, Retry sends it once', async () => {
+  test('a text in a thread chat waits, then its connection is replaced: it goes out once by itself', async () => {
     const j = await connect(sessions);
     const release = holdSave(first);
     tap(j.stream, first, threadChat); const id = tap(j.stream, second, threadChat, {registration:binding}); await flush();
     await lose(); await goodConnection();
     await release();
     const row = () => rows(j.stream).find(item => item.optimistic_id === id);
-    expect([order(), row()?.status]).toEqual([[first], 'failed']);
-    void j.stream.retryOptimisticSend(id).catch(() => undefined); await flush();
+    expect([order(), row()?.status]).toEqual([[first], 'queued']);
+    await pass(1000);
     const {request_id} = latest().frames('thread_ledger.thread.show').at(-1)!;
     latest().message({...show, lead, chat:lead, lead_qualifies:true, request_id}); await flush();
     await staysAt([first, second]);

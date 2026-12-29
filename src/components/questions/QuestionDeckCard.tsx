@@ -1,4 +1,4 @@
-import { questionSnoozeSupported } from 'pentacle-chat-core';
+import { questionSnoozeSupported, type SavedQuestionAnswer } from 'pentacle-chat-core';
 import { QUESTION_SKIP_TEXT } from 'pentacle-chat-core';
 import HeaderVoiceMic from '../voice/HeaderVoiceMic';
 import { useVoiceSurface } from '../../services/voicePresentation';
@@ -28,13 +28,15 @@ import {
   type MobileQuestionAnswer,
   type MobileQuestionEntry,
   type MobileQuestionDraft,
+  type MobileQuestionItem,
 } from '../MobileQuestions';
 import Starfield from '../Starfield';
 import DeckDots from './DeckDots';
 import QuestionLaterAction from './QuestionLaterAction';
 import LaterQuestionGroup from './LaterQuestionGroup';
 import { questionSourceText, selectQuestionDeck, type QuestionDeckEntry } from './questionSelectors';
-import { useAssistantIdentity } from '../../services/assistantIdentity';
+import { getHostMachineName, getHostTheme } from '../../config/local';
+import { useAssistantIdentity, ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import QuestionSourceMark from './QuestionSourceMark';
 import { questionSourceLane } from './questionSourceLane';
 import { questionCardStore, laneQuestionCardStore, useQuestionCardField, useQuestionCardVisibility } from './questionCardStore';
@@ -43,14 +45,14 @@ import { FALLBACK_ERROR, RESULT_HOLD_MS, useAnswerSend, type AnswerSendReport } 
 import { consumeDesignAnswerReturn } from './designAnswerReturn';
 import VoiceAnswerBar, { VoicePageLabel } from './voice/VoiceAnswerBar';
 import { useVoiceAnswers, type RemovalGuardNavigation } from './voice/useVoiceAnswers';
-import TypedCardBody from './typed/TypedCardBody';
+import TypedCardBody, { SavedCardBody } from './typed/TypedCardBody';
 import { PlanReader } from './typed/PlanReader';
 import { usePlanReview } from './typed/usePlanReview';
 import { ReportCard, ReportButtons, type ReviewControls } from './typed/ReportReview';
 import { useReportReview, type ReportDecision } from './typed/useReportReview';
 import { typedOptions } from './typed/typedAnswer';
 import TypedFooter from './typed/TypedFooter';
-import { KindIcon } from './typed/TypedIcons';
+import { KindIcon, CheckIcon, ChevronRightIcon } from './typed/TypedIcons';
 import { isSecretQuestion, typedCardOf } from './typed/typedAnswer';
 import { secretCardOf, secretValues, useAppState, useSecretEntry } from './typed/secretEntry';
 import type { LaterState } from './typed/LaterChips';
@@ -60,6 +62,74 @@ import { designDashboardHref } from '../../features/dashboards/designEmbed';
 
 const TOAST_MS = 2200;
 const KIND_NAMES: Record<string, string> = { approval: 'Approval', decision: 'Decision', action: 'Action', input: 'Input', check: 'Check', review: 'Review' };
+
+function kindTitle(card: ReturnType<typeof typedCardOf>) {
+  if (!card) return 'QUESTION';
+  return [KIND_NAMES[card.kind], card.kind === 'review' && !card.report ? 'Design' : card.subkind].filter(Boolean).join(' · ').toUpperCase();
+}
+
+function QuestionHeading({ current, assistant, accent, sourceText, counter, voiceAccessory }: {
+  current: Pick<QuestionDeckEntry, 'streamId' | 'isAssistant' | 'machineName' | 'question'>;
+  assistant: ReturnType<typeof useAssistantIdentity>; accent: string; sourceText: string;
+  counter: string; voiceAccessory?: React.ReactNode;
+}) {
+  const typedCard = typedCardOf(current.question);
+  return (
+    <>
+      <QuestionSourceMark streamId={current.streamId} isAssistant={current.isAssistant} assistantSigil={assistant.sigilKind} machineName={current.machineName} accent={accent} size={32} />
+      <View style={styles.headerCopy}>
+        <View style={styles.titleRow}>
+          {typedCard ? (
+            <View testID="questions-kind" style={styles.kindLine}>
+              <KindIcon kind={typedCard.kind} subkind={typedCard.subkind} color={accent} />
+              <Text testID="questions-counter" numberOfLines={voiceAccessory === undefined ? undefined : 1} style={[styles.counter, { color: accent }, { flexShrink: 1 }]}>
+                {kindTitle(typedCard)}
+              </Text>
+            </View>
+          ) : <Text testID="questions-counter" numberOfLines={1} style={[styles.counter, { color: accent }, { flexShrink: 1 }]}>{counter}</Text>}
+          {typedCard || voiceAccessory === undefined ? null : <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View>}
+        </View>
+        <View style={styles.titleRow}>
+          <Text testID="questions-subtitle" numberOfLines={1} style={[styles.subtitle, { flexShrink: 1 }]}>
+            {typedCard?.kind === 'review' && typedCard.design ? `${sourceText} · ${typedCard.design.label}` : sourceText}
+          </Text>
+          {/* A typed card keeps its whole kind line: the mic moves down beside the source. */}
+          {typedCard && voiceAccessory !== undefined ? <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View> : null}
+        </View>
+      </View>
+    </>
+  );
+}
+
+export type CompletedQuestion = { streamId: string; question: MobileQuestionItem; answer: SavedQuestionAnswer };
+
+export function CompletedQuestionCard({ streamId, question, answer }: CompletedQuestion) {
+  const [expanded, setExpanded] = useState(false);
+  const assistant = useAssistantIdentity();
+  const host = streamId.split(':')[0];
+  const sessionTitle = usePentacleStreamSelector(state => {
+    const session = state.sessions.find(item => item.stream_id === streamId);
+    return session?.title || session?.display_name || session?.session_name || '';
+  });
+  const current = { streamId, question, machineName: getHostMachineName(host), isAssistant: streamId === ASSISTANT_STREAM_ID };
+  const sourceText = current.isAssistant ? assistant.name : [getHostTheme(host).label || host, sessionTitle].filter(Boolean).join(' · ');
+  const selected = question.options.filter(option => answer.selectedIndices.includes(option.index)).map(option => option.label);
+  const label = ['Answer sent', kindTitle(typedCardOf(question)), sourceText, question.header, ...selected, answer.text].filter(Boolean).join(', ');
+  const accent = Tokens.palette.green;
+  return (
+    <View style={[styles.card, { borderColor: `${accent}88`, backgroundColor: Tokens.palette.ink }]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded }} aria-expanded={expanded}
+        onPress={() => setExpanded(value => !value)} style={[styles.header, { paddingTop: 13, borderBottomColor: `${accent}33` }]}>
+        <QuestionHeading current={current} assistant={assistant} accent={accent} sourceText={sourceText} counter="QUESTION" />
+        <View style={styles.sent}><CheckIcon color={accent} /><Text style={styles.sentText}>Answer sent</Text></View>
+        <View style={{ transform: [{ rotate: expanded ? '-90deg' : '90deg' }] }}><ChevronRightIcon color={Tokens.palette.muted} /></View>
+      </Pressable>
+      <View style={styles.completedBody}>
+        <SavedCardBody question={question} answer={answer} expanded={expanded} accent={accent} />
+      </View>
+    </View>
+  );
+}
 
 type LegacyError = { actionId: string; streamId: string; title: string };
 
@@ -568,28 +638,8 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
     <Animated.View testID={embedded ? "question-deck-card" : "questions-overlay"} accessibilityViewIsModal={!embedded} style={[styles.root, embedded && styles.card, embedded && { borderColor: `${accent}88` }]}>
       {embedded ? null : <Starfield />}
       <View style={[styles.header, { paddingTop: topPad, borderBottomColor: `${accent}33` }, onLaneDismiss && { borderBottomWidth: 0 }]}>
-        <QuestionSourceMark streamId={current.streamId} isAssistant={current.isAssistant} assistantSigil={assistant.sigilKind} machineName={current.machineName} accent={accent} size={32} />
-        <View style={styles.headerCopy}>
-          <View style={styles.titleRow}>
-            {typedCard ? (
-              <View testID="questions-kind" style={styles.kindLine}>
-                <KindIcon kind={typedCard.kind} subkind={typedCard.subkind} color={accent} />
-                <Text testID="questions-counter" numberOfLines={1} style={[styles.counter, { color: accent }, { flexShrink: 1 }]}>
-                  {[KIND_NAMES[typedCard.kind], typedCard.kind === 'review' && !report ? 'Design' : typedCard.subkind ? typedCard.subkind[0].toUpperCase() + typedCard.subkind.slice(1) : '']
-                    .filter(Boolean).join(' · ').toUpperCase()}
-                </Text>
-              </View>
-            ) : <Text testID="questions-counter" numberOfLines={1} style={[styles.counter, { color: accent }, { flexShrink: 1 }]}>{`QUESTION ${index + 1} / ${total}`}</Text>}
-            {typedCard || secretQuestion ? null : <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View>}
-          </View>
-          <View style={styles.titleRow}>
-            <Text testID="questions-subtitle" numberOfLines={1} style={[styles.subtitle, { flexShrink: 1 }]}>
-              {typedCard?.kind === 'review' && typedCard.design ? `${sourceText} · ${typedCard.design.label}` : sourceText}
-            </Text>
-            {/* A typed card keeps its whole kind line: the mic moves down beside the source. */}
-            {typedCard && !currentSecret ? <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View> : null}
-          </View>
-        </View>
+        <QuestionHeading current={current} assistant={assistant} accent={accent} sourceText={sourceText}
+          counter={`QUESTION ${index + 1} / ${total}`} voiceAccessory={(typedCard ? currentSecret : secretQuestion) ? undefined : voiceAccessory} />
         {embedded || current.isAssistant ? null : (
           <Pressable
             testID="questions-see-chat"
@@ -794,6 +844,9 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
 const styles = themedStyles(() => ({
   secretMask: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 10, backgroundColor: Tokens.palette.ink },
   card: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4, overflow: 'hidden' },
+  sent: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  sentText: { fontFamily: Fonts.rajdhani.semiBold, fontSize: 14, color: Tokens.palette.text },
+  completedBody: { paddingHorizontal: 16, paddingTop: 19, paddingBottom: 17 },
   cardBody: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
   cardScroll: { maxHeight: 330 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },

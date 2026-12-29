@@ -2673,7 +2673,8 @@ function armPendingRequestTimeout(requestId: string, pending: PendingRequest) {
     // The background question read leaves socket liveness to the watchdog.
     // The account read is advisory: a daemon that predates it never answers, and that must not
     // cost the operator their connection. The same holds for the check-in marks.
-    if (sendStillPending || pending.requestPrefix === 'prompt-list' || pending.requestPrefix === 'prompt-list-notifications'
+    if (sendStillPending || pending.requestPrefix === 'notification-lookup'
+      || pending.requestPrefix === 'prompt-list' || pending.requestPrefix === 'prompt-list-notifications'
       || pending.requestPrefix === 'account-status' || pending.requestPrefix === STATUS_LOG_READ
       || pending.requestPrefix === ORIGIN_REFRESH || pending.requestPrefix === 'thread-rpc:assistant.owed.checkins') return;
     if (pending.socket.readyState === WebSocket.OPEN) {
@@ -3470,6 +3471,24 @@ function decideChat(streamId: string, oldest = -Infinity, held = Infinity) {
   }
   numberNewestReads(streamId);
   noteChatBehind();
+}
+
+// Pieces come newest first. Once they reach a row held nothing is missing between, so the new rows do not wait for the
+// older pieces behind.
+function decideByPieces(streamId: string, pending: PendingRequest) {
+  const rows = pending.streamEvents ?? [];
+  if (pending.streamEventsHadResumeCursor || !rows.length || !chatRun(streamId).undecided || refusedAnswer(pending, rows, streamId)) return;
+  const numbers = rows.map((event) => event.daemon_seq);
+  const position = streamEventsResumeBeforeByStream.get(streamId);
+  // Without a limit only pieces that reach the run join it.
+  if (judgeNewestAnswer(chatRun(streamId), position,
+    { oldest: Math.min(...numbers), newest: Math.max(...numbers), count: numbers.length }, undefined) !== 'merge') return;
+  // Rows below the position come with the end of the answer, which moves it.
+  const taken = onceEach(rows).filter((event) => event.daemon_seq >= (position ?? -Infinity));
+  applyRequestStreamEvents(rowsBeyondHeld(streamId, historyRows(taken, pending.assistantOrigins)), 'request_stream_events.chunk', false);
+  noteTakenRows(taken);
+  decideChat(streamId);
+  emit();
 }
 
 // Nothing hides new rows for long: without an answer they are shown, and the older ones wait behind Load earlier.
@@ -4432,7 +4451,14 @@ function dispatchOfflineQueuedSends(generation: number, photos?: Map<string, Out
     if (optimistic.origin_generation !== undefined && sendInventoryGeneration !== generation) continue;
     if (isHomeReply(optimistic) && homeReplyGate() === 'wait') continue;
     const session = state.sessions.find((item) => item.stream_id === optimistic.stream_id);
-    if (!session) continue;
+    if (!session) {
+      // The agent of a thread is gone from the list. The words wait for a tap that gives them to the present one.
+      if (registeredSends.has(optimisticId) && sendInventoryGeneration === generation) {
+        queuedOptimisticDispatchRequests.delete(optimisticId);
+        markOptimisticFailed(optimisticId, chatRegistrationError('chat_agent_changed'));
+      }
+      continue;
+    }
     void dispatchHeldSend(optimisticId, session, optimistic.attachments).catch(() => {
       // An intervening transport cut leaves this never-confirmed row pending
       // for the next reconnect rather than manufacturing a delivery failure.
@@ -6514,6 +6540,7 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
     }
     refreshPendingRequestTimeout(message.request_id);
     pending.streamEvents = [...(pending.streamEvents || []), ...events];
+    decideByPieces(token.streamId, pending);
     return;
   }
 
@@ -7398,7 +7425,8 @@ function sendCommand<T>(
   if (inFlight) return inFlight as Promise<T>;
   const streamId = row?.stream_id ?? String(payload.stream_id ?? `${payload.host}:${payload.session_name}`);
   const line = `${scopeGeneration}:${streamId}`;
-  let turn = savedTextsReadFor === scopeGeneration || !outboxRestore ? takeSendTurn(line) : undefined;
+  // A text whose agent is checked again still has the turn of its tap.
+  let turn = keptTurns.get(request_id) ?? (savedTextsReadFor === scopeGeneration || !outboxRestore ? takeSendTurn(line) : undefined);
   const checkAccount = () => {
     if (scopeGeneration !== voiceScopeGeneration || outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope))
       throw voiceError('auth_needed');
@@ -7421,8 +7449,10 @@ function sendCommand<T>(
       streamId, originGeneration, registration, draftRevision, replacesTextId:bound?.replacesTextId,
       // The write may reach the service before the process can record its reply.
       ...((draftRevision || bound?.replacesTextId) && serviceAccepted() && {checkReceipt:true as const}),
-      // A crash during the registration check must leave Retry, never a reconnect dispatch.
-      ...(registration && certainlyUnsent(options.optimisticId!) && {error: chatRegistrationError('chat_agent_unknown'), unsent: true as const}),
+      // Never written yet. After a restart it goes out by itself too, and only after the check of the thread's agent.
+      // A reply from another chat was addressed by hand. It waits for Retry instead.
+      ...(registration && certainlyUnsent(options.optimisticId!) && {unsent: true as const,
+        ...(bound?.current && {error: chatRegistrationError('chat_agent_unknown')})}),
       ...(offlineReply && {error: HOME_REPLY_REFUSED, unsent:true as const}),
       frame: { ...payload, request_id },
     }, outboxScope).catch((error) => {
@@ -7451,7 +7481,11 @@ function sendCommand<T>(
     return sendCommandOnSocket<T>(payload, requestPrefix, { ...options, requestId: request_id, registration, threadAccess: access,
       onSocketSent: (...sent) => { turn?.over(); options.onSocketSent?.(...sent); } });
   })().finally(() => {
-    turn?.over();
+    if (turn && checkedAgain.delete(request_id)) keepTurn(request_id, turn);
+    else {
+      keptTurns.delete(request_id);
+      turn?.over();
+    }
     outboxTextWork.delete(key);
   });
   outboxTextWork.set(key, work);
@@ -7488,9 +7522,9 @@ function sendCommandOnSocket<T>(
       });
       if (socket !== ws || !serviceAccepted()) throw new Error(NOT_CONNECTED);
     }
+    const access = options.threadAccess ?? threadAccess(registration.threadId);
+    const text = !/^(voice-send|photo)-/.test(options.requestId ?? '');
     try {
-      const access = options.threadAccess ?? threadAccess(registration.threadId);
-      const text = !/^(voice-send|photo)-/.test(options.requestId ?? '');
       if (text) {
         const checked = await orderedDestination(registeredDraftKey(registration), () => verifyChatRegistration(registration, access));
         const bound = registeredSends.get(optimisticId);
@@ -7510,10 +7544,22 @@ function sendCommandOnSocket<T>(
         || payload.session_name !== target.session_name || payload.optimistic_id !== optimisticId)
         throw registrationFailure('chat_agent_changed');
     } catch (error) {
-      const bound = registeredSends.get(optimisticId);
+      const bound = registeredSends.get(optimisticId), addressed = !!bound?.current;
       if (bound) bound.current = undefined;
       const current = state.optimisticSends?.[optimisticId];
       if (current && !isVoiceOwnedSend(current) && isDelivered(current)) return true as T;
+      // Nobody has refused the thread or named another agent, there was only no answer. Nothing was written, so the row
+      // keeps Sending and the check is made again.
+      if (text && !addressed && scope === voiceScopeGeneration && current?.request_id === options.requestId && current?.status === 'queued'
+        && certainlyUnsent(optimisticId) && (error as { code?: string })?.code !== 'chat_agent_changed' && (access.current() || !access.sameScope())) {
+        composerSaved(optimisticId);
+        queuedOptimisticDispatchRequests.add(optimisticId);
+        checkAgentAgain(optimisticId, current.request_id);
+        // Without a connection nothing is written, and the next one sends every text in the order of the taps.
+        if (voiceTransportSnapshot().ready) checkedAgain.add(current.request_id);
+        throw new Error(NOT_CONNECTED);
+      }
+      failedAgentChecks.delete(optimisticId);
       if (scope === voiceScopeGeneration && current && current.request_id === options.requestId
         && !isVoiceOwnedSend(current) && ['queued', 'dispatched'].includes(current.status)) {
         queuedOptimisticDispatchRequests.delete(optimisticId);
@@ -7521,6 +7567,7 @@ function sendCommandOnSocket<T>(
       }
       throw error;
     }
+    failedAgentChecks.delete(optimisticId);
     if (registeredSends.get(optimisticId)?.current) {
       const bound = registeredSends.get(optimisticId)!;
       bound.current = undefined;
@@ -7529,6 +7576,30 @@ function sendCommandOnSocket<T>(
     return write(expectedChatSupported
       ? { ...payload, expected_chat: { thread_id: registration.threadId, generation: registration.generation } } : payload);
   }
+}
+
+const failedAgentChecks = new Map<string, number>();
+// Requests whose attempt just ended with a check to be made again, and the turns they keep meanwhile. The later texts of
+// the same chat wait behind them, no longer than any turn lasts.
+const checkedAgain = new Set<string>();
+const keptTurns = new Map<string, ReturnType<typeof takeSendTurn>>();
+function keepTurn(request: string, turn: ReturnType<typeof takeSendTurn>) {
+  keptTurns.set(request, turn);
+  void turn.ended.then(() => { if (keptTurns.get(request) === turn) keptTurns.delete(request); });
+}
+// On a connection that stands. A new one sends every queued text itself.
+function checkAgentAgain(id: string, request: string) {
+  const failures = (failedAgentChecks.get(id) ?? 0) + 1;
+  failedAgentChecks.set(id, failures);
+  setTimeout(() => {
+    const row = state.optimisticSends?.[id];
+    const session = row && state.sessions.find((item) => item.stream_id === row.stream_id);
+    if (failedAgentChecks.get(id) !== failures) return;
+    // It was discarded or ended in another way: the next text goes on.
+    if (row?.status !== 'queued') { keptTurns.get(request)?.over(); return; }
+    if (!voiceTransportSnapshot().ready || !session) return;
+    void dispatchHeldSend(id, session, row.attachments).catch(() => undefined);
+  }, newestReadPause(failures));
 }
 
 // A text goes out by itself for 30 minutes after the last tap on it, Send or Retry.
@@ -7579,6 +7650,10 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
   const boundSend = options.optimisticId ? state.optimisticSends?.[options.optimisticId] : undefined;
   // A text stays queued until the snapshot releases it. Voice and photos have their own workers.
   if (requestPrefix === 'send' && !serviceAccepted() && !/^(voice-send|photo)-/.test(options.requestId ?? ''))
+    return Promise.reject(new Error(NOT_CONNECTED));
+  // An agent that still starts gets its text with the session list that calls it ready.
+  if (requestPrefix === 'send' && boundSend && !/^(voice-send|photo)-/.test(options.requestId ?? '')
+    && ['queued', 'starting'].includes(String(state.sessions.find(({ stream_id }) => stream_id === boundSend.stream_id)?.bootstrap_state)))
     return Promise.reject(new Error(NOT_CONNECTED));
   if (requestPrefix === 'send' && isHomeReply(payload)) {
     const gate = homeReplyGate();
@@ -11345,15 +11420,27 @@ function readOpenQuestions() {
   void sendCommand<boolean>({ type: 'prompt.list', open: true }, 'prompt-list').catch(() => undefined);
 }
 
+// Chats share one small recovery read for answers with no transcript echo.
+// Opening another chat or returning to it must not page through notifications.
+let recentAnswersGeneration = -1;
+
 export async function listNotifications(args: {
   states?: string[];
   limit?: number;
   notificationIds?: string[];
+  recentAnswers?: boolean;
 } = {}): Promise<PentacleNotification[]> {
   const payload: Record<string, unknown> = { type: 'notification.list' };
   if (args.notificationIds) {
     payload.notification_ids = args.notificationIds;
     return sendCommand<PentacleNotification[]>(payload, 'notification-lookup');
+  }
+  if (args.recentAnswers) {
+    if (recentAnswersGeneration === currentSocketGeneration) return [];
+    recentAnswersGeneration = currentSocketGeneration;
+    return sendCommand<PentacleNotification[]>({
+      ...payload, states: ['answered', 'resolved'], limit: 5,
+    }, 'notification-lookup');
   }
   if (Array.isArray(args.states)) payload.states = args.states;
   if (typeof args.limit === 'number') payload.limit = args.limit;

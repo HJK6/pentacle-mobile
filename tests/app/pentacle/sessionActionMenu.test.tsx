@@ -73,6 +73,7 @@ jest.mock('../../../src/services/pentacleAssets', () => ({
   useSessionReports: () => mockReports,
 }));
 jest.mock('../../../src/services/pentacleStream', () => ({
+  listNotifications: jest.fn(async () => []),
   usePentacleStreamActions: jest.fn(),
   usePentacleStreamSelectorWhen: jest.fn(),
   selectOptimisticQuestionAnswerIdentities: jest.fn(() => []),
