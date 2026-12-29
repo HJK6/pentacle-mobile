@@ -15,8 +15,8 @@ jest.mock('../src/services/outboxStore', () => {
 import { voiceTakeStore } from '../src/services/voiceTakeStore';
 import HeaderVoiceMic from '../src/components/voice/HeaderVoiceMic';
 import VoiceRecordingOverlay from '../src/components/voice/VoiceRecordingOverlay';
-import PersonalHome from '../src/components/personal/PersonalHome';
-import CalendarView from '../src/components/personal/CalendarView';
+import ListsRoute from '../app/pentacle/personal/lists';
+import CalendarRoute from '../app/pentacle/personal/calendar';
 import QuestionsScreen from '../src/components/questions/QuestionsScreen';
 import { twoItemQuestion } from './questions/fixtures';
 import { VOICE_SEND_PROGRESS_MS } from '../src/services/voiceSendStatus';
@@ -39,7 +39,7 @@ const mockDelete = jest.fn().mockResolvedValue(undefined);
 let mockPermissionPromise: Promise<{ granted: boolean; canAskAgain?: boolean }> | null = null;
 let mockNativeStarts = 0;
 let mockCapturedMs = 3000;
-let mockPathname = '/personal';
+let mockPathname = '/pentacle/personal/lists';
 jest.mock('../src/services/pentacleStream', () => ({
   ...require('./questions/voiceHarness').makeVoiceTransportMock(() => mockState, (...args: unknown[]) => mockTranscribe(...args), (...args: unknown[]) => mockSend(...args)),
   usePentacleStreamSelector: (selector: (state: unknown) => unknown) => selector(mockState),
@@ -65,7 +65,7 @@ beforeEach(async () => {
   mockPermissionPromise = null;
   mockNativeStarts = 0;
   mockCapturedMs = 3000;
-  mockPathname = '/personal';
+  mockPathname = '/pentacle/personal/lists';
   jest.spyOn(uuid, 'v4').mockImplementation(() => `123e4567-e89b-42d3-a456-${String(++fixtureId).padStart(12, '0')}`);
   setVoiceLifecycle({ foreground: true, unlocked: true });
   jest.useFakeTimers();
@@ -242,32 +242,32 @@ test('header freezes draft and generation before permission; cross-chat handoff 
   fireEvent.changeText(view.getByTestId('composer-input'), '');
 });
 
-test('real Personal, Calendar and Questions ownership produces exact captured-clock visits through next/back and paused chat handoff', async () => {
+test('real Lists, Calendar and Questions ownership produces exact captured-clock visits through next/back and paused chat handoff', async () => {
   mockState.sessions.push({ stream_id: ASSISTANT_STREAM_ID, host: 'hosta', session_name: 'assistant', provider: 'codex', title: 'Guide', last_event_at: '2026-10-12T00:00:00Z', online: true });
   mockState.notifications = [twoItemQuestion('hosta:origin', 'example', { a: { question_id: 'q-example-1' }, b: { question_id: 'q-example-2' } })] as any;
   mockCapturedMs = 0;
-  const tree = (page: 'personal' | 'calendar' | 'questions' | 'chat') => <><VoiceRecordingOverlay />
-    {page === 'personal' ? <PersonalHome /> : page === 'calendar' ? <CalendarView /> : page === 'questions' ? <QuestionsScreen /> : <ComposerBar {...props} streamId="hosta:other" />}
+  const tree = (page: 'lists' | 'calendar' | 'questions' | 'chat') => <><VoiceRecordingOverlay />
+    {page === 'lists' ? <ListsRoute /> : page === 'calendar' ? <CalendarRoute /> : page === 'questions' ? <QuestionsScreen /> : <ComposerBar {...props} streamId="hosta:other" />}
   </>;
-  const view = render(tree('personal'));
+  const view = render(tree('lists'));
   try {
     await act(async () => fireEvent.press(view.getByTestId('header-voice-mic')));
     const recordingId = voiceRecorder.snapshot()!.recordingId;
     expect(voiceRecorder.snapshot()?.streamId).toBe(ASSISTANT_STREAM_ID);
-    mockCapturedMs = 3100; mockPathname = '/personal/calendar';
+    mockCapturedMs = 3100; mockPathname = '/pentacle/personal/calendar';
     view.rerender(tree('calendar'));
     mockCapturedMs = 7200;
     view.rerender(tree('questions'));
     mockCapturedMs = 11000;
     fireEvent.press(view.getByTestId('questions-next'));
     const fourVisits = [
-      { offset_ms: 0, page_id: 'personal', title: 'Personal' },
+      { offset_ms: 0, page_id: 'lists', title: 'Lists' },
       { offset_ms: 3100, page_id: 'calendar', title: 'Calendar' },
       { offset_ms: 7200, page_id: 'questions', title: 'Questions', question_id: 'q-example-1' },
       { offset_ms: 11000, page_id: 'questions', title: 'Questions', question_id: 'q-example-2' },
     ];
     expect(voiceRecorder.snapshot()?.context_v1).toEqual({ visits: fourVisits });
-    expect(Buffer.byteLength(JSON.stringify({ visits: fourVisits }), 'utf8')).toBe(306);
+    expect(Buffer.byteLength(JSON.stringify({ visits: fourVisits }), 'utf8')).toBe(300);
     mockCapturedMs = 12000;
     await act(async () => voiceRecorder.pause('background'));
     view.rerender(tree('chat'));
