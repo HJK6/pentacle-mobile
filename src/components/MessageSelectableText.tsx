@@ -11,6 +11,9 @@ export const MessageTextRow = createContext('message');
 // (rowSelectionBlocks). Absent outside the transcript, where text has no order.
 export type MessageSelectionOrderValue = { rowPosition: number; blockPositions: ReadonlyMap<string, number> };
 export const MessageSelectionOrder = createContext<MessageSelectionOrderValue | null>(null);
+// Set around messages that take no touch. Their text needs no selection, and it stands at its full height in
+// the first frame: the native view reports its own height only after that.
+export const MessageTextStill = createContext(false);
 type InlineStyles = Partial<Record<'strong' | 'em' | 'code' | 'link', StyleProp<TextStyle>>>;
 
 type Props = {
@@ -116,6 +119,36 @@ export function estimatedRunsHeight(runs: MessageTextRun[]): number {
   return height || 22;
 }
 
+// The runs of a message as the native view draws them, one text for each paragraph that has its own spacing or indent.
+function StillText({ runs, style, testID, onNaturalWidth }: { runs: MessageTextRun[]; style: StyleProp<ViewStyle>; testID?: string; onNaturalWidth?: (width: number) => void }) {
+  const spaced = runs.some((run) => run.spacingBefore || run.spacingAfter || run.headIndent);
+  const paragraphs = runs.reduce<MessageTextRun[][]>((all, run) => {
+    all[all.length - 1].push(run);
+    if (spaced && run.text.endsWith('\n')) all.push([]);
+    return all;
+  }, [[]]).filter((paragraph) => paragraph.length);
+  // The runs have the font scale already.
+  const draw = (paragraph: MessageTextRun[], own?: TextStyle) => <Text allowFontScaling={false}
+    style={[{ lineHeight: paragraph[0]?.lineHeight, fontSize: paragraph[0]?.fontSize, textAlign: paragraph[0]?.alignment as TextStyle['textAlign'] }, own]}
+    onTextLayout={onNaturalWidth && (({ nativeEvent: { lines } }) => onNaturalWidth(Math.ceil(lines.reduce((sum, line) => sum + line.width, 0))))}>
+    {paragraph.map((run, index) => <Text key={index} allowFontScaling={false} style={{ fontFamily: run.fontFamily, fontSize: run.fontSize, lineHeight: run.lineHeight, color: run.color,
+      backgroundColor: run.backgroundColor, fontStyle: run.italic ? 'italic' : 'normal', textDecorationLine: run.underline ? 'underline' : 'none' }}>
+      {spaced && index === paragraph.length - 1 ? run.text.replace(/\n$/, paragraph.length > 1 ? '' : ' ') : run.text}
+    </Text>)}
+  </Text>;
+  return <View testID={testID} style={style}>
+    {paragraphs.map((paragraph, index) => {
+      const [first] = paragraph;
+      const marker = !!first.tabStop && first.text.endsWith('\t');
+      return <View key={index} style={{ flexDirection: 'row', marginTop: first.spacingBefore, marginBottom: first.spacingAfter,
+        paddingLeft: marker ? 0 : first.firstLineHeadIndent }}>
+        {marker ? draw([{ ...first, text: first.text.slice(0, -1) }], { width: first.headIndent }) : null}
+        {draw(marker ? paragraph.slice(1) : paragraph, { flex: 1 })}
+      </View>;
+    })}
+  </View>;
+}
+
 // The transcript's selection host on iOS; elsewhere the children alone.
 export function TranscriptSelectionHost({ style, children, clearRequest, onExtendedSelection, onExtendedSelectionCopy }: Pick<SelectionHostNativeProps, 'clearRequest' | 'onExtendedSelection' | 'onExtendedSelectionCopy'> & {
   style?: StyleProp<ViewStyle>; children?: React.ReactNode;
@@ -137,6 +170,7 @@ function nativeMessageText(): React.ComponentType<MessageTextNativeProps> {
 export default function MessageSelectableText({ children, nodes, runs: groupRuns, style, inlineStyles, testID, blockId, onNaturalWidth, shrinkToFit = false, fallbackSelectable = true }: Props) {
   const rowId = useContext(MessageTextRow);
   const order = useContext(MessageSelectionOrder);
+  const still = useContext(MessageTextStill);
   const blockPosition = blockId === undefined ? undefined : order?.blockPositions.get(blockId);
   const { fontScale } = useWindowDimensions();
   const localId = useId();
@@ -153,8 +187,10 @@ export default function MessageSelectableText({ children, nodes, runs: groupRuns
       {children}
     </Text>
   );
-  const NativeText = nativeMessageText();
   const base = StyleSheet.flatten(style) ?? {};
+  if (still) return <StillText runs={runs} testID={testID} onNaturalWidth={onNaturalWidth}
+    style={[style, { minHeight: (base.lineHeight ?? 22) * fontScale, alignSelf: 'stretch' }]} />;
+  const NativeText = nativeMessageText();
   // Changed text keeps the last measured height of this identity until it is measured
   // again; the estimate is used only when it is larger.
   const measured = measurement?.identity === identity ? measurement : undefined;

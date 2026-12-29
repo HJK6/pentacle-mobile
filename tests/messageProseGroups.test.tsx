@@ -7,7 +7,7 @@ import { router } from 'expo-router';
 import { parseInline } from 'pentacle-chat-core';
 
 import { assistantProseRuns, assistantRenderUnits, FormattedAssistantText, TranscriptRow } from '../app/pentacle/session/[streamId]';
-import MessageSelectableText, { MessageTextRow, proseGroupRuns } from '../src/components/MessageSelectableText';
+import MessageSelectableText, { MessageTextRow, MessageTextStill, proseGroupRuns } from '../src/components/MessageSelectableText';
 import { CROSS_BLOCK_SELECTION_TEXT } from '../src/harness/screenshotFixtures';
 
 jest.mock('expo-router', () => ({ router: { push: jest.fn() } }));
@@ -243,6 +243,29 @@ describe('rendered rows', () => {
     .filter(node => { const style = StyleSheet.flatten(node.props.style); return style?.flexDirection === 'row' && style?.gap === 7; });
   const markers = (view: ReturnType<typeof render>) => view.UNSAFE_queryAllByType(Text)
     .filter(node => node.props.children === '◦' && node.props.selectable === false);
+
+  test('text that takes no touch has the paragraphs, spacing, indents and scaled sizes of the native view', () => {
+    const { fontScale } = Dimensions.get('window');
+    expect(fontScale).toBeGreaterThan(1);
+    const runs = runsOf('Intro one\nIntro two\n\n## Title\n\n- first item\n- second item\n\nEnd', fontScale);
+    const view = render(<MessageTextStill.Provider value><MessageSelectableText testID="still" runs={runs} style={{ lineHeight: 22 }} /></MessageTextStill.Provider>);
+    const shown = paragraphs(runs);
+    const rows = React.Children.toArray(view.getByTestId('still').props.children) as React.ReactElement<any>[];
+    expect(rows).toHaveLength(shown.length);
+    rows.forEach((row, index) => {
+      const { run } = shown[index], style = StyleSheet.flatten(row.props.style);
+      const marker = run.tabStop && run.text.endsWith('\t');
+      expect([style.marginTop ?? 0, style.marginBottom ?? 0, style.paddingLeft ?? 0])
+        .toEqual([run.spacingBefore ?? 0, run.spacingAfter ?? 0, marker ? 0 : run.firstLineHeadIndent ?? 0]);
+      const texts = view.UNSAFE_getAllByType(Text).filter(({ parent }) => { let node = parent; while (node && node.props !== row.props) node = node.parent; return !!node; });
+      expect(texts.map(({ props }) => typeof props.children === 'string' ? props.children : '').join('')).toBe(shown[index].text.replace(/[\n\t]/g, ''));
+      // The sizes hold the font scale already.
+      for (const { props } of texts) {
+        expect(props.allowFontScaling).toBe(false);
+        expect(StyleSheet.flatten(props.style).lineHeight).toBe(run.lineHeight);
+      }
+    });
+  });
 
   test('on iOS the paragraph and list are one native view whose identity keeps the message-text prefix', () => {
     const view = render(<TranscriptRow item={item(CROSS_BLOCK_SELECTION_TEXT)} chrome={chrome} />);

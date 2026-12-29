@@ -3,7 +3,7 @@ import { agent, entry, home, homeSession, mockDisk, mockKeychain, envelope, open
 import React from 'react';
 // Without its own cleanup, which waits on timers that this suite replaces.
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react-native/pure';
-import { Text } from 'react-native';
+import { StyleSheet, Text } from 'react-native';
 import { carriesText } from './helpers/carriesText';
 import { flush } from './helpers/outboxTransport';
 
@@ -49,10 +49,10 @@ const show = async (path: 'threads' | 'assistant') => {
 };
 /** Saved messages carry no line about their age or the connection. */
 const STATE_LINE = /^Saved .*\d:\d\d|Loading newer messages|Not connected/;
-/** The words of the saved messages: an agent's as iOS draws them, the person's own as text. */
-const savedWords = () => { const view = screen.queryByTestId('saved-chat'); return view ? [
-  ...within(view).UNSAFE_queryAllByType('MessageTextNativeBoundary' as any).flatMap(({ props }) => props.runs.map((run: { text: string }) => run.text)),
-  ...within(view).UNSAFE_queryAllByType(Text).map(({ props }) => props.children)].join('') : ''; };
+/** The words of the saved messages. */
+const savedTexts = () => { const view = screen.queryByTestId('saved-chat');
+  return view ? within(view).UNSAFE_queryAllByType(Text).filter(({ props }) => typeof props.children === 'string') : []; };
+const savedWords = () => savedTexts().map(({ props }) => props.children).join('');
 const step = (work: () => unknown) => act(async () => { await work(); await flush(); });
 /** The service answers every ledger read of this socket from now on. */
 function serve(answers: Record<string, (frame: any) => object | undefined>) {
@@ -101,6 +101,39 @@ test('saved messages look like the live ones from the first frame, and nothing o
   expect(read.props.accessibilityLabel).toMatch(/The gate is open at .*(AM|PM)/);
 });
 
+// The native text view tells its height only after it is on the screen. Until then its row had one line for each
+// paragraph, and the end of a long message was cut.
+test('a saved message has no guessed height: its text is laid out with the row, in the look of the live one', async () => {
+  const long = 'The kettle is on the left shelf and two chairs still need felt. '.repeat(12).trim();
+  app.end();
+  app = await open([homeSession()], [saidAtHome(1, `## Plan\n\n${long}\n\n- first **step** with [a link](https://example.com/step)\n- second step\n\n\`\`\`\nnpm test\n\`\`\``)]);
+  app.turn('background');
+  app.end();
+  phone.state = 'active';
+  app = await open();
+  await show('assistant');
+  const saved = within(screen.getByTestId('saved-chat'));
+  expect(saved.UNSAFE_queryAllByType('MessageTextNativeBoundary' as any).length).toBe(0);
+  const styleOf = (words: string) => { const found = savedTexts().filter(({ props }) => props.children === words); expect(found.length).toBe(1); return found[0]; };
+  for (const words of ['Plan', long, 'step', 'a link', 'second step', 'npm test']) {
+    for (let node = styleOf(words); node && node.props.testID !== 'saved-message'; node = node.parent!) {
+      const { height, maxHeight } = StyleSheet.flatten(node.props.style) ?? {};
+      expect([words, height, maxHeight]).toEqual([words, undefined, undefined]);
+      expect(node.props.numberOfLines).toBeUndefined();
+    }
+  }
+  const look = (words: string) => StyleSheet.flatten(styleOf(words).props.style);
+  expect(look('a link').textDecorationLine).toBe('underline');
+  expect(look('step').fontFamily).not.toBe(look('second step').fontFamily);
+  expect(look('Plan').fontSize).toBeGreaterThan(look(long).fontSize);
+  // Both list items start at the same indent, beside their marks.
+  const marks = savedTexts().filter(({ props }) => props.children === '◦');
+  expect(marks.length).toBe(2);
+  const widths = marks.map(mark => { let node = mark.parent; while (node && !StyleSheet.flatten(node.props.style)?.width) node = node.parent; return StyleSheet.flatten(node!.props.style).width; });
+  expect(widths[0]).toBeGreaterThan(0);
+  expect(widths[1]).toBe(widths[0]);
+});
+
 test('a screen reader hears code as written and finds no button or link in a saved message', async () => {
   app.end();
   app = await open([homeSession()], [saidAtHome(1, 'Edited a.ts\nnew line'), saidAtHome(2, 'See [the page](https://example.com/page).\n\n```diff\n- old\n+ new\n```')]);
@@ -116,8 +149,8 @@ test('a screen reader hears code as written and finds no button or link in a sav
   expect(saved.getByTestId('file-action-header', { includeHiddenElements: true })).toBeTruthy();
   expect(saved.queryByTestId('file-action-header', { includeHiddenElements: false })).toBeNull();
   for (const row of saved.getAllByTestId('saved-message')) expect(within(row).queryByRole('button', { includeHiddenElements: false })).toBeNull();
-  const words = saved.UNSAFE_getAllByType('MessageTextNativeBoundary' as any);
-  expect(words.length).toBeGreaterThan(0);
+  const words = savedTexts().filter(({ props }) => /See |the page|new/.test(props.children));
+  expect(words.length).toBeGreaterThan(2);
   for (let { parent: node } of words) {
     while (node && !(node.props.accessibilityElementsHidden && node.props.importantForAccessibility === 'no-hide-descendants')) node = node.parent;
     expect(node).toBeTruthy();
