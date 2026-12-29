@@ -4493,17 +4493,19 @@ describe('ordinary desk thread reading and sending', () => {
       } finally { drawn.mockRestore(); }
     });
 
-    test('a failed list read after a tap on a chip shows the saved list with its alert, and its row still opens the thread', async () => {
+    test('selected read recovery keeps the requested link while the first list read retries', async () => {
       await home();
       holdBrowse = true;
       fireEvent.press(screen.getByTestId('latest-thread-' + thread_id));
       expect(listed()).toEqual(THREAD);
       await act(async () => { for (const { request_id } of frames(browse)) socket.message({ type: browse + '.error', error_code: 'internal_error', request_id }); });
       await tick(3000);
-      expect(listed()).toEqual(LIST);
-      expect(screen.getByText('Threads unavailable')).toBeTruthy();
-      expect(screen.queryByLabelText('Opening thread')).toBeNull();
-      fireEvent.press(screen.getByTestId('thread-list-row-' + thread_id));
+      expect(listed()).toEqual(THREAD);
+      expect(screen.queryByText('Threads unavailable')).toBeNull();
+      const reads = frames(browse).length;
+      holdBrowse = false;
+      await tick(15_000);
+      expect(frames(browse).length).toBeGreaterThan(reads);
       await screen.findByTestId('thread-transcript-shell');
     });
 
@@ -8443,6 +8445,128 @@ describe('ordinary desk thread reading and sending', () => {
     expect(historyFrames().at(-1)?.after_key).toEqual(cursor(opened));
     expect(rows().map(row => row.text)).toEqual([answer.text, question.text, old.text]);
     expect(latest()).toBeTruthy();
+  });
+
+  describe('selected read recovery', () => {
+    test('type through a slow failure, send once after retry, reopen by link and lose access', async () => {
+      await openPlanner();
+      holdNextShow = true;
+      await tick(15_000);
+      expect(heldShowFrame?.thread_id).toBe(thread_id);
+      fireEvent.changeText(input(), 'Started');
+      await tick(3000);
+      fireEvent.changeText(input(), 'Started while waiting');
+      await act(async () => socket.message({ type: detail + '.error', request_id: heldShowFrame!.request_id,
+        error_code: 'temporarily_unavailable' }));
+      expect(screen.getByText('Planner response')).toBeTruthy();
+      expect(input().props.value).toBe('Started while waiting');
+      expect(sendButton()).toBeEnabled();
+      await filed();
+      expect(input().props.value).toBe('Started while waiting');
+      expect(frames(append)).toHaveLength(0);
+      fireEvent.press(sendButton());
+      await waitFor(() => expect(frames(append)).toHaveLength(1));
+      const sent = frames(append)[0];
+      expect(sent).toMatchObject({ thread_id, input: 'Started while waiting' });
+      timeline = asPage([entry(4, String(sent.input), String(sent.request_id)), ...timeline.entries]);
+      await cleanupAsync();
+      mockRouteParams = { threadId: thread_id };
+      render(<ThreadRoute />);
+      await waitFor(() => expect(input().props.editable).toBe(true));
+      expect(screen.getAllByText('Started while waiting')).toHaveLength(1);
+      fireEvent.changeText(input(), 'Private on this account');
+      show = { type: detail + '.error', error_code: 'thread_ledger_unauthorized' };
+      await tick(15_000);
+      expect(screen.getByText('Thread unavailable')).toBeTruthy();
+      expect(screen.queryByTestId('transcript-list')).toBeNull();
+      expect(screen.queryByTestId('composer-input')).toBeNull();
+      expect(frames(append)).toHaveLength(1);
+    });
+
+    test('a missed local binding keeps the authorized conversation and retries', async () => {
+      const bind = jest.spyOn(stream, 'createThreadSendBinding').mockRejectedValueOnce(new Error('Thread authorization changed'));
+      try {
+        render(<ThreadsScreen initialThreadId={thread_id} />);
+        await screen.findByText('Planner response');
+        expect(screen.queryByText('Thread unavailable')).toBeNull();
+        expect(input().props.editable).toBe(false);
+        await tick(60_000);
+        await waitFor(() => expect(input().props.editable).toBe(true));
+        expect(screen.queryByText('Thread unavailable')).toBeNull();
+        expect(frames(append)).toHaveLength(0);
+      } finally { bind.mockRestore(); }
+    });
+
+    test.each(['show', 'timeline'])('a failed %s refresh keeps the transcript, draft and send target', async part => {
+      await openPlanner();
+      const transcript = screen.getByTestId('transcript-list');
+      const before = rows();
+      fireEvent.changeText(input(), 'Still here');
+      const good = show;
+      if (part === 'show') show = { type: detail + '.error', error_code: 'thread_ledger_source_unavailable' };
+      else {
+        show = { ...show, revision: 'newer' };
+        timeline = { type: history + '.error', error_code: 'thread_request_failed' };
+      }
+      await tick(15_000);
+      expect(screen.queryByText('Thread unavailable')).toBeNull();
+      expect(screen.getByTestId('transcript-list')).toBe(transcript);
+      expect(rows()).toEqual(before);
+      expect(input().props.value).toBe('Still here');
+      expect(sendButton()).toBeEnabled();
+      fireEvent.press(sendButton());
+      await waitFor(() => expect(frames(append)).toHaveLength(1));
+      expect(frames(append)[0]).toMatchObject({ thread_id, input: 'Still here' });
+      show = { ...good, revision: 'recovered' };
+      timeline = { ...asPage([reply(4, 'Caught up')]), has_more: false };
+      await tick(15_000);
+      await screen.findByText('Caught up');
+      expect(frames(append)).toHaveLength(1);
+    });
+
+    test.each(['show', 'timeline', 'timeout'])('a slow open keeps loading and retries %s without another tap', async part => {
+      const good = show, page = timeline;
+      if (part === 'show') show = { type: detail + '.error', error_code: 'thread_review_busy' };
+      else timeline = part === 'timeout' ? undefined : { type: history + '.error', error_code: 'internal_error' };
+      render(<ThreadsScreen />);
+      fireEvent.press(await screen.findByLabelText('Open ' + planner));
+      await tick(part === 'timeout' ? 30_100 : 15_100);
+      expect(screen.queryByText('Thread unavailable')).toBeNull();
+      expect(screen.getByLabelText('Opening thread')).toBeTruthy();
+      expect(screen.queryByTestId('composer-input')).toBeNull();
+      show = good;
+      timeline = page;
+      if (part === 'timeout') {
+        // A real command timeout retires this socket. The new one must resume the same open.
+        await tick(30_000);
+        expect(ThreadSocket.instances.at(-1)).not.toBe(socket);
+        await act(async () => welcome());
+      } else await tick(15_000);
+      await screen.findByText('Planner response');
+      expect(input().props.editable).toBe(true);
+      expect(frames(append)).toHaveLength(0);
+    });
+
+    test('a reconnect keeps the draft through a missed check and sends only after revalidation', async () => {
+      await openPlanner();
+      fireEvent.changeText(input(), 'My unfinished message');
+      await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('My unfinished message'));
+      const good = show;
+      await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+      show = { type: detail + '.error', error_code: 'thread_ledger_source_unavailable' };
+      await act(async () => welcome());
+      expect(screen.queryByText('Thread unavailable')).toBeNull();
+      expect(screen.getByText('Planner response')).toBeTruthy();
+      expect(input().props.value).toBe('My unfinished message');
+      expect(sendButton()).toBeDisabled();
+      show = good;
+      await tick(15_000);
+      await waitFor(() => expect(sendButton()).toBeEnabled());
+      expect(input().props.value).toBe('My unfinished message');
+      expect(frames(append)).toHaveLength(0);
+      fireEvent.press(sendButton());
+      await waitFor(() => expect(frames(append)).toHaveLength(1));
+    });
   });
 
   test.each([false, true])('holds the verified reading window through a slow or failed refresh (lead active %s)', async active => {

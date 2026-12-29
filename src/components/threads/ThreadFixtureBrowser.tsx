@@ -217,9 +217,9 @@ function timelinePage(value: unknown, id: string) {
 }
 
 function transientReadFailure(error: unknown) {
-  return error instanceof Error && (['Pentacle command timed out', 'Pentacle stream disconnected',
-    'Pentacle stream is not connected', 'Thread authorization changed'].includes(error.message)
-    || ['internal_error', 'thread_ledger_unavailable'].includes((error as { code?: string }).code ?? ''));
+  // A missed RPC, even with an unfamiliar service error, says nothing about access.
+  // Local identity and page validation failures still retire the invalid window.
+  return !threadReadAccessDenied(error) && !(error instanceof Error && error.message === 'Thread unavailable');
 }
 
 
@@ -408,8 +408,8 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         onShow?.(threadId, permitted);
       } catch (error) {
         if (pageRead.current === opening ? isCurrent(version) : isShowCurrent(version, token)) {
-          // A lost answer leaves the kept or saved messages. The next check asks again.
-          if ((active.current?.show || savedThreads.chat(threadId)) && transientReadFailure(error)) { reads.acceptShow(threadId, token); return; }
+          // Leave the opening view or the saved conversation in place for the next check.
+          if (transientReadFailure(error)) { reads.acceptShow(threadId, token); return; }
           rejectRead(threadId, threadReadAccessDenied(error));
           onReadFailure?.(threadId);
         }
@@ -583,7 +583,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         reads.acceptShow(id, token);
         setLinkedRefresh(undefined);
         // The first page still runs on the permission it was given.
-        if ((active.current?.show || paging() || savedThreads.chat(id)) && transientReadFailure(error)) return;
+        if (transientReadFailure(error)) return;
         handlers.current.rejectRead(id, threadReadAccessDenied(error));
         handlers.current.onReadFailure?.(id);
       } finally {
@@ -702,7 +702,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         if (isCurrent(version)) {
           reads.acceptShow(id, token);
           const latest = active.current;
-          if ((latest?.show || savedThreads.chat(id)) && transientReadFailure(error)) {
+          if (transientReadFailure(error)) {
             if (latest?.show && (replace || permission !== proven.current)) {
               const pages = ownPages(latest, false);
               if (pages !== latest.pages) setRead({ ...latest, pages, needsWhole: true, earlierRequest: undefined });
