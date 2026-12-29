@@ -205,12 +205,12 @@ function normalizeRecent(value: unknown): WorkLaneRecent[] | undefined {
     if (!raw || typeof raw.at !== 'string' || !nullableTimestamp(raw.at) || typeof raw.spec_id !== 'string'
       || !['note', 'checks', 'done', 'blocked'].includes(String(raw.kind))) return undefined;
     if (raw.text !== undefined && !nullableString(raw.text)) return undefined;
-    if (raw.count !== undefined && !count(raw.count)) return undefined;
+    if (raw.count !== undefined && !count(raw.count) || raw.waived !== undefined && !count(raw.waived)) return undefined;
     if (raw.kind === 'note' && typeof raw.text !== 'string') return undefined;
     if (raw.kind === 'checks' && !count(raw.count)) return undefined;
     result.push({ at: raw.at, spec_id: raw.spec_id, kind: raw.kind as WorkLaneRecent['kind'],
       ...(nullableString(raw.text) ? { text: raw.text } : {}),
-      ...(count(raw.count) ? { count: raw.count } : {}) });
+      ...(count(raw.count) ? { count: raw.count } : {}), ...(count(raw.waived) ? { waived: raw.waived } : {}) });
   }
   return result;
 }
@@ -295,6 +295,10 @@ function normalizeMember(value: unknown): WorkLaneMember | null {
   const dispositions = ['open', 'done', 'waived', 'tracked', 'parked'];
   if (Array.isArray(raw.criteria) && raw.criteria.every(c => obj(c) && typeof c.title === 'string' && dispositions.includes(c.disposition)))
     member.criteria = raw.criteria.map(c => ({ title: c.title, disposition: c.disposition }));
+  const checks = obj(raw.checks);
+  if (checks && count(checks.passed) && count(checks.waived) && count(checks.tracked) && count(checks.parked) && count(checks.open))
+    member.checks = { passed: checks.passed, waived: checks.waived, tracked: checks.tracked, parked: checks.parked, open: checks.open };
+  if (raw.acceptance_error && typeof raw.acceptance_error === 'string') member.acceptance_error = raw.acceptance_error;
   if (Array.isArray(raw.transitions) && raw.transitions.every(t => obj(t) && typeof t.status === 'string' && typeof t.at === 'string'))
     member.transitions = raw.transitions.map(t => ({ status: t.status, at: t.at }));
   const lead = obj(raw.lead_seat);

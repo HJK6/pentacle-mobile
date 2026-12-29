@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, Text, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import {
-  derivedDefaultGoal, laneSliceCount, laneSliceGroups, laneSliceStateLine, readableAge, readableDay, readableHomeCounts, readableItemHours, readableItemKind, readableItemOrder, readableItemStage, readableLaneClass,
+  derivedDefaultGoal, laneSliceCount, laneSliceGroups, laneSliceStateLine, readableAge, readableCheckEvent, readableChecks, readableDay, readableHomeCounts, readableItemHours, readableItemKind, readableItemOrder, readableItemStage, readableLaneClass,
   projectDotAt, readableLastActivity, readableMapLanes, readableLaneEntries, readableLaneSections, readableLaneWord, readableQueuedLine,
   readableRoad, readableSeatCount, readableSentence, readableTrouble, readableUnassigned, readableWaiting, readableWaitDetails,
   type GoalClass, type ItemKind, type LaneClass, type LaneSlice, type LaneSlices, type RoadStop, type WorkLane, type WorkLaneFeedRow, type WorkLaneMember, type WorkLaneRecent, type WorkLanesInventory,
@@ -141,7 +141,7 @@ function Recent({ entries, members }: { entries?: WorkLaneRecent[]; members: Wor
   if (!entries?.length) return null;
   return <><Section name="Recent" />{entries.map((entry, index) => {
     const member = members.find(m => m.spec_id === entry.spec_id);
-    const text = entry.kind === 'note' ? entry.text : entry.kind === 'checks' ? `${entry.count ?? 0} checks passed` : entry.kind === 'done' ? member ? `✓ ${memberTitle(member)}` : null : entry.text ? `Blocked · ${entry.text}` : 'Blocked';
+    const text = entry.kind === 'note' ? entry.text : entry.kind === 'checks' ? readableCheckEvent(entry) : entry.kind === 'done' ? member ? `✓ ${memberTitle(member)}` : null : entry.text ? `Blocked · ${entry.text}` : 'Blocked';
     if (!text) return null;
     return <Text key={`${entry.at}-${entry.spec_id}-${index}`} style={{ ...body, paddingVertical: 4 }}>{text}{readableAge(entry.at) ? ` · ${readableAge(entry.at)}` : ''}</Text>;
   })}</>;
@@ -447,13 +447,13 @@ function GoalScreen({ lane, stop, members, complete, show, goalShow, active, fee
 }
 
 /* ---------- item ---------- */
-function ItemScreen({ member, members, crumb, onQuestion, onBack, onClose, onHero, heroHidden }: {
-  member: WorkLaneMember; members: WorkLaneMember[]; crumb: string; onQuestion(): void; onBack(): void; onClose?(): void; onHero(b: Box): void; heroHidden: boolean;
+function ItemScreen({ member, members, loading, crumb, onQuestion, onBack, onClose, onHero, heroHidden }: {
+  member: WorkLaneMember; members: WorkLaneMember[]; loading: boolean; crumb: string; onQuestion(): void; onBack(): void; onClose?(): void; onHero(b: Box): void; heroHidden: boolean;
 }) {
   const [passedOpen, setPassedOpen] = useState(false);
   const kind = readableItemKind(member), yellow = yellowKind(kind), trouble = readableTrouble(member), seats = readableSeatCount(member);
-  const meta = [member.worked?.active_h != null ? `${member.worked.active_h.toFixed(1)}h worked` : null, seats ?? readableUnassigned(member)].filter(Boolean).join(' · '), hours = readableItemHours(member);
-  const open = (member.criteria ?? []).filter(c => c.disposition === 'open'), passed = (member.criteria ?? []).filter(c => c.disposition === 'done');
+  const checks = readableChecks(member, loading), hours = readableItemHours(member);
+  const meta = [member.worked?.active_h != null ? `${member.worked.active_h.toFixed(1)}h worked` : null, seats ?? readableUnassigned(member), checks?.total ? null : hours].filter(Boolean).join(' · ');
   const stage = readableItemStage(member);
   const wait = readableWaitDetails(member);
   const sub = kind === 'done' ? [stage?.toLowerCase(), readableDay(member.progress_at)].filter(Boolean).join(' ') : ago(member.progress_at);
@@ -469,13 +469,18 @@ function ItemScreen({ member, members, crumb, onQuestion, onBack, onClose, onHer
       <View testID="readable-spec">
         {member.summary_line ? <Text style={{ ...body, fontSize: 16, lineHeight: 21, color: p.text, marginTop: 14 }}>{member.summary_line}</Text> : null}
         <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center', marginTop: 14 }}>{stage ? <Text style={{ ...label, color: stageTone, borderWidth: 1, borderColor: stageTone, borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2 }}>{stage}</Text> : null}{meta ? <Text style={mono}>{meta}</Text> : null}</View>
-        {member.ac_total != null && member.ac_checked != null ? <RoadBar testID="spec-bar" done={member.ac_checked} total={member.ac_total} hatch={blocked} label={` checks${hours ? ` · ${hours}` : ''}`} /> : null}
+        {checks?.total ? <RoadBar testID="spec-bar" done={checks.done} total={checks.total} hatch={blocked} label={` checks resolved${hours ? ` · ${hours}` : ''}`} /> : null}
+        {checks?.summary ? <Text testID="spec-results" style={{ ...mono, marginTop: 8 }}>{checks.summary}</Text> : null}
+        {checks?.warning ? <Text testID="spec-unverified" style={{ ...body, color: p.yellow, marginTop: 8 }}>{checks.warning}</Text> : null}
         {trouble.length ? <Text style={{ ...body, color: p.yellow, marginTop: 8 }}>{trouble.join(' · ')}</Text> : null}
         {hasQuestion(member) ? <Pressable testID="spec-open-question" accessibilityRole="button" onPress={onQuestion} style={{ paddingVertical: 14 }}><Text style={{ ...titleStyle, color: p.yellow }}>●  {member.open_questions?.count} open {member.open_questions?.count === 1 ? 'question' : 'questions'}  ›</Text></Pressable> : null}
         {([['now', 'Now', member.status_line], ['latest', 'Latest', latest], ['waiting', 'Waiting', wait.waiting], ['review', 'Review', wait.waitReturned], ['blocked', 'Reason', member.status === 'blocked' ? member.blocked_line : null], ['unblocks', 'Unblocks', member.unblocks?.map(x => x.title).join(', ')], ['next', 'Next', wait.next], ['shipped', 'Shipped', member.shipped ? String(member.shipped.report_id ?? 'Verified') : null]] as const).map(([key, name, value]) => value ? <View key={key} testID={key === 'waiting' || key === 'review' || key === 'shipped' ? `spec-fact-${key}` : undefined} style={{ marginTop: 14, flexDirection: 'row', gap: 12 }}><Text style={{ ...label, width: 80, color: (key === 'blocked' && !readableWaiting(member)) || key === 'review' ? p.yellow : p.green }}>{name}</Text><Text style={{ ...body, flex: 1, color: p.text }}>{value}</Text></View> : null)}
-        {member.ac_total ? <><Section name="Checks left" count={open.length} tone={p.green} />{open.map((c, i) => <Text key={i} style={{ ...body, color: p.text, paddingVertical: 6 }}>○  {c.title}</Text>)}
-          {passed.length ? passedOpen ? passed.map((c, i) => <Text key={i} style={{ ...body, color: p.muted, paddingVertical: 6 }}>✓  {c.title}</Text>)
-            : <Fold id="spec-passed-open" text={`Show ${passed.length} passed`} onPress={() => setPassedOpen(true)} /> : null}</> : null}
+        {checks ? <>{checks.groups.map(group => <React.Fragment key={group.key}>
+          <Section name={group.name} count={group.count ?? undefined} tone={group.key !== 'open' ? p.muted : checks.warning ? p.yellow : p.green} />
+          {group.titles.map((title, i) => <Text key={i} style={{ ...body, color: group.key === 'open' ? p.text : p.muted, paddingVertical: 6 }}>{`${group.mark}  ${title}`}</Text>)}</React.Fragment>)}
+          {checks.passed.length ? passedOpen ? checks.passed.map((title, i) => <Text key={i} style={{ ...body, color: p.muted, paddingVertical: 6 }}>✓  {title}</Text>)
+            : <Fold id="spec-passed-open" text={`Show ${checks.passed.length} passed`} onPress={() => setPassedOpen(true)} /> : null}
+          {checks.notice ? <Text testID="spec-checks-notice" style={{ ...mono, marginTop: 12 }}>{checks.notice}</Text> : null}</> : null}
         <Recent entries={member.recent} members={members} />
       </View>
     </ScrollView>
@@ -595,7 +600,7 @@ export default function ReadableLanes({ lanes, inventory, assistantName, connect
       show={show} goalShow={goalShow} active={live} feed={feed} shown={shown} onOpen={open} {...chrome} /> : laneScreen(() => {});
     const item = data?.members.find(m => m.spec_id === entry.memberId);
     if (!item) return null;
-    return <ItemScreen member={item} members={data!.members} crumb={stop?.goal.title ?? selected.lane.title} {...chrome}
+    return <ItemScreen member={item} members={data!.members} loading={show.loading} crumb={stop?.goal.title ?? selected.lane.title} {...chrome}
       onQuestion={() => {
         setDismissed(d => { const next = new Set(d); next.delete(selected.lane.lane_id); return next; });
         laneQuestionCardStore(selected.lane.lane_id).show(); stack.backTo(stack.layers.findIndex(l => l.value.kind === 'lane') + 1);

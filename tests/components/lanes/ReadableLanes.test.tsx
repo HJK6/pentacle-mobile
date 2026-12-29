@@ -17,6 +17,7 @@ import { selectLaneCardViewModels } from '../../../src/services/workLanes';
 import { readableLanesFixture, SLICED_LANE_ID } from '../../../src/harness/readableLanesFixture';
 import { readScreenshotWorkLaneShow, seedScreenshotWorkLaneShows } from '../../../src/harness/workLaneShows';
 import { p } from '../../../src/components/lanes/LaneAtoms';
+import itemCheckCases from '../../../pentacle-chat-core/tests/fixtures/item-check-cases.json';
 import itemStatusCases from '../../../pentacle-chat-core/tests/fixtures/item-status-cases.json';
 
 beforeEach(() => jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true));
@@ -155,7 +156,7 @@ test('full fixture renders blocked facts and recent entries while ordinary specs
   expect(view.getByText('the review window')).toBeTruthy();
   fireEvent.press(row);
   expect(view.getByText('the review window')).toBeTruthy();
-  expect(view.getByText(/2 checks passed/)).toBeTruthy();
+  expect(view.getByText(/2 checks resolved/)).toBeTruthy();
   fireEvent.press(view.getByLabelText('Back'));
   fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_4'));
   expect(view.queryByText(/review rounds/)).toBeNull();
@@ -484,12 +485,13 @@ test('a seat-only inventory change refreshes an open item', async () => {
   expect(within(view.getByTestId('readable-spec')).queryByText(/No agent assigned/)).toBeNull();
 });
 
+const texts = (node: ReturnType<ReturnType<typeof render>['getByText']>): string => node.children.map(child => typeof child === 'string' ? child : texts(child)).join('');
 /** One item on its goal screen. `set` sends a newer inventory row over the held detail. */
 async function itemScreen(fields: Record<string, unknown>, goalClass = 'm') {
   const fixture = readableLanesFixture();
   const lane = fixture.inventory.lanes.find(l => l.lane_id === 'sample-lane-4')!;
   const show = fixture.shows[lane.lane_id];
-  const { lead_seat, seats, seats_total, expected_wait, external, open_questions, ...base } = show.members.find(m => m.spec_id === 'spec_sample__flow_1')!;
+  const { lead_seat, seats, seats_total, expected_wait, external, open_questions, criteria, checks, ...base } = show.members.find(m => m.spec_id === 'spec_sample__flow_1')!;
   const row = { ...base, terminal: null, ...fields } as typeof show.members[number];
   lane.goal_classes = goalClass + lane.goal_classes!.slice(1);
   Object.assign(show, { members: [row], projection: { ...lane, members: [row], members_total: 1 } });
@@ -534,6 +536,33 @@ test('hours left go when an open item screen sees the item finish, and a reopene
   expect(text()).toMatch(/<1h left/);
   await set({ estimate: { p25: 1, p75: 4, median: 2, as_of: null, provisional: false }, ...at(4) });
   expect(text()).toMatch(/~2h left/);
+});
+
+test.each(itemCheckCases)('checks, $name: the bar, the results and the list agree', async ({ member, shown }) => {
+  const { view } = await itemScreen({ recent: [], estimate: null, ...member });
+  fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_1'));
+  const detail = within(view.getByTestId('readable-spec'));
+  const text = (id: string) => { const node = detail.queryByTestId(id); return node ? texts(node) : null; };
+  if (shown.passed.length) fireEvent.press(detail.getByText(`Show ${shown.passed.length} passed`));
+  const groups: Array<[string, number | null, string[]]> = [], passed: string[] = [];
+  for (const node of detail.getAllByText(/./)) {
+    const line = texts(node);
+    if (String(node.props.testID ?? '').startsWith('readable-section-')) { const [name, count] = line.split(' · '); groups.push([name, count === undefined ? null : Number(count), []]); }
+    else if (line.startsWith('✓  ')) passed.push(line.slice(3));
+    else if (/^[○→‖–]  /.test(line)) groups[groups.length - 1][2].push(line);
+  }
+  expect({ bar: text('spec-bar-label'), summary: text('spec-results'), warning: text('spec-unverified'), notice: text('spec-checks-notice'), groups, passed })
+    .toEqual({ bar: member.ac_total ? `${member.ac_checked}/${member.ac_total} checks resolved` : null, ...shown });
+});
+
+test('hours left stand beside the stage when an item has no checks bar', async () => {
+  for (const none of [{ ac_checked: 0, ac_total: 0, criteria: [] }, { ac_checked: null, ac_total: null, criteria: [], acceptance_error: 'repeated' }]) {
+    const { view } = await itemScreen({ status: 'in_progress', recent: [], estimate: { p25: 0, p75: 1, median: 0.5, as_of: null, provisional: false }, ...none });
+    fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_1'));
+    expect(within(view.getByTestId('readable-spec')).queryByTestId('spec-bar')).toBeNull();
+    expect(texts(view.getByTestId('readable-spec'))).toMatch(/<1h left/);
+    view.unmount();
+  }
 });
 
 test('done lane is absent from the open board', () => {
