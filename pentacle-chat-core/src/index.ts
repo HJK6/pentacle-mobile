@@ -17,7 +17,7 @@ export * from './services/messageSummary';
 export * from './services/threadFactLabels';
 export * from './services/threadFilings';
 export * from './services/pentacleChatModel';
-export { decodeThreadOrigin, type ThreadOrigin } from './services/threadOrigins';
+export { decodeThreadOrigin, threadOriginSequence, type ThreadOrigin } from './services/threadOrigins';
 export { MESSAGE_DUTY_LABELS, applyPentacleMessageDuty, resolveMessageDuty } from './services/messageDuty';
 export * from './services/workLanes';
 export * from './services/laneIcons';

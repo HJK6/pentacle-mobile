@@ -1269,3 +1269,65 @@ test.each([false, true])('overlapping older, newest and refresh answers keep tex
     expect(labels()).toEqual([undefined, named(b), undefined]);
   }
 });
+
+// An optimistic row stays mounted when its exact server echo arrives. Filing
+// happens later and need not produce a new chat event or an answer.
+async function ownInput() {
+  const bare = user(10, '');
+  const id = stream.appendOptimisticUserMessage(primary, bare.text);
+  const echo = {...bare, timestamp:new Date().toISOString(), optimistic_id:id, message_id:id};
+  live(echo);
+  await jest.advanceTimersByTimeAsync(500);
+  expect(loaded()).toMatchObject([{messageId:id, correlatedDaemonSeq:10}]);
+  expect(labels()).toEqual([undefined]);
+  return {...echo, raw:{...user(10).raw}};
+}
+
+test('filing tags the visible own input before an answer, with both links and no extra message', async () => {
+  const input = await ownInput();
+  const count = reads().length;
+  notice({affected_seqs:[10]});
+  expect(reads()).toHaveLength(count + 1);
+  expect(latest()).toMatchObject({before_daemon_seq:11, limit:1});
+  reply(latest(), [input]);
+  expect(labels()).toEqual([forThread(a)]);
+  await jest.advanceTimersByTimeAsync(0);
+  const both = {...input, raw:{assistant_composite:true,
+    thread_origin:{direction:'for', thread_ids:[a,b], sent_thread_ids:[a]}}};
+  notice({affected_seqs:[10]});
+  reply(latest(), [both]);
+  expect(labels()).toEqual([{direction:'for', threadIds:[a,b], sentThreadIds:[a]}]);
+  expect(loaded()[0].id).toBe(input.optimistic_id);
+});
+
+test('a retained input acquires its label on reopening and a complete empty refresh removes it', async () => {
+  const input = await ownInput();
+  await fetchPage([input], 'focused-refetch');
+  expect(labels()).toEqual([forThread(a)]);
+  changed();
+  expect(latest()).toMatchObject({before_daemon_seq:11, limit:1});
+  reply(latest(), []);
+  expect(labels()).toEqual([undefined]);
+});
+
+test('an older read cannot restore a withdrawn own label or quote, even under another destination', async () => {
+  const input = await ownInput();
+  const post = {...answer, timestamp:new Date().toISOString(), reply_to_message_id:input.message_id, raw:{...answer.raw, thread_origin:{
+    ...answer.raw.thread_origin, parent:{...answer.raw.thread_origin.parent, message_id:input.message_id}}}};
+  await fetchPage([input, post]);
+  expect(labels()).toEqual([forThread(a), expect.objectContaining({parent:expect.objectContaining({daemonSeq:10})})]);
+  changed();
+  const older = latest();
+  notice({affected_thread_id:a});
+  expect(labels()).toEqual([undefined, undefined]);
+  reply(older, [{...input, raw:user(10,b).raw}, post]);
+  expect(labels()).toEqual([undefined, undefined]);
+});
+
+test('a stale generation cannot supply a filed label for an own echo', async () => {
+  const input = await ownInput();
+  notice({affected_seqs:[10]});
+  expect(latest()).toMatchObject({before_daemon_seq:11});
+  reply(latest(), [input], {session_generation:'previous'});
+  expect(labels()).toEqual([undefined]);
+});
