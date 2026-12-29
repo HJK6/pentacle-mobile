@@ -1,6 +1,8 @@
 import { orderedDestination } from '../../services/sendOrder';
 import React, { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Fonts } from '../../../constants/Colors';
+import Bevel from '../Bevel';
 import { uuid } from 'expo-modules-core';
 import { canWriteThreadRecord, type ThreadMedia } from 'pentacle-chat-core';
 import { useActiveTheme } from '../../../constants/themes';
@@ -81,8 +83,13 @@ function ReplyRow({reply}: {reply: Sent}) {
     try { await reply.retry?.(); } catch { /* The row keeps the failure. */ }
     finally { trying.current = false; setBusy(false); }
   };
-  return <View style={{flexDirection:'row', minHeight:44, alignItems:'center', gap:6}}>
-    <Text numberOfLines={2} style={{flex:1, color:palette.text}}>{words}</Text>
+  return <View style={{alignItems:'flex-end', gap:3}}>
+    <Bevel cut={10} fill={`${palette.green}16`} stroke={retry ? palette.amber : `${palette.green}55`}
+      style={{maxWidth:'84%'}} contentStyle={{paddingHorizontal:14, paddingVertical:11}}>
+      <ScrollView style={{maxHeight:120}} keyboardShouldPersistTaps="handled">
+        <Text selectable style={{fontFamily:Fonts.jetBrainsMono.regular, fontSize:13, lineHeight:20, color:palette.text}}>{words}</Text>
+      </ScrollView>
+    </Bevel>
     {retry && !busy ? <Pressable accessibilityRole="button" accessibilityLabel="Retry sending" onPress={send}
       style={{minHeight:44, justifyContent:'center'}}><Text style={{color:palette.amber}}>Retry</Text></Pressable>
       : <Text style={{color:palette.dim}}>Sending</Text>}

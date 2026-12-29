@@ -1333,7 +1333,8 @@ test('a failed local claim can only retry explicitly with the same ID and unchan
   await open();
   jest.spyOn(mockStore, 'beginThreadDispatch').mockRejectedValueOnce(new Error('local storage failed'));
   send('Not yet submitted');
-  await waitFor(() => expect(screen.getByText('Failed')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('Retry')).toBeTruthy());
+  expect(screen.queryByText('Failed')).toBeNull();
   const [entry] = mockStore.snapshot().threadIntents;
   expect(frames(append)).toHaveLength(0);
   await restart();
@@ -1354,7 +1355,8 @@ test('a closed refusal racing a newer draft preserves both originals on restart 
   const { request_id } = frames(append)[0];
   fireEvent.changeText(composer(), 'Newer draft');
   await act(async () => { socket.message({ type: append + '.error', request_id, error_code: 'thread_transition_invalid' }); });
-  await waitFor(() => expect(screen.getAllByText('Failed')).toHaveLength(1));
+  await waitFor(() => expect(screen.getAllByText('Retry')).toHaveLength(1));
+  expect(screen.queryByText('Failed')).toBeNull();
   expect(screen.getByText('Original\n  kept', {exact:false})).toBeTruthy();
   expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Newer draft');
   expect(composer().props.value).toBe('Newer draft');
@@ -1373,7 +1375,8 @@ test.each(['thread_transition_invalid', 'thread_public_append_unauthorized'])('d
   receipt = { type: append + '.error', error_code };
   await open();
   send('My unsent text');
-  await waitFor(() => expect(screen.getByText('Failed')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('Retry')).toBeTruthy());
+  expect(screen.queryByText('Failed')).toBeNull();
   const { request_id } = frames(append)[0];
   expect(composer().props.value).toBe('');
   show = wire.show;
@@ -8033,8 +8036,8 @@ describe('ordinary desk thread reading and sending', () => {
       await tick(500);
       expect(screen.getByText(line)).toBeTruthy();
       if (!said) {
-        expect(screen.queryByLabelText('Retry sending')).toBeNull();
-        fireEvent.press(screen.getByLabelText('Check delivery'));
+        expect(screen.queryByText('Delivery unconfirmed')).toBeNull();
+        fireEvent.press(screen.getByText('Retry'));
         const {request_id} = frame;
         expect(frames('send.receipt.get')).toContainEqual(expect.objectContaining({request_id, to_stream_id:lead.stream_id}));
         await act(async () => socket.message({type:'send.receipt.get.ok', request_id, found:true,
@@ -8060,15 +8063,20 @@ describe('ordinary desk thread reading and sending', () => {
       await tick(500);
       expect(rows()).toHaveLength(chat === 'closed' ? 0 : 1);
       expect(screen.getByText(line)).toBeTruthy();
-      expect(screen.queryByLabelText('Retry sending')).toBeNull();
-      fireEvent.press(screen.getByLabelText('Check delivery'));
+      expect(screen.queryByText('Check delivery')).toBeNull();
+      fireEvent.press(screen.getByText('Retry'));
+      expect(frames('send.receipt.get')).toContainEqual(expect.objectContaining({request_id, to_stream_id:lead.stream_id}));
+      expect(frames('send')).toHaveLength(1);
       await act(async () => socket.message({type:'send.receipt.get.ok', request_id, found:true,
         receipts:[{request_id, to_stream_id:lead.stream_id, state}]}));
       await tick(500);
       if (state === 'landed') {
         expect(messages()).toHaveLength(0);
         expect(screen.queryByText(line)).toBeNull();
-      } else expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+      } else {
+        expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+        expect(screen.queryByText('Not sent')).toBeNull();
+      }
       expect(frames('send')).toHaveLength(1);
       expect(frames(append)).toHaveLength(0);
     });
@@ -8124,6 +8132,7 @@ describe('ordinary desk thread reading and sending', () => {
         expect(frames('send')).toHaveLength(0);
         expect(mockStore.get(original.id)).toBeDefined();
         expect(screen.getByText(line)).toBeTruthy();
+        expect(screen.queryByText('Could not send. Try again.')).toBeNull();
         storage.io.write = write;
       }
       const checkCold = cutAtRetry();
@@ -8557,6 +8566,8 @@ describe('ordinary desk thread reading and sending', () => {
         expect(screen.queryByText(notSent)).toBeNull();
         await tick(300);
         expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+        expect(screen.queryByText(notSent)).toBeNull();
+        if (route !== 'registered') expect(screen.getByText(line).props.numberOfLines).toBeUndefined();
         expect(input().props.value).toBe('');
         await act(async () => socket.message({...show, request_id:heldShowFrame!.request_id}));
         await tick(300);

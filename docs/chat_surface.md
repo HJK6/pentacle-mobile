@@ -222,7 +222,8 @@ Recovery after closing the app starts at the first successful save.
 If another agent takes over, the thread still shows the unresolved text.
 For a confirmed failure, tapping Retry saves a new message for the current
 destination before removing the previous one. If delivery is uncertain,
-Check delivery looks up the original request. A handoff alone sends nothing.
+Retry only looks up the original request. If the service confirms it did
+not arrive, a second tap sends it. A handoff alone sends nothing.
 Photos and captions keep their separate save and recovery behavior.
 
 Messages for one destination take turns writing to the connection. A later

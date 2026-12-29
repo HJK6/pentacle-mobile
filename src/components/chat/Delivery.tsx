@@ -24,25 +24,22 @@ export function PriorChatTexts({threadId, destination}: {threadId: string; desti
   const prior = entries.filter((entry): entry is OutboxText => entry.kind === 'text' && entry.registration?.threadId === threadId
     && (typeof destination === 'function' || entry.streamId !== destination.streamId || entry.registration.generation !== destination.generation));
   const rows = usePentacleStreamSelectorWhen(prior.length > 0, state => state.optimisticSends);
-  const [failed, setFailed] = React.useState('');
   return <>{prior.map(entry => {
     const row = rows?.[entry.id];
     if (row && !['failed','queued','dispatched','indeterminate'].includes(row.status)) return null;
     const sending = row && row.status !== 'failed';
-    const retry = entry.unsent && !entry.refusal?.landed;
     const check = () => {
-      setFailed('');
-      void recoverThreadText(entry, threadId, destination).catch(() => setFailed(entry.id));
+      // A failed lookup or save leaves the original row available for Retry.
+      void recoverThreadText(entry, threadId, destination).catch(() => undefined);
     };
     return <View key={entry.id} style={[styles.recovery, {borderColor:palette.line}]}>
       <View style={styles.recoveryText}>
         <Text selectable style={[styles.recoveryTitle, {color:palette.text}]}>{String(entry.frame.text ?? '')}</Text>
-        <Text style={[styles.recoveryDetail, {color:palette.dim}]}>{sending ? 'Sending' : failed === entry.id
-          ? 'Could not send. Try again.' : retry ? 'Not sent' : 'Delivery unconfirmed'}</Text>
+        {sending && <Text style={[styles.recoveryDetail, {color:palette.dim}]}>Sending</Text>}
       </View>
-      {!sending && <Pressable accessibilityRole="button" accessibilityLabel={retry ? 'Retry sending' : 'Check delivery'}
+      {!sending && <Pressable accessibilityRole="button" accessibilityLabel="Retry sending"
         onPress={check} style={styles.recoveryButton}>
-        <Text style={[styles.recoveryButtonText, {color:palette.amber}]}>{retry ? 'Retry' : 'Check delivery'}</Text>
+        <Text style={[styles.recoveryButtonText, {color:palette.amber}]}>Retry</Text>
       </Pressable>}
     </View>;
   })}</>;
@@ -69,10 +66,10 @@ export function DeliveryControls({source, actions, navigate}: Delivery & {naviga
       : (counts.get(prefix) ?? 0) > 1 ? entry.intent.input : prefix;
     const legacyDraft = restored && entry.kind === 'thread_intent' && entry.intent.protocol !== 'composite_v2';
     const failedText = canRetry && !entry.state && !entry.intent.voice && !entry.intent.attachments && !!entry.intent.draftRevision;
-    const title = failedText ? 'Failed' : legacyDraft ? 'Draft restored' : threadIntentStatus(entry);
+    const title = failedText ? '' : legacyDraft ? 'Draft restored' : threadIntentStatus(entry);
     const detail = failedText ? '' : legacyDraft ? 'Unsent' : threadIntentDetail(entry, threadTitle);
     const description = <View style={styles.recoveryText}>
-      <Text accessibilityRole="text" style={[styles.recoveryTitle, { color: palette.text }]}>{title}</Text>
+      {!!title && <Text accessibilityRole="text" style={[styles.recoveryTitle, { color: palette.text }]}>{title}</Text>}
       {detail || (pending.length > 1 && excerpt) ? <Text style={[styles.recoveryDetail, { color: palette.dim }]}>{[detail, pending.length > 1 ? excerpt : ''].filter(Boolean).join(' · ')}</Text> : null}
     </View>;
     return <View key={entry.intent.requestId} style={[styles.recovery, { borderColor: palette.line }]}>
