@@ -82,6 +82,53 @@ test('Threads uses the chat transcript list, content spacing and keyboard intera
   expect(list.props.keyboardDismissMode).toBe(Platform.OS === 'ios' ? 'interactive' : 'on-drag');
 });
 
+test('a swipe past the newest reply returns to the edge only after scrolling stops', async () => {
+  jest.useFakeTimers();
+  await open();
+  const phase = (name: string, y: number) => act(() => {
+    screen.UNSAFE_getByType(FlatList).props[name]({ nativeEvent: { contentOffset: { x: 0, y } } });
+  });
+  const settle = () => act(() => { jest.advanceTimersByTime(400); });
+  settle();
+  const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+  try {
+    phase('onScrollBeginDrag', 120);
+    phase('onScroll', -220);
+    settle();
+    expect(scroll).not.toHaveBeenCalled();
+    phase('onScrollEndDrag', -220);
+    phase('onMomentumScrollBegin', -220);
+    settle();
+    expect(scroll).not.toHaveBeenCalled();
+    phase('onMomentumScrollEnd', -110);
+    settle();
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(scroll).toHaveBeenCalledWith({ offset: 0, animated: false });
+
+    // A late resize can overshoot with no drag or momentum event.
+    scroll.mockClear();
+    phase('onScroll', -80);
+    phase('onScroll', 0);
+    settle();
+    expect(scroll).not.toHaveBeenCalled();
+    phase('onScroll', -80);
+    phase('onTouchStart', -80);
+    settle();
+    expect(scroll).not.toHaveBeenCalled();
+    phase('onTouchEnd', -80);
+    settle();
+    expect(scroll).toHaveBeenCalledTimes(1);
+    scroll.mockClear();
+    phase('onScroll', -80);
+    phase('onScrollBeginDrag', 0);
+    phase('onScroll', 300);
+    phase('onScrollEndDrag', 300);
+    settle();
+    expect(scroll).not.toHaveBeenCalled();
+    expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+  } finally { scroll.mockRestore(); }
+});
+
 test.each(['image','voice','preview','missing'])('thread history shares only authorized media with Chat rows (%s)', async kind => {
   const image = {key:'b'.repeat(64), mime:'image/jpeg'};
   const voice = {duration_s:2.5};

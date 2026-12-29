@@ -9556,13 +9556,20 @@ test('QA same-account list reconnect retains the lane, the order and scroll', as
   fireEvent.press(screen.getByLabelText('Lane: All lanes'));
   fireEvent.press(screen.getByTestId('thread-lane-choice-none'));
   expect(screen.getByLabelText('Open Existing')).toBeTruthy();
-  fireEvent.scroll(screen.getByTestId('thread-list-scroll'), { nativeEvent: { contentOffset: { x: 0, y: 64 } } });
+  const mounted = screen.getByTestId('thread-list-scroll');
+  fireEvent.scroll(mounted, { nativeEvent: { contentOffset: { x: 0, y: 64 } } });
   await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
   await act(async () => welcome());
   await screen.findByText('Persisted preview');
   expect(screen.getByLabelText('Order: Oldest first')).toBeTruthy();
   expect(screen.getByLabelText('Lane: No lane')).toBeTruthy();
-  expect(screen.getByTestId('thread-list-scroll').props.contentOffset).toEqual({ x: 0, y: 64 });
+  // Reconnect leaves the current list in place. Back mounts a new one at the saved offset.
+  expect(screen.getByTestId('thread-list-scroll')).toBe(mounted);
+  expect(mounted.props.contentOffset.y).toBe(0);
+  fireEvent.press(screen.getByLabelText('Open Existing'));
+  await screen.findByTestId('composer-input');
+  await back();
+  expect((await screen.findByTestId('thread-list-scroll')).props.contentOffset).toEqual({ x: 0, y: 64 });
 });
 
 test('QA current replacement account does not display prior account list facts', async () => {

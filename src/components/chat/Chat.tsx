@@ -5695,11 +5695,32 @@ function ChatViewport({
     reader.set('above', !isAtBottomRef.current);
     return () => reader.close();
   }, [readsStream, streamId, reader, isAtBottomRef]);
+  // The inverted list can stop past the newest reply after an iOS bounce or resize.
+  // Keep the raw edge separate from the clamped reading position. Give native
+  // scrolling time to rebound, including the handoff from drag to momentum.
+  const pastNewest = useRef(false);
+  const edgeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useLayoutEffect(() => () => {
+    clearTimeout(edgeTimer.current);
+    pastNewest.current = false;
+  }, [isFocused, placeholderShown, history.linkReturn]);
+  const checkNewest = (raw?: number) => {
+    if (Platform.OS !== 'ios') return;
+    if (raw !== undefined) pastNewest.current = raw < 0;
+    clearTimeout(edgeTimer.current);
+    if (!isFocused || !pastNewest.current || scroll.phase.current || scroll.fingers.current) return;
+    edgeTimer.current = setTimeout(() => {
+      if (!followingBottom(isAtBottomRef, gestureRef) || history.linkReturn.away) return;
+      pastNewest.current = false;
+      transcriptRef.current?.scrollToOffset({ offset: 0, animated: false });
+    }, RETURN_LAYOUT_QUIET_MS);
+  };
   const finishTouch = (remaining: number) => {
     reader.touchEnded(remaining);
     if (remaining === 0) {
       scroll.fingers.current = 0;
       if (!scroll.phase.current && !scroll.handoff.current) gestureRef.current = false;
+      checkNewest();
     }
   };
   const endGesture = (event: { nativeEvent?: { contentOffset?: { y: number }; targetContentOffset?: { y: number } } },
@@ -5732,6 +5753,7 @@ function ChatViewport({
         if (!scroll.phase.current && !scroll.fingers.current) gestureRef.current = false;
       }, DRAG_RUN_OUT_WAIT_MS);
     }
+    checkNewest(raw);
     setIsDragging(false);
     onDrag?.(false);
   };
@@ -6164,6 +6186,7 @@ function ChatViewport({
             onScroll={(event) => {
               // iOS can report negative offsets during a resize or bounce.
               // Never reuse that overscroll as a destination for Back to reply.
+              checkNewest(event.nativeEvent.contentOffset.y);
               const y = Math.max(0, event.nativeEvent.contentOffset.y);
               const previous = measuredOffset.current;
               const content = event.nativeEvent.contentSize?.height;

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { Fonts } from '../../../constants/Colors';
@@ -81,7 +81,7 @@ export function ThreadList({ threads, state, position, back, newThread, onSelect
       </Pressable>
     </View>
     <View style={styles.screen}>
-      <ScrollView key={`${order}:${lane ? lane.id : 'all'}`} testID="thread-list-scroll" contentOffset={{ x: 0, y: position.offset }} onScroll={event => { position.offset = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16} contentContainerStyle={styles.list}>
+      <ThreadRows key={`${order}:${lane ? lane.id : 'all'}`} position={position}>
         {needsYou.length > 0 && <>
           <Text accessibilityRole="header" style={[styles.group, { color: p.amber }]}>Needs you · {needsYou.length}</Text>
           {needsYou.map(renderRow)}
@@ -90,7 +90,7 @@ export function ThreadList({ threads, state, position, back, newThread, onSelect
         {rest.map(renderRow)}
         {!rows.length && (state === 'loading' ? <ActivityIndicator accessibilityLabel="Loading threads" style={styles.empty} />
           : state !== 'failed' && <Text style={[styles.preview, styles.empty, { color: p.muted }]}>{lane ? 'No threads here' : 'No threads yet'}</Text>)}
-      </ScrollView>
+      </ThreadRows>
       {choosing && <View style={StyleSheet.absoluteFill} accessibilityViewIsModal onAccessibilityEscape={() => setChoosing(false)}>
         <Pressable testID="thread-lane-menu-dismiss" accessibilityRole="button" accessibilityLabel="Close lanes" onPress={() => setChoosing(false)} style={StyleSheet.absoluteFill} />
         <ScrollView testID="thread-lane-menu" accessibilityRole="menu" style={[styles.menu, { backgroundColor: p.panel, borderColor: p.lineStrong }]} contentContainerStyle={styles.menuContent}>
@@ -101,6 +101,31 @@ export function ThreadList({ threads, state, position, back, newThread, onSelect
       </View>}
     </View>
   </View>;
+}
+
+function ThreadRows({ position, children }: { position: ThreadListPosition; children: React.ReactNode }) {
+  // A refresh during a pull must not write the live offset back into the native view.
+  const [initial] = useState(() => ({ x: 0, y: Math.max(0, position.offset) }));
+  const list = useRef<ScrollView>(null);
+  const size = useRef({ content: Infinity, viewport: 0 });
+  const bounded = (y: number) => Math.max(0, Math.min(y, size.current.content - size.current.viewport));
+  const measure = (part: 'content' | 'viewport', height: number) => {
+    size.current[part] = height;
+    if (!size.current.viewport) return;
+    // Threads may have left this lane while the conversation was open.
+    const y = bounded(position.offset);
+    if (y !== position.offset) {
+      position.offset = y;
+      list.current?.scrollTo({ y, animated: false });
+    }
+  };
+  return <ScrollView ref={list} testID="thread-list-scroll" contentOffset={initial}
+    onLayout={event => measure('viewport', event.nativeEvent.layout.height)}
+    onContentSizeChange={(_, height) => measure('content', height)}
+    onScroll={event => { position.offset = bounded(event.nativeEvent.contentOffset.y); }}
+    scrollEventThrottle={16} contentContainerStyle={styles.list}>
+    {children}
+  </ScrollView>;
 }
 
 export function Icon({ d, size, color, width = 2 }: { d: string; size: number; color: string; width?: number }) {
