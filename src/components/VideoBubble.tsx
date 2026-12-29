@@ -1,5 +1,6 @@
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import type { WebView as NativeWebView, WebViewMessageEvent, WebViewProps } from 'react-native-webview';
 import { NavigationContext } from '@react-navigation/native';
@@ -30,7 +31,7 @@ function box(video: ChatVideo, screenWidth: number) {
 
 /**
  * A film in the chat: its still with a play button, then its name, length and size and
- * the save arrow. A tap puts the one film player of the app here; anything else that
+ * the save arrow. A tap opens the one player above the mounted chat. Anything else that
  * held it goes back to its still. Leaving the chat, the background and a recording stop it.
  */
 export function VideoBubble({ video, stillUri, testID, borderColor, onStillError }: {
@@ -104,7 +105,9 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
   function onMessage(event: WebViewMessageEvent) {
     const message = readFilmPageMessage(event.nativeEvent.data);
     if (!message || !isCurrent()) return;
-    position.current = message.t;
+    // A loading page has no media time yet. Do not lose a saved position on early dismissal.
+    if (message.state !== 'loading') position.current = message.t;
+    if (message.state === 'closed') { release(); return; }
     if (message.state === 'away' || message.state === 'gone' || message.state === 'unplayable') {
       if (message.state !== 'unplayable') rememberFilm(video.upload_id, message.state);
       setStatus(message.state);
@@ -132,7 +135,6 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
 
   const away = status === 'away';
   const gone = status === 'gone';
-  const showStill = !page || pageState === 'loading';
   const detail = gone ? FILM_GONE_TEXT : away ? FILM_AWAY_TEXT : status === 'unplayable' ? FILM_UNPLAYABLE_TEXT
     : save === 'failed' ? 'Save failed' : `${chatVideoDurationLabel(video.duration_ms)} · ${chatVideoSizeLabel(video.size)}`;
   // Only the film page is ever admitted: the first load of its base address, once.
@@ -145,35 +147,45 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
 
   return <View style={styles.wrap} testID={`${testID}-video`}>
     <View style={[styles.frame, size, { borderColor }]}>
-      {page && WebView ? <WebView
-        ref={web}
-        testID={`${testID}-video-player`}
-        source={page}
-        style={styles.player}
-        originWhitelist={['*']}
-        onShouldStartLoadWithRequest={guard}
-        onMessage={onMessage}
-        onOpenWindow={() => { /* Discard popup requests inside the app. */ }}
-        javaScriptCanOpenWindowsAutomatically={false}
-        allowsInlineMediaPlayback
-        mediaPlaybackRequiresUserAction={false}
-        allowsFullscreenVideo
-        allowsAirPlayForMediaPlayback={false}
-        sharedCookiesEnabled={false}
-        thirdPartyCookiesEnabled={false}
-        incognito
-        allowFileAccess={false}
-        mixedContentMode="never"
-        allowsBackForwardNavigationGestures={false}
-        allowsLinkPreview={false}
-        scrollEnabled={false}
-        bounces={false}
-        onError={() => { if (isCurrent()) { setStatus('away'); release(); } }}
-        // iOS may end the web view's process; the film goes back to its still and play button.
-        onContentProcessDidTerminate={releasePage}
-        onRenderProcessGone={releasePage}
-      /> : null}
-      {showStill ? <Pressable
+      {page && WebView ? <Modal presentationStyle="fullScreen" onRequestClose={releasePage}>
+        <SafeAreaView style={styles.player}>
+          <WebView
+            ref={web}
+            testID={`${testID}-video-player`}
+            source={page}
+            style={styles.player}
+            originWhitelist={['*']}
+            onShouldStartLoadWithRequest={guard}
+            onMessage={onMessage}
+            onOpenWindow={() => { /* Discard popup requests inside the app. */ }}
+            javaScriptCanOpenWindowsAutomatically={false}
+            allowsInlineMediaPlayback
+            mediaPlaybackRequiresUserAction={false}
+            allowsFullscreenVideo
+            allowsAirPlayForMediaPlayback={false}
+            sharedCookiesEnabled={false}
+            thirdPartyCookiesEnabled={false}
+            incognito
+            allowFileAccess={false}
+            mixedContentMode="never"
+            allowsBackForwardNavigationGestures={false}
+            allowsLinkPreview={false}
+            scrollEnabled={false}
+            bounces={false}
+            onError={() => { if (isCurrent()) { setStatus('away'); release(); } }}
+            // iOS may end the web view's process; the film goes back to its still and play button.
+            onContentProcessDidTerminate={releasePage}
+            onRenderProcessGone={releasePage}
+          />
+          {pageState === 'loading' ? <View style={[styles.center, styles.loading]}>
+            <ActivityIndicator testID={`${testID}-video-loading`} color={VideoColors.foreground} />
+            <Pressable onPress={releasePage} accessibilityRole="button" hitSlop={10}>
+              <Text style={styles.close}>Close</Text>
+            </Pressable>
+          </View> : null}
+        </SafeAreaView>
+      </Modal> : null}
+      <Pressable
         style={StyleSheet.absoluteFill}
         accessibilityRole="button"
         accessibilityLabel={gone ? `${name}, ${FILM_GONE_TEXT}` : away ? `${name}, ${FILM_AWAY_TEXT}` : `Play ${name}`}
@@ -183,11 +195,10 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
         testID={`${testID}-video-play`}>
         {stillUri ? <Image source={{ uri: stillUri }} style={styles.still} resizeMode="cover" onError={onStillError}
           testID={`${testID}-video-still`} /> : null}
-        {page ? <View style={styles.center}><ActivityIndicator testID={`${testID}-video-loading`} color={Tokens.palette.attachmentText} /></View>
-          : !gone && !away ? <View style={styles.center}><View style={styles.playButton}>
-            <Svg width={20} height={20} viewBox="0 0 16 16"><Path d="M4 2l10 6-10 6z" fill={VideoColors.foreground} /></Svg>
-          </View></View> : null}
-      </Pressable> : null}
+        {!gone && !away ? <View style={styles.center}><View style={styles.playButton}>
+          <Svg width={20} height={20} viewBox="0 0 16 16"><Path d="M4 2l10 6-10 6z" fill={VideoColors.foreground} /></Svg>
+        </View></View> : null}
+      </Pressable>
     </View>
     <View style={[styles.caption, { width: size.width }]}>
       <Text style={styles.name} numberOfLines={1}>{name}</Text>
@@ -208,6 +219,8 @@ const styles = themedStyles(() => ({
   wrap: { marginBottom: 6 },
   frame: { borderRadius: 14, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, backgroundColor: Tokens.palette.attachmentFill },
   player: { flex: 1, backgroundColor: VideoColors.backdrop },
+  loading: { backgroundColor: VideoColors.backdrop },
+  close: { padding: 14, fontSize: 16, color: VideoColors.foreground },
   still: { width: '100%', height: '100%' },
   center: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
   playButton: { width: 56, height: 56, borderRadius: 28, backgroundColor: VideoColors.playButton, alignItems: 'center', justifyContent: 'center', paddingLeft: 3 },

@@ -1,7 +1,7 @@
-// Videos in chat: the film bubble and its one player (not yet run).
+// Videos in chat: the film bubble and its one player.
 import React from 'react';
 import { render, fireEvent, waitFor, act } from '@testing-library/react-native';
-import { AppState } from 'react-native';
+import { AppState, Modal } from 'react-native';
 
 const mockInject = jest.fn();
 jest.mock('react-native-webview', () => {
@@ -87,6 +87,39 @@ test('a tap makes one web view with our page at the Web host, which admits only 
   expect(guard({ url: `${ORIGIN}/`, isTopFrame: true })).toBe(true);
   expect(guard({ url: `${ORIGIN}/`, isTopFrame: true })).toBe(false);
   expect(guard({ url: 'https://elsewhere.example/', isTopFrame: true })).toBe(false);
+});
+
+test.each([[1080, 1920], [1920, 1080], [720, 720]])(
+  'one tap opens %i by %i full screen and closing preserves the row and exact seek time',
+  (width, height) => {
+    const attachment = { ...film, width, height, duration_ms: 288000 };
+    const ui = render(<AttachmentBubble {...base} attachment={attachment} testID="a" />);
+    const row = ui.getByTestId('a-video');
+    fireEvent.press(ui.getByTestId('a-video-play'));
+    const modal = ui.UNSAFE_getByType(Modal);
+    expect(modal.props.presentationStyle).toBe('fullScreen');
+    expect(modal.findByProps({ testID: 'a-video-player' })).toBeTruthy();
+    send(ui, 'a', 'playing', 2);
+    send(ui, 'a', 'closed', 137.25);
+    expect(ui.queryByTestId('a-video-player')).toBeNull();
+    expect(ui.getByTestId('a-video')).toBe(row);
+    fireEvent.press(ui.getByTestId('a-video-play'));
+    expect(page(ui, 'a').source.html).toContain('start=137.25');
+    act(() => ui.UNSAFE_getByType(Modal).props.onRequestClose());
+    expect(ui.queryByTestId('a-video-player')).toBeNull();
+  },
+);
+
+test('closing while a film reloads keeps its previous position', () => {
+  const ui = render(<AttachmentBubble {...base} attachment={film} testID="a" />);
+  const open = () => fireEvent.press(ui.getByTestId('a-video-play'));
+  open();
+  send(ui, 'a', 'closed', 14);
+  open();
+  send(ui, 'a', 'loading', 0);
+  fireEvent.press(ui.getByText('Close'));
+  open();
+  expect(page(ui, 'a').source.html).toContain('start=14');
 });
 
 test('a new message re-rendering the row does not reload a playing film', () => {

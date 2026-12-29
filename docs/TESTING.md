@@ -1,5 +1,14 @@
 # Testing
 
+For chat videos run
+`npm test -- --runInBand --runTestsByPath tests/chatFilm.test.ts tests/videoBubble.test.tsx`.
+On a narrow phone, tap the still of a tall, wide and square film. Each should
+open one full screen player with sound. Check that both times, the seek bar,
+play and sound controls fit. Rotate turns the picture and controls together
+without changing the chat orientation. Seek while paused, close and check
+the same message is in place. Tap again and compare the film time. Check
+that Close works while loading and recording still stops playback.
+
 For shared chat history and reviews, run
 `npm test -- --runInBand threadChatSurface threadRecordScreen sessionScreenEmbedded AssistantHome chatOwnership designAnswerBar`.
 The same synthetic socket and disk-backed outbox drive Home, agents and both
