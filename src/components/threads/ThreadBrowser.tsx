@@ -1,7 +1,7 @@
 import type { ThreadPromiseReceipt } from '../../hooks/usePromiseCheckins';
 import { ThreadMark } from './ThreadMark';
 import { ThreadMenu, type ThreadManage } from './ThreadMenu';
-import { ComposerStatusRow, ReplaceRow, ThreadAgentMenu, WaitingForAgent, type ThreadReplaceActions } from './ThreadReplace';
+import { ComposerStatusRow, ReplaceRow, ThreadAgentMenu, type ThreadReplaceActions } from './ThreadReplace';
 import { agentName } from '../../services/threadReplace';
 import type { Delivery } from '../chat/Delivery';
 import type { DashboardLink, ThreadMedia } from 'pentacle-chat-core';
@@ -29,7 +29,7 @@ import type { ThreadMilestones } from './useThreadMilestones';
 import type { LinkedHistorySource } from './useLinkedHistory';
 import { sourceIdentity, type ThreadSourceNavigation } from './threadSourceNavigation';
 import type { ThreadStatusController } from './useThreadStatus';
-import { threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
+import { type ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** View data is supplied by the caller. It is not an authorization or wire contract. */
 export type ThreadMessageView = ThreadMedia & { id: string; messageId?: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string; timestamp?: string; author?: string; source?: Readonly<Record<string, unknown>>; sourceKey?: string; ledgerKey?: ThreadTimelineKey; requestId?: string; localIntent?: boolean; dashboardLink?: DashboardLink; summary?: PentacleMessageSummary };
@@ -126,9 +126,6 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
   const from = [agentName(lead?.model), effort && effort[0].toUpperCase() + effort.slice(1)].filter(Boolean).join(' · ');
   const statusRow = replace?.op ? <ReplaceRow replace={{ ...replace, op: replace.op }}
     current={session && !('status' in session && session.status === 'closed') ? agentName(session.model) : ''} /> : null;
-  const running = replace?.op?.state === 'running' ? replace.op.name || 'the new agent' : undefined;
-  const waitingFor = useMemo(() => running === undefined ? null : { name: running,
-    requests: new Set([...intents ?? [], ...remote ?? []].filter(threadTurnWorking).map(turn => turn.intent.requestId)) }, [running, intents, remote]);
   const header = (chip: boolean) => selected && <View style={[styles.header, { borderBottomColor: p.line }]}>
       {back}
       {mark(selected)}
@@ -176,13 +173,13 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
             onSend: onSend ? (...args) => onSend(selected.id, ...args) : undefined,
           }} extras={{chrome}} />}
       </View>;
-    return <ComposerStatusRow.Provider value={statusRow}><WaitingForAgent.Provider value={waitingFor}>{status && !selected.hideContent ? <ThreadQuestions.Provider key={selected.id} value={threadDeck}>
+    return <ComposerStatusRow.Provider value={statusRow}>{status && !selected.hideContent ? <ThreadQuestions.Provider key={selected.id} value={threadDeck}>
       <ThreadStatusDetail status={status} waiting={waiting} milestones={milestones} compactSources={compactSources} nativeStream={selected.chat?.stream_id}
       context={statusContext && { ...statusContext, questions: questions.filter(q => statusContext.questions.includes(q)) }} readSource={readSource} titleHeader={titleHeader}
       sourceHeader={header(false)} laneColor={color(selected)}
       statusVisible={open} onStatusVisibleChange={showStatus}
       conversation={conversation} />
-    </ThreadQuestions.Provider> : conversation(titleHeader)}</WaitingForAgent.Provider></ComposerStatusRow.Provider>;
+    </ThreadQuestions.Provider> : conversation(titleHeader)}</ComposerStatusRow.Provider>;
   };
   if (selected) return <SavedCover key={selected.id} thread={selected.id} chat={selected.chat} loading={selected.loading}
     off={selected.unavailable} header={header(false)}>{content}</SavedCover>;

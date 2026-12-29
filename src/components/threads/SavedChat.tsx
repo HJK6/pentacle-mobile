@@ -1,14 +1,15 @@
-import React, { useEffect, useReducer, useRef, useSyncExternalStore } from 'react';
+import React, { useEffect, useReducer, useRef } from 'react';
 import { FlatList, StyleSheet, Text, View } from 'react-native';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
 import { useChatTimeZone } from '../../services/chatTimeZone';
-import { peekEventsForStream, selectSessionDetail, type PentacleStreamState } from 'pentacle-chat-core';
-import { selectStreamEventsLoadState, subscribeVoiceTransport, usePentacleStreamSelectorWhen, voiceTransportSnapshot } from '../../services/pentacleStream';
+import { localizeUtcInText, peekEventsForStream, selectSessionDetail, splitFencedText, type PentacleStreamState } from 'pentacle-chat-core';
+import { selectStreamEventsLoadState, usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
 import { confirmedRow, useSavedChat, type SavedChat as Saved, type SavedMessage } from '../../services/savedThreads';
 import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
 import Starfield from '../Starfield';
 import { AssistantWords, hostChrome } from '../chat/Chat';
+import { plainInlineMarkdown } from '../../utils/plainInlineMarkdown';
 import { OPEN_WAIT_MS } from './useThreadFactDisplay';
 
 const DAY = 24 * 60 * 60_000;
@@ -20,10 +21,14 @@ function savedTime(at: number | string | undefined, now = Date.now()) {
   return now - date.getTime() < DAY ? clock : `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${clock}`;
 }
 
+/** What a screen reader says for a message: its prose without Markdown signs, its code as written. */
+function spokenWords(text: string) {
+  return splitFencedText(text).map(({ source, code }) => code ?? plainInlineMarkdown(source)).filter(Boolean).join('\n');
+}
+
 /** Saved messages, drawn as in the live chat. Nothing can be sent, opened or answered from here. */
 function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string; header: React.ReactNode }) {
   const { palette: p } = useActiveTheme();
-  const ready = useSyncExternalStore(subscribeVoiceTransport, () => voiceTransportSnapshot().ready, () => false);
   const zone = useChatTimeZone();
   // What the person wrote since stands below the saved messages until the live chat shows it.
   const waiting = usePentacleStreamSelectorWhen(!!streamId, state => JSON.stringify((streamId && selectSessionDetail(state as PentacleStreamState, streamId,
@@ -34,15 +39,14 @@ function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string;
   const renderItem = ({ item, index }: { item: SavedMessage & { note?: string }; index: number }) => <View testID="saved-message" pointerEvents="none" style={[styles.row, item.mine ? styles.mine : styles.theirs,
     item.mine && { backgroundColor: p.greenWash, borderColor: p.line }]}>
     {item.mine ? <Text style={[styles.text, { color: p.text }]}>{item.text}</Text>
-      : <View style={styles.words}><AssistantWords id={`saved-${rows.length - index}`} text={item.text} timestamp={item.at} chrome={chrome} /></View>}
+      : <View accessible accessibilityLabel={spokenWords(localizeUtcInText(item.text, item.at))}>
+        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.words}><AssistantWords id={`saved-${rows.length - index}`} text={item.text} timestamp={item.at} chrome={chrome} /></View>
+      </View>}
     {item.note || item.at ? <Text style={[styles.time, { color: p.muted }]}>{item.note ?? savedTime(item.at)}</Text> : null}
   </View>;
   return <View testID="saved-chat" style={[StyleSheet.absoluteFill, { backgroundColor: p.ink }]}>
     <View pointerEvents="none" style={StyleSheet.absoluteFill}><Starfield /></View>
     {header}
-    <Text testID="saved-chat-state" accessibilityLiveRegion="polite" style={[styles.state, { color: p.dim }]}>
-      {`Saved ${savedTime(chat.at)}. ${ready ? 'Loading newer messages…' : 'Not connected.'}`}
-    </Text>
     <FlatList inverted data={rows.reverse()} extraData={zone} keyExtractor={(_, index) => String(rows.length - index)}
       renderItem={renderItem} contentContainerStyle={styles.list} />
   </View>;
@@ -92,7 +96,6 @@ export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading =
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  state: { fontFamily: Fonts.rajdhani.medium, fontSize: 14, paddingHorizontal: 14, paddingVertical: 6 },
   list: { paddingHorizontal: 14, paddingVertical: 10, gap: 14 },
   row: { gap: 4 },
   mine: { alignSelf: 'flex-end', maxWidth: '86%', borderWidth: 1, borderTopLeftRadius: 10, borderBottomRightRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },

@@ -7,13 +7,11 @@ type Props = {
   loading: boolean;
   onPress?: () => void;
   count?: number;
-  /** Other words for the same element, as for newer messages. */
-  label?: string;
 };
 
-export function LoadEarlierButton({ chrome, loading, onPress, count = 0, label: words }: Props) {
-  const label = words ?? (loading ? 'Loading earlier messages'
-    : count > 0 ? `Load ${count} earlier messages` : 'Load earlier messages');
+export function LoadEarlierButton({ chrome, loading, onPress, count = 0 }: Props) {
+  const label = loading ? 'Loading earlier messages'
+    : count > 0 ? `Load ${count} earlier messages` : 'Load earlier messages';
   return (
     <Pressable
       accessibilityRole="button"

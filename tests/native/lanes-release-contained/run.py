@@ -1435,8 +1435,6 @@ class Run:
         try:
             sd.wait_for(lambda: (self.probe()["inventory"] or {}).get("work_index", {}).get("available") is False,
                         90, "work_index unavailable", interval=3)
-            # iOS exposes this static Text by its visible label but may omit its testID.
-            self.ui.find_label("DATA AS OF", 60)
             self.ui.screenshot("b-index-unavailable")
         finally:
             sd.restore_memory_root(memory)
@@ -1644,7 +1642,7 @@ class Run:
 
 SUPPLEMENTAL_SCENES = {
     "lanes:v1_wire": {"expect": ["lanes-close"], "prefix_present": "lane-row-"},
-    "lanes:inc1_cases": {"expect": ["lanes-close", "lanes-index-banner"], "prefix_present": "lane-row-"},
+    "lanes:inc1_cases": {"expect": ["lanes-close"], "prefix_present": "lane-row-"},
     "lanes:overflow": {"expect": ["lanes-close"], "prefix_present": "lane-row-"},
 }
 

@@ -17,15 +17,13 @@ export type SourceNavigator = {
   restore: () => void;
 };
 export type ChatMarker = (StatusEvent
-  | { kind: 'updated'; sequence: number; check_id: string }
-  | { kind: 'removed'; sequence: number; check_id?: string }) & { size: { height?: number } };
+  /** The empty place of a fact that moved, changed or left while the reader stood on older rows. */
+  | { kind: 'held'; sequence: number; check_id?: string }) & { size: { height?: number } };
 export type ThreadSourceNavigation = {
   navigator: MutableRefObject<SourceNavigator | null>;
   records: readonly StatusEvent[];
   /** The current status checks: the only ones Chat draws. */
   checks?: readonly StatusEvent[];
-  /** The held facts outlived a failed status read. */
-  stale?: boolean;
   /** The thread's lane colour. */
   color?: string;
   pending?: boolean;
@@ -254,7 +252,6 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
       return true;
     },
     markers: navigation?.markers ?? EMPTY_MARKERS,
-    stale: navigation?.stale,
     color: navigation?.color,
     highlighted: highlight && highlight.scope === scope && identitiesHasRow(identities, highlight.id) ? highlight.id : undefined,
   };

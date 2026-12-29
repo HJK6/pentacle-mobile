@@ -178,7 +178,7 @@ test.each([
   [0, /^Updated .+ · 0 messages from you since this update$/],
   [1, /^Updated .+ · 1 message from you since this update$/],
   [2, /^Updated .+ · 2 messages from you since this update$/],
-  [3, /^Updated .+ · 3 messages from you since this update · May be behind$/],
+  [3, /^Updated .+ · 3 messages from you since this update$/],
 ])('the footer counts messages only when the service sends a number (%s)', (count, expected) => {
   const loaded = status();
   const freshness = { ...loaded.current!.freshness, operator_messages_since_save: count };

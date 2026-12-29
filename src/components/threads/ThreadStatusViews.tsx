@@ -83,7 +83,7 @@ function EventCopy({ label, aside, title, strong, struck, chat }: { chat?: boole
 
 /** One saved fact, in the Event log and, with `line`, as a line in the chat. */
 export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent; color: string; onSource?: (source: StatusSource) => void;
-  line?: { words: string; hold: (change: () => void) => void; stale?: boolean } }) {
+  line?: { words: string; hold: (change: () => void) => void } }) {
   const { palette: p } = useActiveTheme();
   const [expanded, setExpanded] = useState(false);
   const decision = entry.kind === 'decision';
@@ -91,9 +91,8 @@ export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent
   const inactive = decision && !entry.active;
   const title = decision ? entry.choice : entry.kind === 'progress' ? entry.outcome ?? entry.result : entry.text;
   // A check names its state alone beside its message, where the message already says what it is about.
-  const name = threadFactLabel(entry) ?? (entry.kind !== 'check' ? 'Status updated'
+  const label = threadFactLabel(entry) ?? (entry.kind !== 'check' ? 'Status updated'
     : line ? (entry.state === 'met' ? 'Met' : 'Open') : entry.state === 'met' ? 'Criterion met' : 'Criterion open');
-  const label = line?.stale ? `${name} · not current` : name;
   // In the chat every kind has one form; in the log only an active decision stands out.
   const strong = !!line || decision && !inactive;
   // A chat line shows the point number where the log row has the clock time.
@@ -255,7 +254,7 @@ export function ThreadStatusView({ status, context, position, milestones, laneCo
       {milestones?.failed && <Link label="Retry thread activity" onPress={() => milestones.read()} />}
       {freshness && <Text onLayout={position.layout('freshness')} style={[styles.label, styles.freshness, { color: p.muted }]}>
         {freshness.last_visible_save_at ? `Updated ${day(freshness.last_visible_save_at)} · ${time(freshness.last_visible_save_at)}` : 'Update time unavailable'}
-        {messages !== null && ` · ${messages} ${messages === 1 ? 'message' : 'messages'} from you since this update${messages >= 3 ? ' · May be behind' : ''}`}
+        {messages !== null && ` · ${messages} ${messages === 1 ? 'message' : 'messages'} from you since this update`}
       </Text>}
     </ScrollView>
   </View>;

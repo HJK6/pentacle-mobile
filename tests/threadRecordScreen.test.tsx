@@ -149,6 +149,7 @@ let lookupReply: ((frame: Record<string, any>) => Record<string, unknown> | unde
 let page: (after?: number) => Record<string, unknown>;
 const archive = 'thread_ledger.thread.archive.v1';
 let archiveReply: Record<string, unknown> | undefined;
+let legacyReply: Record<string, unknown> | undefined;
 let socket: ThreadSocket;
 let ThreadRoute: typeof import('../app/pentacle/thread/[threadId]').default;
 function respond(frame: Record<string, any>) {
@@ -180,7 +181,7 @@ function respond(frame: Record<string, any>) {
     case 'thread_ledger.thread.status': return statusReply ? statusReply(frame) : frame.request_id === 'held-status' ? undefined : {
       ...(statusResponse ?? require('./fixtures/thread-status/status-empty.json')), thread_id: frame.thread_id, request_id: frame.request_id,
     };
-    case legacy: return { ...wire.append, request_id: frame.request_id };
+    case legacy: return { ...wire.append, ...legacyReply, request_id: frame.request_id };
     case status: return { type: status + '.ok', thread_id, original_request_id: frame.original_request_id, ...(lookupReply?.(frame) ?? lookup) };
     case pending: return { type: pending + '.ok', thread_id, ...page(frame.after_key) };
     case append: return appendReply ? appendReply(frame) : receipt;
@@ -247,6 +248,7 @@ beforeEach(() => {
   holdNextShow = false;
   heldShowFrame = undefined;
   statusResponse = statusReply = undefined;
+  legacyReply = undefined;
   missingStart = false;
   show = capable;
   list = wire.list;
@@ -1238,7 +1240,8 @@ test('legacy discovery still submits the exact lead-bound V1 frame and never pro
   show = wire.show;
   await open();
   send('Legacy text');
-  await waitFor(() => expect(screen.getByText('Pending')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('Retry')).toBeTruthy());
+  expect(screen.queryByText(/Pending|Check status|Delivery unknown|Waiting for/)).toBeNull();
   expect(frames(legacy)).toEqual([{ type: legacy, thread_id, request_id: expect.any(String),
     input: 'Legacy text', expected_lead: wire.show.append_target }]);
   expect(frames(pending)).toEqual([]);
@@ -1288,7 +1291,7 @@ test('lost receipt across restart uses only fresh status reads even after rollba
   await waitFor(() => expect(frames(append)).toHaveLength(1));
   const original = frames(append)[0];
   expect(screen.getByText(original.input as string)).toBeTruthy();
-  expect(screen.queryByLabelText(/Check delivery status for message/)).toBeNull();
+  expect(screen.queryByLabelText(/Retry message/)).toBeNull();
   show = { ...wire.show, pending_protocol: 'composite_v2' };
   await restart();
   await waitFor(() => expect(frames(status)).toHaveLength(1));
@@ -1296,10 +1299,10 @@ test('lost receipt across restart uses only fresh status reads even after rollba
   expect(first).toEqual({ type: status, thread_id, request_id: expect.any(String), original_request_id: original.request_id });
   expect(first.request_id).not.toBe(original.request_id);
   expect(mockStore.snapshot().threadIntents[0].intent).toMatchObject({ input: original.input, requestId: original.request_id });
-  expect(screen.queryByText('Retry')).toBeNull();
-  expect(screen.getByText('Sending')).toBeTruthy();
+  expect(screen.queryByText(/Check status|Sending/)).toBeNull();
   lookup = { state: 'saved', dispatch_id: 'route' };
-  fireEvent.press(screen.getByLabelText(/Check delivery status for message/));
+  // Retry looks the message up first. It writes nothing.
+  fireEvent.press(screen.getByLabelText(/Retry message/));
   await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
   expect(frames(status)[1].request_id).not.toBe(first.request_id);
   expect(frames(append)).toEqual([]);
@@ -1412,7 +1415,7 @@ test('account replacement cannot import another account’s draft, request or la
   await restart();
   expect(composer().props.value).toBe('Private draft');
   expect(frames(status)[0]).toMatchObject({ original_request_id: request_id });
-  expect(screen.getByText('Sending')).toBeTruthy();
+  expect(screen.getByText('Retry')).toBeTruthy();
 });
 
 test.each([
@@ -1424,8 +1427,8 @@ test.each([
   await open();
   send('Unresolved message');
   await waitFor(() => expect(screen.getByText('Delivery unresolved')).toBeTruthy());
-  expect(screen.getByText('Sending')).toBeTruthy();
-  expect(screen.queryByText('Retry')).toBeNull();
+  expect(screen.getByText('Retry')).toBeTruthy();
+  expect(screen.queryByText('Check status')).toBeNull();
   expect(composer().props.value).toBe('');
   const { request_id } = frames(append)[0];
   await restart();
@@ -1525,7 +1528,7 @@ test('a prepared V1 receipt stays on the legacy status route after enabling V2',
   show = wire.show;
   await open();
   send('Pre-upgrade');
-  await waitFor(() => expect(screen.getByText('Pending')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('Retry')).toBeTruthy());
   const { request_id } = frames(legacy)[0];
   show = capable;
   await restart();
@@ -5853,39 +5856,60 @@ describe('ordinary desk thread reading and sending', () => {
       } finally { storage.io.write = write; release(); }
     });
 
-    test('a refused thread record keeps Retry when the next reply dismisses its notice', async () => {
+    test('a refused thread record keeps Retry through the next reply, without a line', async () => {
       await mountReply('saved');
       receipt = {type:append + '.error', error_code:'thread_transition_invalid'};
       await sendReply('Refused later');
       expect(replyLabel()).toBeNull();
       expect(input().props.value).toBe('Unrelated');
-      expect(checkLine()).toBeTruthy();
+      expect(checkLine()).toBeNull();
       await openReply();
       expect(checkLine()).toBeNull();
       expect(screen.getByLabelText('Retry sending')).toBeTruthy();
       expect(frames(append)).toHaveLength(1);
     });
 
-    test('a lost thread receipt shows the check line until the record is saved', async () => {
+    test('a lost thread receipt keeps its row until the record is saved, without a line', async () => {
       await mountReply('saved');
       receipt = undefined;
       await sendReply('Receipt lost');
       expect(replyLabel()).toBeNull();
       expect(checkLine()).toBeNull();
+      expect(screen.getByText('Receipt lost')).toBeTruthy();
       await tick(31_000);
-      expect(checkLine()).toBeTruthy();
+      expect(checkLine()).toBeNull();
+      expect(screen.getByText('Receipt lost')).toBeTruthy();
+      expect(screen.getByText('Sending')).toBeTruthy();
       const [{request_id}] = frames(append);
       await act(async () => { await mockStore.recordThreadDelivery(String(request_id), thread_id, 'saved', 'route'); });
       expect(checkLine()).toBeNull();
+      expect(screen.queryByText('Receipt lost')).toBeNull();
+      expect(screen.queryByText('Sending')).toBeNull();
     });
 
-    test('a registered reply that fails later shows the check line until Retry gets through', async () => {
+    // The record settled it, so it has no row with Retry here.
+    test.each(['not_delivered', 'failed_after_delivery'])('a reply to an earlier service that ends as %s is not silent', async state => {
+      show = {...wire.show, title:planner};
+      legacyReply = {state};
+      await mountReply('saved');
+      await sendReply('Old service');
+      expect(frames(legacy)).toHaveLength(1);
+      expect(replyLabel()).toBeNull();
+      expect(input().props.value).toBe('Unrelated');
+      expect(checkLine()).toBeTruthy();
+      expect(screen.queryByLabelText('Retry sending')).toBeNull();
+      await tick(150);
+      expect(frames(legacy)).toHaveLength(1);
+    });
+
+    test('a registered reply that fails later shows Retry in its row until it gets through, without a line', async () => {
       await mountReply('registered');
       await sendReply('Fails later');
       expect(replyLabel()).toBeNull();
       expect(checkLine()).toBeNull();
       await refuse(frames('send')[0]);
-      expect(checkLine()).toBeTruthy();
+      expect(checkLine()).toBeNull();
+      expect(screen.getByLabelText('Retry sending')).toBeTruthy();
       expect(input().props.value).toBe('Unrelated');
       const [row] = Object.values(stream.getPentacleStreamState().optimisticSends ?? {});
       expect(row).toMatchObject({stream_id:lead.stream_id, status:'failed', text:'Fails later'});
@@ -5898,18 +5922,75 @@ describe('ordinary desk thread reading and sending', () => {
       expect(homeSends()).toHaveLength(0);
     });
 
-    test('a registered reply without an answer shows the check line until its receipt comes', async () => {
+    test.each([['admitted', 'not_delivered'], ['delivered', 'failed_after_delivery'], ['delivered', 'answered']] as const)(
+      'a reply to an earlier service that is %s and ends as %s after the next tap on Reply', async (first, end) => {
+      show = {...wire.show, title:planner};
+      legacyReply = {state:first};
+      await mountReply('saved');
+      await sendReply('Old service');
+      const [{request_id}] = frames(legacy);
+      expect(checkLine()).toBeNull();
+      await openReply();
+      expect(checkLine()).toBeNull();
+      await act(async () => { await mockStore.recordThreadDelivery(String(request_id), thread_id, end, wire.append.dispatch_id); });
+      if (end === 'answered') expect(checkLine()).toBeNull(); else expect(checkLine()).toBeTruthy();
+    });
+
+    test.each(['answered', 'failed_after_delivery'] as const)('a reply the thread sent again follows the new request, here %s', async end => {
+      show = {...wire.show, title:planner};
+      legacyReply = {state:'not_delivered'};
+      await mountReply('saved');
+      await sendReply('Old service');
+      const [{request_id}] = frames(legacy);
+      expect(checkLine()).toBeTruthy();
+      await act(async () => {
+        await mockStore.prepareThreadRetry(String(request_id), 'second-request', {threadId:thread_id, originalRequestId:String(request_id),
+          readRequestId:'proof', state:'not_delivered', dispatchId:wire.append.dispatch_id});
+        await mockStore.beginThreadDispatch('second-request', thread_id);
+        await mockStore.recordThreadDelivery('second-request', thread_id, 'admitted', 'second-route');
+      });
+      expect(checkLine()).toBeNull();
+      await act(async () => { await mockStore.recordThreadDelivery('second-request', thread_id, end, 'second-route'); });
+      if (end === 'answered') expect(checkLine()).toBeNull(); else expect(checkLine()).toBeTruthy();
+      expect(frames(legacy)).toHaveLength(1);
+    });
+
+    // Its row belongs to the earlier agent, so nothing of it is drawn here any more.
+    test('a failed registered reply is not silent once its thread has another lead', async () => {
+      await mountReply('registered');
+      await sendReply('Fails, then the lead moves');
+      await refuse(frames('send')[0]);
+      expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+      expect(checkLine()).toBeNull();
+      const moved = {stream_id:'hostc:fixture-other', generation:'other-generation'};
+      const sessions = stream.getPentacleStreamState().sessions;
+      await act(async () => socket.message({type:'snapshot', sessions:[...sessions, {...sessions[0], stream_id:moved.stream_id,
+        host:'hostc', session_kind:'agent', session_name:'fixture-other', session_generation:moved.generation}], events:[]}));
+      show = {...show, lead:moved, chat:moved};
+      fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+      await tick(150);
+      await openReply();
+      expect(screen.queryByLabelText('Retry sending')).toBeNull();
+      expect(checkLine()).toBeTruthy();
+      expect(replies('registered')).toEqual(['Fails, then the lead moves']);
+    });
+
+    test('a registered reply without an answer reads Sending until its receipt comes, without a line', async () => {
       await mountReply('registered');
       await sendReply('No answer');
       // A live service answers pings: with the labels on their 120 second list clock no other frame comes in.
       const heartbeat = setInterval(() => socket.message({type:'pong'}), 1000);
       try { await tick(31_000); } finally { clearInterval(heartbeat); }
-      expect(checkLine()).toBeTruthy();
+      expect(checkLine()).toBeNull();
+      expect(screen.getByText('No answer')).toBeTruthy();
+      expect(screen.getByText('Sending')).toBeTruthy();
       await land(frames('send')[0]);
       expect(checkLine()).toBeNull();
+      expect(screen.queryByText('No answer')).toBeNull();
+      expect(screen.queryByText('Sending')).toBeNull();
     });
 
-    test('with two open replies the check line stays until neither needs it', async () => {
+    test('two open replies have a row each and no line', async () => {
       await mountReply('registered');
       await sendReply('One');
       await openReply();
@@ -5920,21 +6001,22 @@ describe('ordinary desk thread reading and sending', () => {
       await refuse(two);
       const rows = () => Object.values(stream.getPentacleStreamState().optimisticSends ?? {});
       expect(rows().map(row => row.status)).toEqual(['failed', 'failed']);
+      expect(screen.getAllByLabelText('Retry sending')).toHaveLength(2);
       for (const text of ['One', 'Two']) {
-        expect(checkLine()).toBeTruthy();
+        expect(checkLine()).toBeNull();
         const row = rows().find(item => item.text === text)!;
         await act(async () => { void stream.retryOptimisticSend(row.optimistic_id); });
         await tick(150);
         await land(frames('send').at(-1)!);
       }
-      expect(checkLine()).toBeNull();
+      expect(screen.queryByLabelText('Retry sending')).toBeNull();
     });
 
-    test('the next ordinary send takes the check line away', async () => {
+    test('the next ordinary send leaves Retry in place', async () => {
       await mountReply('registered');
       await sendReply('Fails later');
       await refuse(frames('send')[0]);
-      expect(checkLine()).toBeTruthy();
+      expect(checkLine()).toBeNull();
       await tick(500);
       fireEvent.press(sendButton());
       await tick(150);
@@ -5943,15 +6025,16 @@ describe('ordinary desk thread reading and sending', () => {
       expect(screen.getByLabelText('Retry sending')).toBeTruthy();
     });
 
-    test.each(modes)('%s: the check line never shows to another account', async mode => {
+    test.each(modes)('%s: a failed reply never shows to another account', async mode => {
       await mountReply(mode);
       receipt = {type:append + '.error', error_code:'thread_transition_invalid'};
       await sendReply('Private');
       if (mode === 'registered') await refuse(frames('send')[0]);
-      expect(checkLine()).toBeTruthy();
+      expect(checkLine()).toBeNull();
       await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
       await act(async () => welcome());
       expect(checkLine()).toBeNull();
+      expect(screen.queryByLabelText('Retry sending')).toBeNull();
       expect(screen.queryByDisplayValue('Unrelated')).toBeNull();
     });
 
@@ -10303,7 +10386,7 @@ describe('ordinary desk thread reading and sending', () => {
     const claim = jest.spyOn(mockStore, 'beginThreadDispatch')
       .mockImplementationOnce(async (...args) => { await gate; return begin(...args); });
     const outcome = () => ({
-      failed: !!screen.queryByText('Failed'), check: !!screen.queryByLabelText(/Check delivery status/),
+      failed: !!screen.queryByText('Failed'),
       retry: !!screen.queryByLabelText(/Retry message/), unresolved: !!screen.queryByText('Delivery unresolved'),
     });
     const observed = [];
@@ -10341,7 +10424,7 @@ describe('ordinary desk thread reading and sending', () => {
     expect(frames('send')).toHaveLength(0);
     expect(canonical).toHaveLength(1);
     expect({ observed, canonicalId: canonical[0].id }).toEqual({
-      observed: observed.map(() => ({ failed: false, check: false, retry: false, unresolved: false })),
+      observed: observed.map(() => ({ failed: false, retry: false, unresolved: false })),
       canonicalId: optimistic!.id,
     });
   });

@@ -47,6 +47,13 @@ function replyDestination() {
 /** A reply that was taken over. Its own record says whether it got through. */
 type Sent = {kind: 'row' | 'record' | 'voice'; id: string; account: number; unclear?: boolean; dismissed?: boolean;
   target?: Destination; retry?: () => Promise<unknown>};
+/** The request of a reply, or the newest one that the thread sent again for it. */
+function lastRequest(id: string) {
+  const intents = outboxStore.snapshot().threadIntents;
+  let entry = intents.find(e => e.intent.requestId === id);
+  for (let next = entry; next; next = intents.find(e => e.intent.threadId === entry!.intent.threadId && e.intent.retryOf === entry!.intent.requestId)) entry = next;
+  return entry;
+}
 function needsCheck({kind, id, account, unclear, dismissed}: Sent) {
   if (dismissed || account !== stream.voiceTransportSnapshot().scopeGeneration) return false;
   if (kind === 'voice') {
@@ -57,7 +64,7 @@ function needsCheck({kind, id, account, unclear, dismissed}: Sent) {
     const status = stream.getPentacleStreamState().optimisticSends?.[id]?.status;
     return status === 'failed' || status === 'indeterminate' || !!unclear && (status === 'queued' || status === 'dispatched');
   }
-  const entry = outboxStore.snapshot().threadIntents.find(e => e.intent.requestId === id);
+  const entry = lastRequest(id);
   return !!unclear && !!entry && (!entry.state || ['not_delivered', 'failed_after_delivery'].includes(entry.state));
 }
 function waitingReply(row?: {status: string}) {
@@ -96,7 +103,13 @@ function ReplyRow({reply}: {reply: Sent}) {
   </View>;
 }
 const idle = () => () => {};
-function useSentReplies() {
+type Labels = ReadonlyMap<string, Destination>;
+/** Whether the reply has its row here. One that went to an earlier agent, or that its record settled, has none. */
+function rowDrawn(reply: Sent, labels: Labels) {
+  return !!reply.retry && !!reply.target && labels.get(reply.target.id)?.key === reply.target.key &&
+    (reply.kind !== 'record' || !outboxStore.snapshot().threadIntents.find(e => e.intent.requestId === reply.id)?.state);
+}
+function useSentReplies(labels: Labels) {
   const [sent, setSent] = useState<Sent[]>([]);
   const follow = useCallback((reply: Sent) => setSent(list => [...list.filter(({id}) => id !== reply.id),
     {...list.find(old => old.id === reply.id), ...reply}]), []);
@@ -104,11 +117,16 @@ function useSentReplies() {
   const dismiss = useCallback(() => setSent(list => list.filter(reply => {
     if (!reply.retry) return !needsCheck(reply);
     if (reply.account !== stream.voiceTransportSnapshot().scopeGeneration) return false;
-    if (reply.kind === 'record') return outboxStore.snapshot().threadIntents.some(e => e.intent.requestId === reply.id && !e.state);
+    if (reply.kind === 'record') {
+      const entry = lastRequest(reply.id);
+      // Taken over is not the end: an earlier service can still report a failure.
+      return !!entry && (!entry.state || entry.state === 'admitted' || entry.state === 'delivered');
+    }
     const row = stream.getPentacleStreamState().optimisticSends?.[reply.id];
     return waitingReply(row);
-  }).map(reply => needsCheck(reply) ? {...reply, dismissed:true} : reply)), []);
-  const check = () => sent.some(needsCheck);
+  }).map(reply => !reply.retry && needsCheck(reply) ? {...reply, dismissed:true} : reply)), []);
+  // A row with Retry says enough. The line is for a reply without one, such as a photo or a recording.
+  const check = () => sent.some(reply => !rowDrawn(reply, labels) && needsCheck(reply));
   const has = (kind: Sent['kind']) => sent.some(reply => reply.kind === kind);
   useVoiceSendTime(useVoiceDelivery().takes.filter(take => sent.some(({id}) => id === take.recordingId)));
   stream.usePentacleStreamSelectorWhen(has('row'), check);
@@ -121,7 +139,7 @@ function hasDraft({target, home, binding, draftKey, text, media}: Address) {
   return !!(binding ? text : draftText(key)).trim() || !!media?.attachments?.length || hasStagedAttachments(key);
 }
 
-export function useThreadReply(labels: ReadonlyMap<string, Destination>, composer: string) {
+export function useThreadReply(labels: Labels, composer: string) {
   const {palette} = useActiveTheme();
   const live = useRef(labels);
   live.current = labels;
@@ -146,7 +164,7 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>, compose
   };
   // Send was tapped without a connection. The line lasts until the connection is back.
   const [offline, setOffline] = useState(false);
-  const {sent: replies, follow, dismiss, unclear} = useSentReplies();
+  const {sent: replies, follow, dismiss, unclear} = useSentReplies(labels);
   const closedAt = useRef(-Infinity);
   // Only the label that sent closes, and only when nothing newer is in its box.
   const close = useCallback((tap: number) => {
@@ -360,7 +378,7 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>, compose
         close(address.tap);
       }, claim?.onPersisted, typed ? validate : undefined);
     } catch {
-      if (!taken && selected.current?.binding === binding) setNotice(checkDelivery);
+      if (!typed && !taken && selected.current?.binding === binding) setNotice(checkDelivery);
     } finally {
       if (taken || typed) follow({...sent, unclear:true});
     }

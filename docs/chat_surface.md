@@ -197,8 +197,8 @@ front desk chat's `working.state` then carries `assistant_input_results`: messag
 ID to `queued`, `failed` or `uncertain`, for the newest messages. A message waiting
 at the desk reads "Queued" without Send now or discard. The desk already has the
 message and delivers it when the choice closes. A failed one reads "Could
-not get a reply" in place of Sent. An unconfirmed one reads "Delivery unconfirmed"
-and keeps Sent. Neither offers Retry, because a second send could arrive twice.
+not get a reply" in place of Sent. An unconfirmed one keeps
+Sent and nothing else. Neither offers Retry, because a second send could arrive twice.
 The map of the latest frame is the only source: without it, as with an older
 service, no line shows, and a history row that says failed is not enough. Rows of
 the chat's earlier history look themselves up in the same map. A named message
@@ -239,9 +239,11 @@ the thread record is saved, or a recording has its Send. A failed text reply
 stays on its own row. Newer words and photos stay in the composer. The assistant's
 own composer drops Send and the microphone for half a second after the label
 closed, because the second half of a double tap belongs to the reply. "Check
-delivery in the thread." follows the sent reply itself: it shows while the
-reply failed or stayed unclear and goes away when Retry or a late receipt
-brings it through, or with the next reply or send.
+delivery in the thread." follows a reply without a row there: a sent photo or
+recording, and a text whose record ended as failed or whose thread changed its
+agent. It shows while the reply failed or stayed unclear and goes away when Retry
+or a late receipt brings it through. The next reply or send ends it, too, except
+for a failed text that can still be sent again.
 
 While the assistant session has `home_direct_reply_v1`, Reply only adds the
 label: the assistant's own composer keeps its words and sends an ordinary
@@ -571,15 +573,13 @@ above which rows are missing, and later answers are compared with that row. When
 last reader leaves, one newest read decides, 300 for the chat in front and 25 for
 another. The 15 seconds stand still under a hold and start anew after it.
 
-The chat in front says when newer rows may be missing (`chatBehind` in the state). It
+The chat in front shows when newer rows may be missing (`chatBehind` in the state). It
 is behind from the end of a connection until it is decided. After 3 seconds, or at
-once after a failed read, "Loading newer messages" stands below the newest message,
-and "Reconnecting…" while the connection is down. It is the element of Load earlier in
-its busy state and takes no tap. A new connection does not start the 3 seconds again;
-under a hold they stand still. The arrow to the newest message counts waiting rows with
+once after a failed read, a spinner stands below the newest message, without words. A
+new connection does not start the 3 seconds again; under a hold they stand still. The arrow to the newest message counts waiting rows with
 the new ones. While the chat is behind, the session's last text is not shown as a row
 and the screen's own check for lost rows sends nothing. A chat without
-a row to show has the line in its empty or loading place, in an empty one at once and in
+a row to show has the spinner in its empty or loading place, in an empty one at once and in
 place of "No messages yet.". A chat whose newest page holds nothing to show offers Load
 earlier there. When a cut leaves nothing to show, one older page is asked by itself;
 what lies farther back takes a tap.
@@ -945,8 +945,8 @@ log, labelled Criterion met or Criterion open, and still lead to their own
 message.
 
 When a first status read fails without being refused, the conversation keeps the
-facts and filing cards it holds, each labelled not current, so no row shrinks
-under the reader. Until a read succeeds the Status button announces unknown progress and the
+facts and filing cards it holds as they are, so no row shrinks under the reader.
+Until a read succeeds the Status button announces unknown progress and the
 sheet reads Status unavailable, without the objective, criteria, events or update
 time it held. A refused read, or a change of account or thread scope, clears
 every fact at once.
