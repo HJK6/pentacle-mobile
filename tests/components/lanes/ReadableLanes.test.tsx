@@ -332,7 +332,7 @@ test('malformed optional wire values preserve the existing card and item render'
   const props = { assistantName: 'Assistant', connected: true, updates: [], top: 0, bottom: 0, onChat: jest.fn(), onClose: jest.fn() };
   async function capture(malformed: boolean) {
     if (malformed) {
-      for (const lane of fixture.inventory.lanes) Object.assign(lane, { activity: 'unknown', external: { label: 'Dot', queued: -1 } });
+      for (const lane of fixture.inventory.lanes) Object.assign(lane, { activity: 'unrecognized-value', external: { label: 'Dot', queued: -1 } });
       for (const show of Object.values(fixture.shows)) for (const member of show.members)
         Object.assign(member, { external: [{ label: 'Dot', state: 'unknown' }], latest_event: { kind: 'unknown', at: 'bad-time' } });
     }
@@ -1019,4 +1019,19 @@ test('the large lane: 13, 22 and 59 goals in three slices and one in none over 2
   const drawn = drawnGoals(view);
   expect(drawn).toHaveLength(95);
   expect(new Set(drawn).size).toBe(95);
+});
+
+test.each([
+  ['idle', 'working', p.muted], ['working', 'idle', p.green], ['idle', undefined, p.muted],
+  [undefined, 'idle', p.muted], [undefined, 'working', p.green], [undefined, undefined, p.green],
+] as const)('lane activity on the live list (%s) takes priority over cached detail (%s)', async (activity, detail, color) => {
+  const fixture = readableLanesFixture();
+  const lane = fixture.inventory.lanes.find(l => l.lane_id === 'sample-lane-4')!;
+  lane.activity = activity;
+  fixture.shows[lane.lane_id].projection = { ...lane, activity: detail };
+  const view = setup('full', fixture);
+  openLaneRow(view, lane.lane_id);
+  await act(async () => {});
+  expect(view.getByTestId('readable-lane')).toBeTruthy();
+  expect(within(view.getByTestId('readable-header-sub')).getByText(/^In progress/)).toHaveStyle({ color });
 });

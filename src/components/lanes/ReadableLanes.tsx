@@ -341,12 +341,15 @@ function LaneScreen({ model, data, show, connected, feed, shown, dismissed, onDi
   projectTitle?: string; model: LaneCardViewModel; data: LaneData | null; show: ReturnType<typeof useWorkLaneShow>; connected: boolean; feed: LaneFeed | null; shown: Shown;
   dismissed: boolean; onDismiss(): void; onReopen(): void; onOpen: Open; onBack(): void; onClose?(): void; onHero(b: Box): void; heroHidden: boolean;
 }) {
-  const listed = model.lane, lane = data?.lane ?? listed, cls = readableLaneClass(lane, laneWorking(listed)), quiet = quietClass(cls);
+  // Presence can change without a new detail revision. Prefer the live inventory signal.
+  const listed = model.lane, lane = data?.lane ?? listed;
+  const live = listed.activity != null || listed.parked || listed.state === 'paused' ? listed : lane;
+  const cls = readableLaneClass(live, laneWorking(listed)), quiet = quietClass(cls);
   const members = data?.members ?? [], questions = members.reduce((n, m) => n + (m.open_questions?.count ?? 0), 0);
   const laneWord = laneDisplayWord(lane), parkedDay = readableDay(lane.parked?.at);
   const age = parkedDay ? `${laneWord.toLowerCase()} ${parkedDay}` : lane.state === 'paused'
     ? [laneWord.toLowerCase(), readableAge(lane.state_at)].filter(Boolean).join(' · ') : ago(lane.progress_at);
-  const sub = [laneWord, readableLaneWord(lane), age].filter(Boolean).join(' · ');
+  const sub = [laneWord, readableLaneWord(live), age].filter(Boolean).join(' · ');
   const segments = laneSegments(lane) ?? laneSegments(listed);
   const road = data?.road ?? [];
   // Goals under the slices the reply names, in its order; the rest keep today's sections and the lane's own folds.

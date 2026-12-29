@@ -279,10 +279,11 @@ export function laneRowDetail(model: LaneCardViewModel): { text: string; tone: '
   if (model.lane.state === 'paused') return { text: model.freshnessLabel, tone: 'muted' };
   return { text: [model.leadHost, formatWorkLaneEstimate(model.lane.open_estimate_h, model.lane.estimate_complete !== false)].filter(Boolean).join(' · '), tone: 'muted' };
 }
-export const laneWorking = (lane: WorkLane) =>
-  lane.state === "active" &&
-  (lane.lead?.presence.working === true ||
-    (lane.members ?? []).some(memberHasLiveSeat));
+export const laneWorking = (lane: WorkLane) => {
+  if (lane.parked || lane.state !== "active") return false;
+  if (lane.activity != null) return lane.activity === "working";
+  return lane.lead?.presence.working === true || (lane.members ?? []).some(memberHasLiveSeat);
+};
 export type LaneFlowGroup = "needsYou" | "working" | "paused";
 export function laneFlowGroup(lane: WorkLane): LaneFlowGroup {
   if (lane.state === "blocked" || laneNeedsYou(lane)) return "needsYou";
