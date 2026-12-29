@@ -82,6 +82,23 @@ test.each([
   } finally { j.cleanup(); jest.useRealTimers(); }
 });
 
+test.each(['queued', 'starting'])('a text for an agent that is still %s waits as Sending and goes out once when the agent is ready', async (bootstrap_state) => {
+  const plain = { ...session, stream_id: 'host:plain', session_name: 'plain' };
+  const j = await connect([{ ...plain, bootstrap_state }]);
+  try {
+    const optimisticId = j.stream.sendTurn(plain.stream_id, 'my draft');
+    void j.stream.sendPentacleMessage({ streamId: plain.stream_id, optimisticId, text: 'my draft' }).catch(() => undefined);
+    await flush();
+    expect(j.socket.sends()).toEqual([]);
+    expect(j.stream.getPentacleStreamState().optimisticSends?.[optimisticId]).toMatchObject({ status: 'queued', text: 'my draft' });
+    for (let lists = 0; lists < 2; lists++) {
+      j.socket.message({ type: 'session.inventory', sessions: [plain] });
+      await flush();
+    }
+    expect(j.socket.sends().map(frame => frame.text)).toEqual(['my draft']);
+  } finally { j.cleanup(); }
+});
+
 // The first check fails, every later one succeeds. `later` answers those that are open.
 async function twoTaps(run: (j: Connection, later: () => Promise<void>) => Promise<void>) {
   jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
