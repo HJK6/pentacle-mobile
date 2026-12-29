@@ -158,3 +158,31 @@ test('a film can turn and change sound without reloading, then close at the actu
   buttons.c.onclick!();
   expect(readFilmPageMessage(postMessage.mock.calls.at(-1)![0])).toEqual({ state: 'closed', t: 144 });
 });
+
+test('refused autoplay keeps the saved time until metadata loads, then a seek to zero wins', async () => {
+  const html = filmPage({ origin: ORIGIN, src: ORIGIN + '/film', start: 144, length: '4:48' });
+  const events: Record<string, () => void> = {};
+  const media = {
+    currentTime: 0, duration: 288, paused: true,
+    play: jest.fn().mockRejectedValue(new Error('Gesture required')),
+    addEventListener: (name: string, callback: () => void) => { events[name] = callback; },
+  };
+  const buttons: Record<string, { onclick?: () => void; onchange?: () => void; value: string; setAttribute: jest.Mock }> = {};
+  const document = { getElementById: (id: string) =>
+    id === 'v' ? media : (buttons[id] ??= { setAttribute: jest.fn(), value: '' }) };
+  const postMessage = jest.fn();
+  new Function('window', 'document', 'fetch', html.split('<script>')[1].split('</script>')[0])(
+    { ReactNativeWebView: { postMessage } }, document, async () => ({ status: 200 }));
+  await Promise.resolve();
+  await Promise.resolve();
+  const last = () => readFilmPageMessage(postMessage.mock.calls.at(-1)![0]);
+  expect(last()).toEqual({ state: 'paused', t: 144 });
+  buttons.c.onclick!();
+  expect(last()).toEqual({ state: 'closed', t: 144 });
+  events.loadedmetadata();
+  expect(media.currentTime).toBe(144);
+  buttons.s.value = '0';
+  buttons.s.onchange!();
+  buttons.c.onclick!();
+  expect(last()).toEqual({ state: 'closed', t: 0 });
+});
