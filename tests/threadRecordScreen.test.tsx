@@ -3557,6 +3557,475 @@ describe('ordinary desk thread reading and sending', () => {
       for (const type of [append, legacy, 'send']) expect(frames(type)).toHaveLength(0);
     });
 
+  describe('a quiet recap', () => {
+    const recap = { revision: 'one', summary: 'The survey screen is done', owner: 'Lee', next: 'Send the notes',
+      sources: [{ subject_kind: 'direct_message', subject_stream: 'fixture:desk', subject_id: 'planner-2', happened_at: '2026-01-01T00:02:00.000001Z' }] };
+    const rolling = { question_ids: [] as string[], recap };
+    const second = { ...rolling, recap: { ...recap, revision: 'two', summary: 'New result' } };
+    const failed = { type: detail + '.error', error_code: 'internal_error' } as unknown as typeof show;
+    const routes = ['saved', 'registered'];
+    let plain: typeof show;
+    const quiet = (change: Record<string, unknown> = {}) => ({ ...plain, rolling, ...change }) as typeof show;
+    const note = () => screen.queryByTestId('thread-recap');
+    const messages = ['Planner input', 'Planner response'];
+    async function openThread() {
+      fireEvent.press(await screen.findByLabelText('Open ' + planner));
+      await screen.findByTestId('composer-input');
+      await tick(100);
+    }
+    /** Opens the thread on the answer the test names. */
+    async function openRoute(route: string, first: Record<string, unknown> | typeof failed | undefined) {
+      mockJourney = true;
+      plain = route === 'registered' ? { ...show, chat: lead } : show;
+      show = first === undefined ? plain : quiet(first);
+      await act(async () => activity(0));
+      render(<ThreadsScreen />);
+      await openThread();
+    }
+    test.each(routes)('keeps the normal reconnect delay without a recap on %s', async route => {
+      await openRoute(route, undefined);
+      expect(note()).toBeNull();
+      const before = ThreadSocket.instances.length;
+      await act(async () => socket.close());
+      await tick(999);
+      expect(ThreadSocket.instances).toHaveLength(before);
+      await tick(1);
+      expect(ThreadSocket.instances).toHaveLength(before + 1);
+    });
+
+    async function openAgain() {
+      fireEvent.press(screen.getByTestId('thread-detail-back'));
+      await openThread();
+    }
+    const agentAt = (last_event_at?: string) => ({
+      stream_id: lead.stream_id, session_generation: lead.generation, host: 'hostc', provider: 'codex',
+      session_name: 'fixture-planner', bootstrap_state: 'ready', working: false, last_event_at,
+    });
+    const reply = (last_event_at: string) => act(async () => socket.message({ type: 'snapshot', events: [], sessions: [agentAt(last_event_at)] }));
+    const unsent = () => { for (const type of [append, legacy, 'send', 'prompt.answer']) expect(frames(type)).toHaveLength(0); };
+
+    test('shows the result and next step without the owner below the original messages', async () => {
+      await openRoute('saved', {});
+      expect(rows().map(row => row.text)).toEqual(expect.arrayContaining(messages));
+      const visible = within(note()!);
+      expect(visible.getByText('Recap')).toBeTruthy();
+      expect(visible.getByText(recap.summary)).toBeTruthy();
+      expect(visible.getByText('Next · ' + recap.next)).toBeTruthy();
+      expect(visible.queryByText(/Owner/)).toBeNull();
+      expect(visible.queryByText(new RegExp(recap.owner))).toBeNull();
+      expect(within(note()!).queryAllByRole('button')).toHaveLength(0);
+      unsent();
+    });
+
+    test.each(routes)('only the first answer can bring it, opening the thread again asks anew (%s)', async route => {
+      await openRoute(route, undefined);
+      fireEvent.changeText(input(), 'Unfinished');
+      expect(note()).toBeNull();
+      show = quiet();
+      await tick(31_000);
+      expect(note()).toBeNull();
+      expect(input().props.value).toBe('Unfinished');
+      await openAgain();
+      expect(within(note()!).getByText(recap.summary)).toBeTruthy();
+      expect(input().props.value).toBe('Unfinished');
+      unsent();
+    });
+
+    test.each(routes.flatMap(route => [
+      ['another recap', { rolling: second }], ['no recap', { rolling: { question_ids: [] } }], ['a failed check', undefined],
+      ['a hold', { rolling: { ...rolling, hold: { revision: 'hold', until: null } } }], ['a waiting question', { waiting_for_operator: ['q-1'] }],
+      ['another lead', { lead: { ...lead, generation: 'next-generation' }, ...(route === 'registered' && { chat: { ...lead, generation: 'next-generation' } }) }],
+    ].map(([name, change]) => [name, route, change] as const)))('%s ends it, and the first recap does not come back (%s)', async (_, route, change) => {
+      await openRoute(route, {});
+      expect(note()).toBeTruthy();
+      show = change ? quiet(change as Record<string, unknown>) : failed;
+      await tick(15_000);
+      expect(note()).toBeNull();
+      if (route === 'saved') expect(rows().map(row => row.text)).toEqual(expect.arrayContaining(messages));
+      show = quiet();
+      await tick(31_000);
+      expect(note()).toBeNull();
+      await openAgain();
+      expect(within(note()!).getByText(recap.summary)).toBeTruthy();
+    });
+
+    test.each(['stalls', 'fails'])('a withdrawn recap is gone while the history %s', async mode => {
+      await openRoute('saved', {});
+      expect(note()).toBeTruthy();
+      timelineReply = () => mode === 'stalls' ? undefined as never : { type: history + '.error', error_code: 'internal_error' } as never;
+      show = quiet({ rolling: { question_ids: [] } });
+      const reads = frames(history).length;
+      await tick(15_000);
+      expect(frames(history).length).toBeGreaterThan(reads);
+      expect(note()).toBeNull();
+      show = quiet();
+      await tick(15_000);
+      expect(note()).toBeNull();
+      expect(rows().map(row => row.text)).toEqual(expect.arrayContaining(messages));
+      expect(input()).toBeTruthy();
+    });
+
+    test.each(routes)('the first activity ends it for the rest of the visit (%s)', async route => {
+      await openRoute(route, {});
+      expect(note()).toBeTruthy();
+      const reads = frames(detail).length;
+      await reply('2026-01-01T00:04:00Z');
+      expect(note()).toBeNull();
+      if (route === 'registered') expect(frames(detail).length).toBe(reads);
+      await tick(31_000);
+      expect(note()).toBeNull();
+      show = quiet({ rolling: second });
+      await tick(16_000);
+      expect(note()).toBeNull();
+      await openAgain();
+      expect(within(note()!).getByText('New result')).toBeTruthy();
+    });
+
+    test.each(routes.flatMap(route => ['nothing', 'a whole turn', 'a turn still running', 'a question of its agent'].map(what => [what, route])))(
+      '%s between the opening and its answer (%s)', async (what, route) => {
+        mockJourney = true;
+        plain = route === 'registered' ? { ...show, chat: lead } : show;
+        show = quiet();
+        await act(async () => activity(0));
+        render(<ThreadsScreen />);
+        holdNextShow = true;
+        fireEvent.press(await screen.findByLabelText('Open ' + planner));
+        await tick(100);
+        const held = heldShowFrame!;
+        const working = (on: boolean) => act(async () => socket.message({ type: 'snapshot', events: [], sessions: [{ ...agentAt(), working: on }] }));
+        await working(false);
+        if (what.includes('turn')) await working(true);
+        if (what === 'a whole turn') await working(false);
+        if (what === 'a question of its agent') {
+          const { fixtureCard, notificationFor } = require('./questions/typedFixture');
+          const card = notificationFor(fixtureCard('review'));
+          // Answers outlive a test in the shared question state, so each route asks its own.
+          const asked = { ...card, notification_id: 'n-quiet-' + route, question: { ...card.question, question_id: 'q-quiet-' + route, producer_stream_id: lead.stream_id } };
+          await act(async () => socket.message({ type: 'notification', notification: asked }));
+          await act(async () => socket.message({ type: 'notification', notification: { ...asked, state: 'resolved', resolved_at: '2026-01-01T00:03:31Z' } }));
+        }
+        await act(async () => socket.message({ ...show, request_id: held.request_id }));
+        await screen.findByTestId('composer-input');
+        await tick(300);
+        expect(!!note()).toBe(what === 'nothing');
+        await tick(31_000);
+        expect(!!note()).toBe(what === 'nothing');
+      });
+
+    test.each(routes.flatMap(route => ['no recap', 'a failed check', 'the same recap'].map(what => [what, route])))(
+      '%s in a check that a newer one has overtaken counts all the same (%s)', async (what, route) => {
+        await openRoute(route, {});
+        expect(note()).toBeTruthy();
+        const good = show;
+        await tick(13_000);
+        fireEvent.press(screen.getByTestId('thread-menu-button'));
+        fireEvent.press(screen.getByRole('button', { name: 'Rename thread' }));
+        fireEvent.changeText(screen.getByDisplayValue(planner), 'Garden plan');
+        fireEvent.press(screen.getByText('Save'));
+        await tick(100);
+        const renamed = frames('thread_ledger.thread.rename')[0];
+        holdNextShow = true;
+        await act(async () => socket.message({ type: renamed.type + '.ok', request_id: renamed.request_id, thread_id }));
+        await tick(100);
+        const older = heldShowFrame!;
+        holdNextShow = true;
+        await tick(2_100);
+        const newer = heldShowFrame!;
+        expect(newer.request_id).not.toBe(older.request_id);
+        await act(async () => socket.message({ ...(what === 'no recap' ? plain : what === 'a failed check' ? failed : good), request_id: older.request_id }));
+        await tick(100);
+        expect(!!note()).toBe(what === 'the same recap');
+        await act(async () => socket.message({ ...good, request_id: newer.request_id }));
+        await tick(100);
+        expect(!!note()).toBe(what === 'the same recap');
+      });
+
+    test('an answer that was asked before the thread was opened again does not touch the new visit', async () => {
+      await openRoute('registered', {});
+      holdNextShow = true;
+      await tick(15_000);
+      const old = heldShowFrame!;
+      await openAgain();
+      expect(note()).toBeTruthy();
+      await act(async () => socket.message({ ...plain, request_id: old.request_id }));
+      await tick(100);
+      expect(note()).toBeTruthy();
+    });
+
+    test('a turn that ends without a message ends it too', async () => {
+      await openRoute('registered', {});
+      expect(note()).toBeTruthy();
+      for (const working of [true, false]) {
+        await act(async () => socket.message({ type: 'snapshot', events: [], sessions: [{ ...agentAt(), working }] }));
+        expect(note()).toBeNull();
+      }
+      await tick(16_000);
+      expect(note()).toBeNull();
+    });
+
+    test.each(routes)('a failed first check leaves the thread without one (%s)', async route => {
+      await openRoute(route, {});
+      fireEvent.press(screen.getByTestId('thread-detail-back'));
+      show = failed;
+      fireEvent.press(await screen.findByLabelText('Open ' + planner));
+      await tick(100);
+      show = quiet();
+      await tick(31_000);
+      expect(input()).toBeTruthy();
+      expect(note()).toBeNull();
+    });
+
+    test('a check that follows a rename and fails ends it', async () => {
+      await openRoute('saved', {});
+      expect(note()).toBeTruthy();
+      const reads = frames(detail).length;
+      fireEvent.press(screen.getByTestId('thread-menu-button'));
+      fireEvent.press(screen.getByRole('button', { name: 'Rename thread' }));
+      fireEvent.changeText(screen.getByDisplayValue(planner), 'Garden plan');
+      fireEvent.press(screen.getByText('Save'));
+      show = failed;
+      await tick(100);
+      const renamed = frames('thread_ledger.thread.rename')[0];
+      await act(async () => socket.message({ type: renamed.type + '.ok', request_id: renamed.request_id, thread_id }));
+      await tick(100);
+      expect(frames(detail).length).toBe(reads + 1);
+      show = quiet();
+      await tick(31_000);
+      expect(note()).toBeNull();
+    });
+
+    test('a list that reports something waiting ends it', async () => {
+      await openRoute('saved', {});
+      expect(note()).toBeTruthy();
+      const calm = list;
+      list = { ...list, threads: [{ ...list.threads[0], waiting: true }] };
+      await tick(61_000);
+      expect(note()).toBeNull();
+      list = calm;
+      await tick(61_000);
+      expect(note()).toBeNull();
+    });
+
+    test.each(routes.flatMap(route => [[route, 'the first time'], [route, 'again']]))(
+      'activity before the first answer arrives leaves the thread without one (%s, opened %s)', async (route, how) => {
+        if (how === 'again') {
+          await openRoute(route, {});
+          expect(note()).toBeTruthy();
+          fireEvent.press(screen.getByTestId('thread-detail-back'));
+        } else {
+          mockJourney = true;
+          plain = route === 'registered' ? { ...show, chat: lead } : show;
+          show = quiet();
+          await act(async () => activity(0));
+          render(<ThreadsScreen />);
+        }
+        holdNextShow = true;
+        fireEvent.press(await screen.findByLabelText('Open ' + planner));
+        await tick(100);
+        const held = heldShowFrame!;
+        expect(held.thread_id).toBe(thread_id);
+        await reply('2026-01-01T00:04:00Z');
+        await act(async () => socket.message({ ...show, request_id: held.request_id }));
+        await screen.findByTestId('composer-input');
+        await tick(31_000);
+        expect(note()).toBeNull();
+      });
+
+    test('activity between the first answer and the first messages ends a recap nobody has seen', async () => {
+      plain = show;
+      show = quiet();
+      let page: Record<string, any> | undefined;
+      timelineReply = frame => { if (frame.after_key || page) return timeline; page = frame; return undefined as never; };
+      mockJourney = true;
+      await act(async () => activity(0));
+      render(<ThreadsScreen />);
+      fireEvent.press(await screen.findByLabelText('Open ' + planner));
+      await waitFor(() => expect(page).toBeDefined());
+      await reply('2026-01-01T00:04:00Z');
+      await act(async () => socket.message({ ...timeline, request_id: page!.request_id }));
+      await tick(100);
+      await screen.findByTestId('composer-input');
+      expect(note()).toBeNull();
+    });
+
+    test('a question that waited only until the first messages arrived ends it too', async () => {
+      plain = show;
+      show = quiet();
+      let page: Record<string, any> | undefined;
+      timelineReply = frame => { if (page) return timeline; page = frame; return undefined as never; };
+      mockJourney = true;
+      await act(async () => activity(0));
+      render(<ThreadsScreen />);
+      // The first messages are asked for a second after the thread was opened, so two regular list reads fit before they time out.
+      holdNextShow = true;
+      fireEvent.press(await screen.findByLabelText('Open ' + planner));
+      await tick(1_000);
+      await act(async () => socket.message({ ...show, request_id: heldShowFrame!.request_id }));
+      await waitFor(() => expect(page).toBeDefined());
+      const calm = list, lists = () => frames('thread_ledger.thread.list').length;
+      for (const next of [{ ...list, threads: [{ ...list.threads[0], waiting: true }] }, calm]) {
+        const before = lists();
+        list = next;
+        await tick(next === calm ? 15_000 : 14_300);
+        expect(lists()).toBeGreaterThan(before);
+      }
+      await act(async () => socket.message({ ...timeline, request_id: page!.request_id }));
+      await screen.findByTestId('composer-input');
+      await tick(100);
+      expect(note()).toBeNull();
+    });
+
+    test.each(routes)('a renewed connection hides it and its own first answer decides anew (%s)', async route => {
+      await openRoute(route, {});
+      expect(note()).toBeTruthy();
+      await reply('2026-01-01T00:04:00Z');
+      expect(note()).toBeNull();
+      const renew = async () => {
+        await act(async () => { socket.close(); });
+        expect(note()).toBeNull();
+        await tick(5_000);
+        socket = ThreadSocket.instances.at(-1)!;
+        greet(socket);
+        await act(async () => { socket.message({ type: 'snapshot', sessions: [agentAt('2026-01-01T00:04:00Z')], events: [] }); });
+        await tick(500);
+      };
+      show = quiet({ rolling: second });
+      await renew();
+      expect(within(note()!).getByText('New result')).toBeTruthy();
+      show = plain;
+      await renew();
+      expect(note()).toBeNull();
+      show = quiet();
+      await tick(31_000);
+      expect(note()).toBeNull();
+    });
+
+    test('his own message ends it at once', async () => {
+      await openRoute('saved', {});
+      expect(note()).toBeTruthy();
+      appendReply = () => undefined;
+      fireEvent.changeText(input(), 'One more thing');
+      fireEvent.press(sendButton());
+      await act(async () => {});
+      await waitFor(() => expect(frames(append)).toHaveLength(1));
+      expect(note()).toBeNull();
+    });
+
+    test('what the desk does elsewhere does not end the recap of a thread it answers', async () => {
+      await openRoute('saved', {});
+      const home = { ...assistantVoiceOrigin(), last_event_at: '2026-01-01T00:04:00Z', working: true };
+      await act(async () => socket.message({ type: 'snapshot', events: [], sessions: [agentAt(), home] }));
+      await tick(16_000);
+      expect(note()).toBeTruthy();
+    });
+
+    test('a busy agent causes no checks of its own', async () => {
+      await openRoute('registered', {});
+      const reads = frames(detail).length;
+      for (let i = 10; i < 50; i++) {
+        await reply(`2026-01-01T00:04:${i}Z`);
+        await tick(200);
+      }
+      // Eight seconds hold at most one regular check.
+      expect(frames(detail).length - reads).toBeLessThanOrEqual(1);
+      expect(note()).toBeNull();
+    });
+
+    test.each([
+      ['2026-02-30T12:00:00Z', false], ['0000-01-01T12:00:00Z', false], ['2026-01-01T24:00:00Z', false],
+      ['2026-01-01T12:00:00.1234567Z', false], ['2028-02-29T12:00:00.123456Z', true], ['2026-01-01T12:00:00Z', true],
+    ])('a source at %s is read as the service writes it (%s)', async (happened_at, valid) => {
+      await openRoute('saved', { rolling: { ...rolling, recap: { ...recap, sources: [{ ...recap.sources[0], happened_at }] } } });
+      expect(!!note()).toBe(valid);
+    });
+
+    test.each([
+      ['a waiting question', { waiting_for_operator: ['q-1'] }], ['held work', { held: [{}] }], ['a finished thread', { state: 'finished' }],
+      ['a hold', { rolling: { ...rolling, hold: { revision: 'hold', until: null } } }],
+      ['a proposal', { rolling: { ...rolling, proposal: { revision: 'close' } } }],
+      ['a listed question', { rolling: { ...rolling, question_ids: ['q-1'] } }],
+      ['no sources', { rolling: { ...rolling, recap: { ...recap, sources: [] } } }],
+      ['a source without a time', { rolling: { ...rolling, recap: { ...recap, sources: [{ ...recap.sources[0], happened_at: 'yesterday' }] } } }],
+      ['a blank result', { rolling: { ...rolling, recap: { ...recap, summary: ' ' } } }],
+      ['an unreadable answer', { rolling: 'later' }],
+    ])('is not shown with %s', async (_, change) => {
+      await openRoute('saved', change);
+      expect(note()).toBeNull();
+      expect(rows().map(row => row.text)).toEqual(expect.arrayContaining(messages));
+      show = quiet({ state: 'open', held: [], waiting_for_operator: [] });
+      await tick(15_000);
+      expect(note()).toBeNull();
+      await openAgain();
+      expect(note()).toBeTruthy();
+    });
+
+    test('an unchanged check keeps the same note and the reading place', async () => {
+      await openRoute('saved', {});
+      const mounted = note();
+      expect(mounted).toBeTruthy();
+      readEarlier(420);
+      await tick(200);
+      const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+      try {
+        show = structuredClone(show);
+        await tick(15_000);
+        expect(note()).toBe(mounted);
+        expect(scroll).not.toHaveBeenCalled();
+      } finally { scroll.mockRestore(); }
+    });
+
+    test.each(['reading earlier', 'at the end'])('never moves the list when it is measured or leaves (%s)', async place => {
+      await openRoute('saved', {});
+      expect(note()).toBeTruthy();
+      if (place === 'reading earlier') readEarlier(420);
+      const size = (height: number) => fireEvent(screen.getByTestId('transcript-bottom-item'), 'layout', { nativeEvent: { layout: { height } } });
+      const anchor = listProps().maintainVisibleContentPosition;
+      const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+      try {
+        size(80);
+        size(900);
+        await tick(1_000);
+        show = quiet({ rolling: { question_ids: [] } });
+        await tick(15_000);
+        expect(note()).toBeNull();
+        // At the end the list may only be kept at the end.
+        expect(scroll.mock.calls.filter(([to]) => place !== 'at the end' || to.offset !== 0)).toEqual([]);
+        expect(listProps().maintainVisibleContentPosition).toEqual(anchor);
+      } finally { scroll.mockRestore(); }
+    });
+
+    test('a question card ends it, and the answered card does not bring it back', async () => {
+      seedReview();
+      // The answer outlives this test in the shared question state, so it takes a name of its own.
+      const own = { notification_id: 'n-quiet-recap', question_id: 'q-quiet-recap' };
+      notification = { ...(notification as any), notification_id: own.notification_id, question: { ...(notification as any).question, question_id: own.question_id } } as typeof notification;
+      question = { ...question!, ...own, envelope: { ...question!.envelope, question_id: own.question_id } };
+      const card = { notification, question };
+      question = notification = undefined;
+      await openRoute('saved', {});
+      expect(note()).toBeTruthy();
+      ({ notification, question } = card);
+      await act(async () => socket.message({ type: 'notification', notification }));
+      await tick(15_000);
+      await screen.findByTestId('question-deck-card');
+      expect(note()).toBeNull();
+      const answered = { ...notification, state: 'resolved', resolved_at: '2026-01-01T00:03:31Z' };
+      question = notification = undefined;
+      await act(async () => socket.message({ type: 'notification', notification: answered }));
+      await tick(15_000);
+      expect(screen.queryByTestId('question-deck-card')).toBeNull();
+      expect(note()).toBeNull();
+      await openAgain();
+      expect(note()).toBeTruthy();
+    });
+
+    test('names a time in the reader\'s own zone', async () => {
+      await openRoute('saved', { rolling: { ...rolling, recap: { ...recap, next: 'Send the notes by 2026-01-02T16:00Z' } } });
+      expect(note()).toBeTruthy();
+      expect(within(note()!).queryByText(/16:00Z/)).toBeNull();
+    });
+  });
+
   test.each(['denied', 'registered denial', 'moved', 'handoff'])('feedback during %s retires only invalid authority', async mode => {
     const link = seedReview();
     if (mode === 'registered denial') {

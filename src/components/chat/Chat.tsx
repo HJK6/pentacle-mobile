@@ -102,6 +102,7 @@ import { voiceDelivery, useVoiceDelivery, voiceTakeRow, voiceTakeRowId, retryVoi
 import { WandCastSendIcon } from '../../../src/components/SendGlyphs';
 import ChatActionSheet from '../../../src/components/ChatActionSheet';
 import { selectQuestionDeck, threadQuestionEntry } from '../questions/questionSelectors';
+import { QuietRecap, ThreadRecapNote } from '../threads/ThreadRecapNote';
 import QuestionDeckCard, { CompletedQuestionCard, type CompletedQuestion, type ThreadDeck } from '../questions/QuestionDeckCard';
 import { createQuestionCardStore, questionCardStore } from '../questions/questionCardStore';
 import { ChatConfirmed } from './ChatConfirmed';
@@ -5723,7 +5724,12 @@ function ChatViewport({
   const inspecting = !!sourceNavigation?.exact;
   const ordinaryCards = !inspecting && composer && (threadDeck ? threadDeck.links.length > 0 : homeQuestions);
   const secretCards = !inspecting && composer !== null && !!inlineSecretViews?.length;
-  const cards = ordinaryCards || secretCards ? (
+  // A card or a turn in progress ends the quiet for good. A source or an empty chat only has no place for the recap.
+  const recap = React.useContext(QuietRecap);
+  const disturbed = !!working || !!threadDeck?.links.length || !!inlineSecretViews?.length;
+  useEffect(() => { if (disturbed) recap?.end(); }, [disturbed, recap]);
+  const quiet = !disturbed && !inspecting && composer && !emptyStateVisible ? recap : undefined;
+  const cards = ordinaryCards || secretCards || quiet ? (
     <View testID="transcript-bottom-item" onLayout={event => history.scroll.cardLayout('height', event.nativeEvent.layout.height)}>
       {ordinaryCards ? <QuestionDeckCard embedded threadDeck={threadDeck ?? undefined}
         onDesignOpen={link => { if (restore) restore.inline = link; }} /> : null}
@@ -5731,6 +5737,7 @@ function ChatViewport({
         active={secretViewsActive && history.scroll.isAtBottom && !history.isDragging} accent={Tokens.palette.green}
         sourceMark={<SourceMark isAssistant={streamId === ASSISTANT_STREAM_ID} assistantSigil="djinni"
           machineName={chrome.machineName ?? getChatMachineName('')} accent={Tokens.palette.green} />} /> : null}
+      {quiet ? <ThreadRecapNote recap={quiet.recap} /> : null}
     </View>
   ) : null;
   const { scroll, timeZone, viewerGallery, setViewerGallery, copyFromChat, copiedTargetId, isDragging, setIsDragging,

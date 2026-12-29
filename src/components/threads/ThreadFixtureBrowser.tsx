@@ -20,6 +20,7 @@ import { useThreadStatus, type WarmStatus } from './useThreadStatus';
 import type { ThreadStatusPage } from '../../services/threadStatus';
 import { canArchiveThread, shownLead } from '../../services/threadManage';
 import type { ThreadManage } from './ThreadMenu';
+import { useRecapNote } from './useRecapNote';
 import { canReplaceAgent, leadsByThread, readReplacement, type ReplaceChoice } from '../../services/threadReplace';
 import type { ThreadReplaceActions } from './ThreadReplace';
 import { confirmedThreadRequests, type ThreadTurn } from '../../services/threadTurnPresentation';
@@ -265,6 +266,8 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   const isShowCurrent = useCallback((version: number, token: number) => isCurrent(version)
     && showRequest.current === token, [isCurrent]);
   const setRead = useCallback((next: ReadState) => { active.current = next; setCurrent(next); }, []);
+  const recap = useRecapNote(reader, intents, remote);
+  const { open: openRecap, end: endRecap, readShow } = recap;
   // The access check runs beside a page read. The newest permitted show counts,
   // and a read whose window or connection was retired no longer holds the next one.
   const proven = useRef<Detail | null>(null);
@@ -280,6 +283,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   }, [overviews, setRead]);
   const rejectRead = useCallback((threadId: string, denied: boolean, retireList = denied, combinedTarget?: string) => {
     epoch.current += 1;
+    endRecap();
     warm.last = undefined;
     threadChatCache.drop(threadId);
     savedThreads.drop(threadId);
@@ -287,7 +291,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     if (retireList) onReadDenied?.(threadId);
     setRead({ threadId, reader, show: null, pages: [], unavailable: true, combinedTarget, accessDenied: denied, deniedOn: denied ? currentRefreshKey.current : undefined });
     onShow?.(threadId, null);
-  }, [reader, setRead, onShow, reads, onReadDenied, warm]);
+  }, [reader, setRead, onShow, reads, onReadDenied, warm, endRecap]);
   // Retire A's send binding and history immediately. Keep A selected so an undo
   // can restore its own draft. Only an explicit tap can change the selection.
   const checkCombined = useCallback(async (id: string, target: string, token: number,
@@ -359,7 +363,8 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   const select = useCallback((threadId: string | null, following = false) => {
     const version = ++epoch.current;
     onSelection?.(threadId);
-    if (!threadId) { setRead(null); return; }
+    if (!threadId) { endRecap(); setRead(null); return; }
+    openRecap();
     if (warm.last?.threadId !== threadId) warm.last = undefined;
     // A chat confirmed before starts from its messages, also without a connection. The live read decides about it.
     const kept = following ? null : threadChatCache.peek(chatScope, threadId);
@@ -373,7 +378,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     void (async () => {
       try {
         const renew = reader.beginResume?.(threadId);
-        const row = decodeThreadShow(await reader.show(threadId), threadId);
+        const row = await readShow(threadId);
         if (!isShowCurrent(version, token)) return;
         if (following && !destination(row, threadId)) { rejectRead(threadId, true); return; }
         if (row?.merged_into) return checkCombined(threadId, row.merged_into, token, row);
@@ -418,7 +423,8 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         if (pageRead.current === opening) { pageRead.current = null; wake.current?.(); }
       }
     })();
-  }, [reader, readLatest, setRead, acceptPages, onReadFailure, onSelection, onShow, isCurrent, isShowCurrent, refreshKey, rejectRead, reads, chatScope, warm, checkCombined]);
+  }, [reader, readLatest, setRead, acceptPages, onReadFailure, onSelection, onShow, isCurrent, isShowCurrent, refreshKey, rejectRead, reads, chatScope, warm, checkCombined,
+    openRecap, endRecap, readShow]);
   const openedInitial = useRef<string | undefined>(undefined);
   useEffect(() => {
     // A saved list row is not a live one: a link opens once the live list has answered, as before saved lists.
@@ -470,6 +476,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   useEffect(() => {
     const reconnected = lastRefreshKey.current !== refreshKey;
     lastRefreshKey.current = refreshKey;
+    if (reconnected && active.current) openRecap();
     if (!current?.threadId || current.reader !== reader || refused) return;
     if (refreshKey === null) {
       if (active.current) setRead({ ...active.current, verifiedOn: undefined, earlierRequest: undefined });
@@ -533,7 +540,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       const noHistory = () => { due.newest = Infinity; due.all = Math.max(due.all, started + READ_ALL_EVERY); };
       try {
         const renew = reader.beginResume?.(id);
-        const row = decodeThreadShow(await reader.show(id), id);
+        const row = await readShow(id);
         if (!isShowCurrent(version, token)) return;
         done = true;
         if (row?.merged_into) {
@@ -749,7 +756,8 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     }
     arm();
     return () => { stopped = true; clearTimeout(timer); appState.remove(); signalRead.current = wake.current = undefined; };
-  }, [awaitingReply, current?.threadId, current?.reader, refused, reader, readLatest, setRead, acceptPages, isCurrent, isShowCurrent, refreshKey, reads, chatScope]);
+  }, [awaitingReply, current?.threadId, current?.reader, refused, reader, readLatest, setRead, acceptPages, isCurrent, isShowCurrent, refreshKey, reads, chatScope,
+    openRecap, readShow]);
   // Optional navigation failures can mean either a retired source or lost
   // thread authority. Reuse the ordinary contextual read before retaining
   // the mounted surface and its send binding.
@@ -762,7 +770,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     const token = showRequest.current = reads.beginShow();
     const ticket = threadChatCache.ticket();
     try {
-      const row = decodeThreadShow(await reader.show(id), id);
+      const row = await readShow(id);
       if (!isShowCurrent(version, token)) return null;
       if (row?.merged_into) {
         await checkCombined(id, row.merged_into, token, row);
@@ -803,7 +811,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       }
       return null;
     }
-  }, [reader, refreshKey, reads, isShowCurrent, rejectRead, setRead, onShow, onReadFailure, signal, chatScope, checkCombined]);
+  }, [reader, refreshKey, reads, isShowCurrent, rejectRead, setRead, onShow, onReadFailure, signal, chatScope, checkCombined, readShow]);
   // A thread asked for by its ID is the open one from the first frame, while its live row is still awaited. A failed list read ends the wait, also with a saved row.
   const asked = initialThreadId && openedInitial.current !== initialThreadId && (reader.filtered || (listPending ? !listFailed : threads.some(row => row.id === initialThreadId)))
     ? { threadId: initialThreadId, reader, show: threadChatCache.peek(chatScope, initialThreadId) ?? null, pages: [], unavailable: false } : null;
@@ -824,6 +832,9 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   const milestones = useThreadMilestones(reader.milestones, authorized ? selected?.threadId : undefined, status.scope, milestoneRefresh, recheckAccess);
   milestonesFailed.current = !!milestones.failed;
   const context = useThreadStatusContext(reader, authorized ? selected?.show ?? null : null, status.scope, milestones.entries, milestoneRefresh, recheckAccess, rejectRead);
+  const listed = overviews.some(row => row.thread_id === selected?.threadId && row.waiting === true);
+  const waiting = !!authorized && listed;
+  useEffect(() => { if (listed) endRecap(); }, [listed, recap.note, endRecap]);
   const managing = authorized ? selected?.show : undefined;
   const manage: ThreadManage | undefined = reader.manage && managing ? {
     canDelete: canArchiveThread(managing),
@@ -901,6 +912,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     verified,
     unconfirmed,
     lifecycle: verified ? show.state : undefined,
+    recap: verified && authorized && !waiting && recap.threadId === thread.id ? recap.note : undefined,
     title: selected?.threadId === thread.id && selected.show ? selected.show.title ?? thread.title : thread.title,
     unavailable: selected?.threadId === thread.id && selected.unavailable,
     hideContent: denied,
@@ -918,5 +930,5 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       } catch { /* Recheck ordinary authority before retaining the conversation. */ }
       if (isCurrent(version) && active.current?.threadId === selected.threadId) await recheckAccess(selected.threadId);
       return null;
-    } : undefined} waiting={!!authorized && overviews.some(row => row.thread_id === selected?.threadId && row.waiting === true)} newThread={newThread} threads={projected} selectedThreadId={selected?.threadId ?? null} onSelectThread={select} onLoadEarlier={refreshKey !== null && selected?.verifiedOn === refreshKey && !selected.needsWhole ? loadEarlier : undefined} loadingEarlier={!!selected?.earlierRequest} drafts={drafts} onDraftChange={onDraftChange} onSend={onSend} mediaDraft={mediaDraft} intents={intents} remote={remote} delivery={selected?.show ? delivery : undefined} sendEnabled={sendEnabled} sendPending={sendPending} />;
+    } : undefined} waiting={waiting} newThread={newThread} threads={projected} selectedThreadId={selected?.threadId ?? null} onSelectThread={select} onLoadEarlier={refreshKey !== null && selected?.verifiedOn === refreshKey && !selected.needsWhole ? loadEarlier : undefined} loadingEarlier={!!selected?.earlierRequest} drafts={drafts} onDraftChange={onDraftChange} onSend={onSend} mediaDraft={mediaDraft} intents={intents} remote={remote} delivery={selected?.show ? delivery : undefined} sendEnabled={sendEnabled} sendPending={sendPending} />;
 }
