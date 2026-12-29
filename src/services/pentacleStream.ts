@@ -1060,7 +1060,7 @@ const queuedOptimisticDispatchRequests = new Set<string>();
 const NOT_CONNECTED = 'Pentacle stream is not connected';
 const CHAT_REPLACED = 'Originating chat is unavailable or has been replaced.';
 // Request IDs the service refused. Only these need a new one for the next Retry.
-const refusedSendRequests = new Set<string>();
+const refusedSendRequests = new Map<string, { landed: boolean }>();
 // notification_answer_replay_asymmetry §A — pending notification-answer resolves,
 // keyed by notification_id, that must survive a transport cut and auto-replay once
 // per reconnect generation exactly like a message send. The reducer's optimisticSends
@@ -5016,6 +5016,49 @@ function withApprovalPromptWaiting(next: PentacleStreamState, requestId: string,
     : next;
 }
 
+function refusalFor(row: OptimisticSendState) {
+  const saved = outboxStore.get(row.optimistic_id);
+  return refusedSendRequests.get(row.request_id) ??
+    (saved?.kind === 'text' && saved.frame.request_id === row.request_id ? saved.refusal : undefined);
+}
+
+function rememberRefusal(request: string, landed = false) {
+  const id = state.optimisticByRequestId?.[request];
+  const row = id && state.optimisticSends?.[id];
+  const refusal = { landed: landed || !!(row && refusalFor(row)?.landed) };
+  refusedSendRequests.set(request, refusal);
+  if (!row || !isPlainText(row)) return;
+  if (refusal.landed) unansweredWrites.delete(row.optimistic_id);
+  // The normal failure transition saves the refusal. An already failed row
+  // (including the half-hour question) does not pass through it again.
+  if (row.status === 'failed') void outboxStore.update(row.optimistic_id, e =>
+    e.kind === 'text' && e.frame.request_id === request
+      ? withFailure(e, row.failure_reason ?? 'not_landed', row.optimistic_id) : e).catch(() => undefined);
+}
+
+function settleLateText(row: OptimisticSendState, frame: Record<string, unknown>) {
+  // Apply queue evidence after acknowledgement: the reducer correctly ignores
+  // queue changes on failed rows, which would otherwise leave a Sending caption.
+  const acked = markOptimisticAckedByRequestId(state, row.request_id, Date.now());
+  setState(recordOptimisticSendAcceptanceByRequestId(acked, row.request_id,
+    { ...sendAcceptanceFromFrame(frame), ...providerQueueAcceptance(frame) }));
+}
+
+function handleLateTextProof(request: string, frame: Record<string, unknown>): boolean {
+  const id = state.optimisticByRequestId?.[request];
+  const row = id && state.optimisticSends?.[id];
+  if (!row || row.status !== 'failed' || !isPlainText(row)) return false;
+  if (frame.to_stream_id !== undefined && frame.to_stream_id !== row.stream_id) return true;
+  if (refusalFor(row)) {
+    rememberRefusal(request, true);
+    settlePendingRequest(request)?.resolve(false);
+  } else if (row.failure_reason === DELIVERY_UNCONFIRMED) {
+    settleLateText(row, frame);
+    settlePendingRequest(request)?.resolve(true);
+  } else return false;
+  return true;
+}
+
 function canApplyPendingSendFrame(requestId: string, frame: Record<string, unknown>): boolean {
   const id = state.optimisticByRequestId?.[requestId];
   const row = id ? state.optimisticSends?.[id] : undefined;
@@ -5037,8 +5080,18 @@ function handleExplicitSendRejection(
   message: Record<string, unknown>,
 ) {
   const pending = pendingRequests.get(requestIdValue);
-  if (!pending) return false;
   const { errorCode, errorMessage } = sendRejectionDetails(message);
+  if (!pending) {
+    // The RPC may already have ended with acceptance, before its final answer.
+    const id = state.optimisticByRequestId?.[requestIdValue];
+    const row = id && state.optimisticSends?.[id];
+    if (!row || !isPlainText(row) || !(waitsUnsettled(row) || row.status === 'failed')
+        || (message.to_stream_id !== undefined && message.to_stream_id !== row.stream_id)) return false;
+    noteRefusal(row.optimistic_id, message, errorCode);
+    rememberRefusal(requestIdValue);
+    setState(markOptimisticFailedByRequestId(state, requestIdValue, errorCode));
+    return true;
+  }
 
   if (errorCode === 'optimistic_id_conflict' && pending.retryOnOptimisticIdConflict) {
     const priorOptimisticId = pending.optimisticId || state.optimisticByRequestId?.[requestIdValue];
@@ -5087,8 +5140,8 @@ function handleExplicitSendRejection(
     }
   }
 
-  refusedSendRequests.add(requestIdValue);
   noteRefusal(pending.optimisticId, message, errorCode);
+  rememberRefusal(requestIdValue);
   const voice = activeVoiceIntent(requestIdValue)?.registration;
   const changed = agentChangedRefusal(errorCode, voice || registeredSends.has(pending.optimisticId ?? ''));
   // As after the phone's own check, the take shows the refusal and its row stays ready for Retry.
@@ -6007,6 +6060,7 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
     const receiptState = String(message.state || '');
     const acceptance = sendAcceptanceFromFrame(message);
     if (message.delivery === 'landed' || receiptState === 'landed') {
+      if (handleLateTextProof(message.request_id, message)) return;
       retireLandedPhoto(message.request_id);
       const queueAcceptance = providerQueueAcceptance(message);
       setState(recordOptimisticSendAcceptanceByRequestId(state, message.request_id, queueAcceptance));
@@ -6069,9 +6123,8 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
         });
       }
     } else {
-      if (pending) {
+      if (pending || message.delivery === 'not_landed' || receiptState === 'not_landed')
         handleExplicitSendRejection(message.request_id, 'send.result', message);
-      }
     }
     return;
   }
@@ -6154,6 +6207,7 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
       return;
     }
     const pending = pendingRequests.get(message.request_id);
+    if (message.type === 'send.ok' && handleLateTextProof(message.request_id, message)) return;
       if (pending) {
         if (message.type === 'send.ok') {
           const acceptedState = recordOptimisticSendAcceptanceByRequestId(
@@ -6238,6 +6292,7 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
   }
 
   if (message.type === 'send.indeterminate' && typeof message.request_id === 'string') {
+    if (!canApplyPendingSendFrame(message.request_id, message)) return;
     const pending = pendingRequests.get(message.request_id);
     setState(markOptimisticIndeterminateByRequestId(state, message.request_id, Date.now()));
     if (pending) {
@@ -7169,7 +7224,9 @@ function noteRefusal(id: string | undefined, message: Record<string, unknown>, c
   else if (code === 'thread_chat_stale' || message.phase === 'not_started') unansweredWrites.set(id, writes - 1);
 }
 function withFailure(e: OutboxEntry, error: string, id: string): OutboxEntry {
-  return e.kind === 'text' || e.kind === 'photo' ? { ...e, error, unsent: certainlyUnsent(id) || undefined } : { ...e, error };
+  if (e.kind !== 'text' && e.kind !== 'photo') return { ...e, error };
+  const refusal = e.kind === 'text' && refusedSendRequests.get(String(e.frame.request_id));
+  return { ...e, error, unsent: certainlyUnsent(id) || undefined, ...(refusal && { refusal }) };
 }
 const returningSends = new Set<string>();
 // In the box again, by the account's scope. Their records go once the draft can be saved.
@@ -8411,6 +8468,7 @@ function applyDurableSendReceipt(
   const receiptState = String(receipt.state || receipt.receipt_state || '');
   const acceptance = sendAcceptanceFromFrame(receipt);
   if (receiptState === 'landed') {
+    if (!event && handleLateTextProof(requestId, receipt)) return true;
     const acceptedState = recordOptimisticSendAcceptanceByRequestId(state, requestId, { ...acceptance, ...providerQueueAcceptance(receipt) });
     setState(event
       ? reconcileOptimisticSendWithServerEvent(acceptedState, optimisticId, event)
@@ -8424,8 +8482,8 @@ function applyDurableSendReceipt(
   }
   if (receiptState === 'not_landed') {
     const acceptedState = recordOptimisticSendAcceptanceByRequestId(state, requestId, acceptance);
-    refusedSendRequests.add(requestId);
     unansweredWrites.set(optimisticId, 0);
+    rememberRefusal(requestId);
     setState(markOptimisticFailedByRequestId(
       acceptedState,
       requestId,
@@ -9412,6 +9470,10 @@ async function retryFailedSend(optimisticId: string): Promise<boolean> {
   // keeps the request_id unless the service refused it, so one the service already has is not sent twice:
   // a failure found by the phone says nothing about an earlier attempt. dispatchHeldSend re-reads it from state.
   const priorRequestId = optimistic.request_id;
+  if (refusalFor(optimistic)?.landed) {
+    settleLateText(optimistic, { request_id: priorRequestId });
+    return true;
+  }
   const newRequestId = refusedSendRequests.has(priorRequestId) || optimistic.failure_reason === 'not_landed' ? requestId('send') : priorRequestId;
   const retryTelemetry: RetryTelemetryContext = {
     streamId: optimistic.stream_id,
@@ -11529,7 +11591,7 @@ export function reconnectPentacleStream(
   const preserveHarnessEvents = process.env.EXPO_PUBLIC_HARNESS === '1' &&
     harnessRuntime.isArmed() && harnessRuntime.hasAction('all_chats_regression');
   const crossesAccountBoundary = reason === 'credential-change' || reason === 'endpoint-change';
-  if (crossesAccountBoundary) resetVoiceScope();
+  if (crossesAccountBoundary) { resetVoiceScope(); refusedSendRequests.clear(); }
   if (crossesAccountBoundary && state.homeProfile) {
     streamSliceCache.clear();
     sessionShellSliceCache.clear();
@@ -11687,6 +11749,7 @@ export function __resetPentacleStreamForTests() {
   clearDisconnectBannerTimer();
   failPendingRequests(new Error('test reset'));
   queuedOptimisticDispatchRequests.clear();
+  refusedSendRequests.clear();
   sendInventoryGeneration = null;
   pendingNotificationResolves = {};
   if (ws) {

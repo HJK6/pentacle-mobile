@@ -26,6 +26,8 @@ type Base = {
 };
 export type OutboxText = Base & {
   kind: 'text';
+  // Retry can consume a later proof of delivery without writing the refused text again.
+  refusal?: { landed: boolean };
   registration?: import('./pentacleStream').ChatRegistration;
   draftRevision?: string;
   streamId: string;
