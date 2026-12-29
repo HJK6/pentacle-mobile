@@ -771,9 +771,13 @@ For local transcription the phone saves the complete outgoing message
 in the take. In the same write the typed prefix moves from the draft to
 the saved dispatch. This preserves the words even on older recordings
 without a draft revision. X keeps an unconfirmed message with typed
-words visible. Once the server confirms it did not land, Discard saves
-the words back to the draft before removing the recording. If that write
-fails, Retry keeps the complete saved message, even after a restart.
+words visible and says “Not removed yet. Delivery is not confirmed.”
+If the current connection finds no receipt, the original agent is gone,
+or the server confirms it did not land, X saves the words back to the
+original draft before removing the local recording. If that write fails,
+Retry keeps the complete saved message, even after a restart.
+Discard also works with damaged audio when the manifest proves there
+are no typed words. If one removal fails, the phone still tries the rest.
 Server cancellation can retire the empty server placeholder only. The ordinary
 optimistic row and its retries use the saved message and voice metadata.
 For server transcription the existing send mandate owns delivery. A

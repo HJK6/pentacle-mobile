@@ -572,8 +572,11 @@ export class VoiceDelivery {
       }
       cancellation = result.state;
     }
+    // Use this connection's evidence at X, never a stale rendered row.
+    const returnLocal = !!options.removeLocalCopy && !!t.dispatchIntent && (this.receiptAbsent(t)
+      || this.io.origin(t.origin.streamId, t.origin.generation) === 'unavailable');
     this.absent.delete(id);
-    const work = this.store.discard(id, {...options, cancellation}); // Invalidates the operation epoch synchronously.
+    const work = this.store.discard(id, {...options, cancellation, returnLocal}); // Invalidates the operation epoch synchronously.
     try {
       await work;
       if (this.store.get(id)) return;

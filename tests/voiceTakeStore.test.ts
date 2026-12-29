@@ -1011,9 +1011,9 @@ test.each(['manifest', 'cleanup'] as const)(
       await remove(p);
     };
     await expect(f.store.discardHeld((id) => notified.push(id))).rejects.toThrow();
-    expect(notified).toEqual([first.recordingId]);
+    expect(notified).toEqual(failure === 'cleanup' ? [first.recordingId, second.recordingId] : [first.recordingId]);
     await f.store.setScope(scope);
-    expect(f.store.get(second.recordingId)).toBeDefined();
+    expect(!!f.store.get(second.recordingId)).toBe(failure === 'manifest');
     f.io.write = write;
     f.io.remove = remove;
     await f.store.setScope({ ...scope, credentialId: 'operator-b' });
@@ -1194,4 +1194,36 @@ test('invalid or body-bearing context is never persisted and corruption becomes 
   const restored = new VoiceTakeStore(f.io); await restored.setScope(scope);
   expect(restored.get(t.recordingId)).toBeUndefined();
   expect(restored.snapshot().recoveryFailures).toHaveLength(1);
+});
+
+test.each([false, true])('discard a damaged recording after returning any typed words (typed=%s)', async typed => {
+  const drafts = new OutboxStore(disk().io), f = fixture(drafts);
+  await drafts.setScope(scope);
+  await f.store.setScope(scope);
+  const take = await f.store.create({scope, origin, draft:{textPrefix:typed ? 'Typed' : '', images:[]}});
+  await f.finish(take.recordingId);
+  const audio = f.store.audioUri(f.store.get(take.recordingId)!);
+  f.files.set(audio, 'damaged');
+  const again = new VoiceTakeStore(f.io, drafts);
+  await again.setScope(scope);
+  if (typed) await again.discard(take.recordingId);
+  else await again.removeRecoveryFailure(take.recordingId);
+  expect(again.snapshot().recoveryFailures).toHaveLength(0);
+  expect(again.get(take.recordingId)).toBeUndefined();
+  expect(f.files.has(audio)).toBe(false);
+  expect(drafts.snapshot().drafts[origin.streamId] ?? '').toBe(typed ? 'Typed' : '');
+});
+
+test('one unreadable damaged recording does not prevent discarding the next held recording', async () => {
+  const f = fixture();
+  const first = await f.create(), second = await f.create();
+  f.files.set(f.store.ownedUri(first, 'manifest.json'), 'unreadable');
+  await f.finish(second.recordingId);
+  const audio = f.store.audioUri(f.store.get(second.recordingId)!);
+  f.files.set(audio, 'damaged');
+  const again = new VoiceTakeStore(f.io);
+  await again.setScope({...scope, credentialId:'other'});
+  await expect(again.discardHeld()).rejects.toThrow('recovery_failed');
+  expect(again.snapshot().heldCount).toBe(1);
+  expect(f.files.has(audio)).toBe(false);
 });

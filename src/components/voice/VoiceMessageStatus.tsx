@@ -28,6 +28,9 @@ export async function removeVoiceMessage(take: VoiceTake) {
   } else {
     await discardVoiceTake(id);
   }
+  const kept = voiceDelivery.snapshot().takes.find(current => current.recordingId === id)?.manifest;
+  if (kept?.draft?.textPrefix || kept?.dispatchPrefix)
+    Alert.alert('Voice message', 'Not removed yet. Delivery is not confirmed.');
 }
 
 /** The take owns recovery even after the transcript has replaced the waveform. */

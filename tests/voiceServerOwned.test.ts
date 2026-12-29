@@ -1,4 +1,4 @@
-import { connect, retain, flush, originId, mockDisk, scope } from './helpers/outboxTransport';
+import { connect, retain, flush, originId, mockDisk, scope, MockWebSocket } from './helpers/outboxTransport';
 
 test.each([
   ['uses the transcript field', 'speech held in the provider queue', 'speech held in the provider queue'],
@@ -477,8 +477,12 @@ test('after restarting with a saved dispatch, X keeps the unconfirmed words with
     j.socket.close();
     await sending;
     j.cleanup();
-    j = await connect();
+    // An accepted request is still unconfirmed, but it is not absent.
+    j = await connect(undefined, false, [], async () => {
+      MockWebSocket.instances.at(-1)!.receiptState = 'accepted';
+    });
     await flush();
+    expect(j.voiceDelivery.snapshot().takes[0].receiptAbsent).toBe(false);
     jest.setSystemTime(Date.now() + 130_000);
     const row = j.voiceDelivery.snapshot().takes.find(t => t.recordingId === id)!;
     await require('../src/components/voice/VoiceMessageStatus').removeVoiceMessage(row);
@@ -582,6 +586,63 @@ test('server cancellation during a check cannot erase an unconfirmed local dispa
     await flush();
     expect(j.store.get(id)?.dispatchIntent).toEqual(intent);
     expect(j.socket.frames('send.receipt.get').length).toBeGreaterThan(queries);
+    expect(j.socket.sends()).toHaveLength(1);
+  } finally { j.cleanup(); }
+});
+
+test('X after losing the connection during upload keeps the typed recording and explains why', async () => {
+  const j = await connect(undefined, true);
+  const alert = jest.spyOn(require('react-native').Alert, 'alert').mockImplementation(() => {});
+  try {
+    const take = await retain(j, {prefix:{textPrefix:'Typed'}});
+    const send = j.socket.send.bind(j.socket);
+    j.socket.send = raw => {
+      if (JSON.parse(raw).type === 'upload_blob_init') { j.socket.sent.push(JSON.parse(raw)); return; }
+      send(raw);
+    };
+    const sending = j.voiceDelivery.send(take.recordingId);
+    await flush();
+    j.socket.close();
+    await sending;
+    await flush();
+    jest.setSystemTime(Date.now() + 130_000);
+    await require('../src/components/voice/VoiceMessageStatus').removeVoiceMessage(j.voiceDelivery.snapshot().takes[0]);
+    expect(j.store.get(take.recordingId)?.draft.textPrefix).toBe('Typed');
+    expect(alert).toHaveBeenCalledWith('Voice message', 'Not removed yet. Delivery is not confirmed.');
+    expect(alert).toHaveBeenCalledTimes(1);
+  } finally { alert.mockRestore(); j.cleanup(); }
+});
+
+test.each(['replaced', 'absent', 'stale'])('X uses current evidence for a typed send (%s)', async condition => {
+  const j = await connect();
+  try {
+    const {outboxStore} = require('../src/services/outboxStore') as typeof import('../src/services/outboxStore');
+    await outboxStore.setScope(scope);
+    const {recordingId:id} = await retain(j, {prefix:{textPrefix:'Typed'}});
+    const sending = j.voiceDelivery.send(id);
+    await flush();
+    j.socket.message({type:'send.result', request_id:j.socket.sends()[0].request_id,
+      to_stream_id:originId, delivery:'unknown'});
+    await sending;
+    await flush();
+    await outboxStore.setDraft(originId, 'Later');
+    if (condition === 'replaced') {
+      const sessions = j.stream.getPentacleStreamState().sessions.map(s => s.stream_id === originId
+        ? {...s, session_generation:'another-generation'} : s);
+      j.socket.message({type:'session.inventory', sessions});
+    } else {
+      await j.voiceDelivery.checkAgain(id);
+    }
+    await flush();
+    const row = j.voiceDelivery.snapshot().takes[0];
+    if (condition !== 'replaced') expect(row.receiptAbsent).toBe(true);
+    if (condition === 'stale') { j.socket.close(); await flush(); }
+    jest.setSystemTime(Date.now() + 130_000);
+    await require('../src/components/voice/VoiceMessageStatus').removeVoiceMessage(row);
+    await flush();
+    const kept = condition === 'stale';
+    expect(!!j.store.get(id)).toBe(kept);
+    expect(outboxStore.snapshot().drafts[originId]).toBe(kept ? 'Later' : 'Typed\n\nLater');
     expect(j.socket.sends()).toHaveLength(1);
   } finally { j.cleanup(); }
 });

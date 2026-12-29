@@ -130,7 +130,7 @@ export type VoiceTakeManifest = {
   serverMandate?: { intent: VoiceDispatchIntent; mandate: Record<string, unknown> };
   serverMandateFailed?: boolean;
 };
-type DiscardOptions = { nativeUri?: string; removeLocalCopy?: boolean; cancellation?: 'cancelled' | 'no_mandate' };
+type DiscardOptions = { nativeUri?: string; removeLocalCopy?: boolean; returnLocal?: boolean; cancellation?: 'cancelled' | 'no_mandate' };
 export type VoiceRecoveryFailure = {
   id: string;
   scopeHash: string;
@@ -1103,8 +1103,12 @@ export class VoiceTakeStore {
       for (const file of ['manifest.json', 'manifest.tmp.json']) {
         if (!(await this.io.stat(dir + file)).exists) continue;
         const raw = await this.io.read(dir + file);
-        // Only empty fragments can be proved wordless without a valid manifest.
-        if (/[^\s{}]/.test(raw)) throw new VoiceStorageError('recovery_failed');
+        if (!/[^\s{}]/.test(raw)) continue;
+        // Damaged audio may still have a readable, wordless manifest.
+        let saved: unknown;
+        try { saved = JSON.parse(raw); } catch { throw new VoiceStorageError('recovery_failed'); }
+        if (!validManifest(saved, entry.scopeHash, id) || saved.draft.textPrefix || saved.dispatchPrefix)
+          throw new VoiceStorageError('recovery_failed');
       }
       await this.io.remove(dir);
       this.failures.delete(id);
@@ -1121,7 +1125,8 @@ export class VoiceTakeStore {
         const stopped = t.dispatchIntent
           ? t.delivery.phase === 'not_landed' || (cancellation === 'cancelled' && t.upload?.serverSend && !dispatchText(t.dispatchIntent))
           : !t.serverMandate || t.serverMandateFailed || !!cancellation;
-        if (request.removeLocalCopy || !stopped) {
+        const returnLocal = request.returnLocal && !!dispatchText(t.dispatchIntent);
+        if (!returnLocal && (request.removeLocalCopy || !stopped)) {
           this.records.set(id, freeze({...t, epoch}));
           this.publish();
           return;
@@ -1168,11 +1173,17 @@ export class VoiceTakeStore {
     const failureIds = [...this.failures.values()]
       .filter((failure) => failure.scopeHash !== scope)
       .map((failure) => failure.id);
+    // Finish the selected batch, then report its first failure.
+    let failure: unknown;
     for (const id of recordingIds) {
-      // Notify at durable terminalization, before any potentially blocked cleanup.
-      await this.terminate(id, 'discarded', {}, onTerminalized);
+      try { await this.terminate(id, 'discarded', {}, onTerminalized); }
+      catch (error) { failure ??= error; }
     }
-    for (const id of failureIds) await this.removeRecoveryFailure(id);
+    for (const id of failureIds) {
+      try { await this.removeRecoveryFailure(id); }
+      catch (error) { failure ??= error; }
+    }
+    if (failure) throw failure;
   }
   async removeRecoveryFailure(id: string): Promise<void> {
     const f = this.failures.get(id);
