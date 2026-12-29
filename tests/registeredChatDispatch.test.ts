@@ -82,6 +82,74 @@ test.each([
   } finally { j.cleanup(); jest.useRealTimers(); }
 });
 
+// The first check fails, every later one succeeds. `later` answers those that are open.
+async function twoTaps(run: (j: Connection, later: () => Promise<void>) => Promise<void>) {
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+  const j = await connect([session]);
+  const answered = new Set<unknown>();
+  const later = async () => {
+    for (const frame of j.socket.frames(read)) if (!answered.has(frame)) {
+      answered.add(frame);
+      j.socket.message({ ...show, lead, chat: lead, lead_qualifies: true, request_id: frame.request_id });
+    }
+    await flush();
+  };
+  try {
+    for (const text of ['First', 'Second']) {
+      const optimisticId = j.stream.sendTurn(binding.streamId, text, undefined, undefined, binding)
+        || j.stream.enqueueTurn(binding.streamId, text, undefined, undefined, { registration: binding });
+      void j.stream.sendPentacleMessage({ streamId: binding.streamId, optimisticId, text }).catch(() => undefined);
+    }
+    await flush();
+    answered.add(j.socket.frames(read).at(-1));
+    answer(j, { type: read + '.error', error_code: 'thread_ledger_unavailable' });
+    await flush();
+    await run(j, later);
+  } finally { j.cleanup(); jest.useRealTimers(); }
+}
+const texts = (j: Connection) => j.socket.sends().map(frame => frame.text);
+
+test('a second text waits while the first one is checked again, and both go out in the order of the taps', () => twoTaps(async (j, later) => {
+  await later();
+  expect(texts(j)).toEqual([]);
+  jest.advanceTimersByTime(1000);
+  await flush();
+  for (let n = 0; n < 4; n++) await later();
+  expect(texts(j)).toEqual(['First', 'Second']);
+}));
+
+test('a first text that ends in Retry lets the second one go at once', () => twoTaps(async (j, later) => {
+  jest.advanceTimersByTime(1000);
+  await flush();
+  answer(j, { lead_qualifies: false });
+  await flush();
+  // Now the second text has its own check.
+  expect(j.socket.frames(read)).toHaveLength(3);
+  await later();
+  expect(texts(j)).toEqual(['Second']);
+}));
+
+test('a text of another chat does not wait, and the second one waits no longer than ten seconds', () => twoTaps(async (j, later) => {
+  const other = { ...session, stream_id: 'host:other', session_name: 'other' };
+  j.socket.message({ type: 'session.inventory', sessions: [session, other] });
+  await flush();
+  const id = j.stream.sendTurn(other.stream_id, 'Elsewhere');
+  void j.stream.sendPentacleMessage({ streamId: other.stream_id, optimisticId: id, text: 'Elsewhere' }).catch(() => undefined);
+  await flush();
+  expect(texts(j)).toEqual(['Elsewhere']);
+  for (let tries = 0; tries < 2; tries++) {
+    jest.advanceTimersByTime(tries ? 3000 : 1000);
+    await flush();
+    answer(j, { type: read + '.error', error_code: 'thread_ledger_unavailable' });
+    await flush();
+  }
+  const checks = j.socket.frames(read).length;
+  expect(checks).toBe(3);
+  jest.advanceTimersByTime(6000);
+  await flush();
+  expect(j.socket.frames(read).length).toBe(checks + 1);
+}));
+
 test('queued text survives restart under its original authority and stops on reassignment', async () => {
   const j = await connect([session]);
   const id = j.stream.enqueueTurn(binding.streamId, 'queued', undefined, undefined, { registration: binding });

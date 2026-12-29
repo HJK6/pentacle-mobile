@@ -7424,7 +7424,8 @@ function sendCommand<T>(
   if (inFlight) return inFlight as Promise<T>;
   const streamId = row?.stream_id ?? String(payload.stream_id ?? `${payload.host}:${payload.session_name}`);
   const line = `${scopeGeneration}:${streamId}`;
-  let turn = savedTextsReadFor === scopeGeneration || !outboxRestore ? takeSendTurn(line) : undefined;
+  // A text whose agent is checked again still has the turn of its tap.
+  let turn = keptTurns.get(request_id) ?? (savedTextsReadFor === scopeGeneration || !outboxRestore ? takeSendTurn(line) : undefined);
   const checkAccount = () => {
     if (scopeGeneration !== voiceScopeGeneration || outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope))
       throw voiceError('auth_needed');
@@ -7479,7 +7480,11 @@ function sendCommand<T>(
     return sendCommandOnSocket<T>(payload, requestPrefix, { ...options, requestId: request_id, registration, threadAccess: access,
       onSocketSent: (...sent) => { turn?.over(); options.onSocketSent?.(...sent); } });
   })().finally(() => {
-    turn?.over();
+    if (turn && checkedAgain.delete(request_id)) keepTurn(request_id, turn);
+    else {
+      keptTurns.delete(request_id);
+      turn?.over();
+    }
     outboxTextWork.delete(key);
   });
   outboxTextWork.set(key, work);
@@ -7548,7 +7553,9 @@ function sendCommandOnSocket<T>(
         && certainlyUnsent(optimisticId) && (error as { code?: string })?.code !== 'chat_agent_changed' && (access.current() || !access.sameScope())) {
         composerSaved(optimisticId);
         queuedOptimisticDispatchRequests.add(optimisticId);
-        checkAgentAgain(optimisticId);
+        checkAgentAgain(optimisticId, current.request_id);
+        // Without a connection nothing is written, and the next one sends every text in the order of the taps.
+        if (voiceTransportSnapshot().ready) checkedAgain.add(current.request_id);
         throw new Error(NOT_CONNECTED);
       }
       failedAgentChecks.delete(optimisticId);
@@ -7571,14 +7578,25 @@ function sendCommandOnSocket<T>(
 }
 
 const failedAgentChecks = new Map<string, number>();
+// Requests whose attempt just ended with a check to be made again, and the turns they keep meanwhile. The later texts of
+// the same chat wait behind them, no longer than any turn lasts.
+const checkedAgain = new Set<string>();
+const keptTurns = new Map<string, ReturnType<typeof takeSendTurn>>();
+function keepTurn(request: string, turn: ReturnType<typeof takeSendTurn>) {
+  keptTurns.set(request, turn);
+  void turn.ended.then(() => { if (keptTurns.get(request) === turn) keptTurns.delete(request); });
+}
 // On a connection that stands. A new one sends every queued text itself.
-function checkAgentAgain(id: string) {
+function checkAgentAgain(id: string, request: string) {
   const failures = (failedAgentChecks.get(id) ?? 0) + 1;
   failedAgentChecks.set(id, failures);
   setTimeout(() => {
     const row = state.optimisticSends?.[id];
     const session = row && state.sessions.find((item) => item.stream_id === row.stream_id);
-    if (failedAgentChecks.get(id) !== failures || !voiceTransportSnapshot().ready || !session || row?.status !== 'queued') return;
+    if (failedAgentChecks.get(id) !== failures) return;
+    // It was discarded or ended in another way: the next text goes on.
+    if (row?.status !== 'queued') { keptTurns.get(request)?.over(); return; }
+    if (!voiceTransportSnapshot().ready || !session) return;
     void dispatchHeldSend(id, session, row.attachments).catch(() => undefined);
   }, newestReadPause(failures));
 }

@@ -224,7 +224,8 @@ What cannot go out yet keeps Sending on its row and is tried again by the phone,
 under the same request, for up to 30 minutes. In a thread's chat each attempt first
 reads the thread: an answer that names another agent or refuses access ends it with
 Retry, a missing answer is asked again after 1, 3 and then every 10 seconds and on
-each new connection. In a thread without a chat of its own `heldThreadSends` does the
+each new connection. The later messages of that chat wait behind it until it is written
+or has ended, for at most ten seconds, so the order of the taps stays. In a thread without a chat of its own `heldThreadSends` does the
 same in the order of the taps, also after the person has left the thread. After a
 restart such a message waits for Retry there. A reply addressed from another chat
 waits for Retry when its thread cannot be read. A saved photo goes on with the next
@@ -549,7 +550,9 @@ The rows that waited are stored next, in the order they came. A live row below t
 position that the chat lacks is dropped, because Load earlier brings it. An answer
 is valid when it is complete, not limited, had no piece ignored, holds only numbered
 rows of this chat and names the present session as above. An answer that is not
-stores nothing and marks no start of history. Only a chat that holds nothing takes the
+stores nothing and marks no start of history. The service works an answer out
+from one session, so all its pieces name one generation, and pieces that already overlap
+the rows held may decide the chat before the last one comes. Only a chat that holds nothing takes the
 pieces of its first read as they come, up to one that fails this check. On a decided
 chat a full answer cuts in the same way when it starts above the newest row held at the
 time its read was sent, or above the newest one held when it is stored. A page of older
