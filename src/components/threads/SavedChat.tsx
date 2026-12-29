@@ -8,6 +8,7 @@ import { selectStreamEventsLoadState, subscribeVoiceTransport, usePentacleStream
 import { confirmedRow, useSavedChat, type SavedChat as Saved, type SavedMessage } from '../../services/savedThreads';
 import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
 import Starfield from '../Starfield';
+import { AssistantWords, hostChrome } from '../chat/Chat';
 import { OPEN_WAIT_MS } from './useThreadFactDisplay';
 
 const DAY = 24 * 60 * 60_000;
@@ -19,7 +20,7 @@ function savedTime(at: number | string | undefined, now = Date.now()) {
   return now - date.getTime() < DAY ? clock : `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${clock}`;
 }
 
-/** Saved messages as plain text. Nothing can be sent, opened or answered from here. */
+/** Saved messages, drawn as in the live chat. Nothing can be sent, opened or answered from here. */
 function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string; header: React.ReactNode }) {
   const { palette: p } = useActiveTheme();
   const ready = useSyncExternalStore(subscribeVoiceTransport, () => voiceTransportSnapshot().ready, () => false);
@@ -29,9 +30,11 @@ function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string;
     { includeDraft: false })?.transcriptItems || []).flatMap(row => row.isUser && row.optimisticId && !confirmedRow(row) && (row.text.trim() || row.attachments?.length)
     ? [{ mine: true, text: [...(row.attachments ?? []).map(file => file.filename ?? 'Photo'), row.text.trim()].filter(Boolean).join('\n'), note: row.sendState === 'failed' ? 'Failed sending' : 'Queued' }] : [])));
   const rows: (SavedMessage & { note?: string })[] = [...chat.rows, ...JSON.parse(waiting ?? '[]')];
-  const renderItem = ({ item }: { item: SavedMessage & { note?: string } }) => <View style={[styles.row, item.mine ? styles.mine : styles.theirs,
+  const chrome = hostChrome('');
+  const renderItem = ({ item, index }: { item: SavedMessage & { note?: string }; index: number }) => <View testID="saved-message" pointerEvents="none" style={[styles.row, item.mine ? styles.mine : styles.theirs,
     item.mine && { backgroundColor: p.greenWash, borderColor: p.line }]}>
-    <Text style={[styles.text, { color: p.text }]}>{item.text}</Text>
+    {item.mine ? <Text style={[styles.text, { color: p.text }]}>{item.text}</Text>
+      : <View style={styles.words}><AssistantWords id={`saved-${rows.length - index}`} text={item.text} timestamp={item.at} chrome={chrome} /></View>}
     {item.note || item.at ? <Text style={[styles.time, { color: p.muted }]}>{item.note ?? savedTime(item.at)}</Text> : null}
   </View>;
   return <View testID="saved-chat" style={[StyleSheet.absoluteFill, { backgroundColor: p.ink }]}>
@@ -94,6 +97,7 @@ const styles = StyleSheet.create({
   row: { gap: 4 },
   mine: { alignSelf: 'flex-end', maxWidth: '86%', borderWidth: 1, borderTopLeftRadius: 10, borderBottomRightRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
   theirs: { alignSelf: 'stretch' },
+  words: { gap: 6 },
   text: { fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 22 },
   time: { fontFamily: Fonts.rajdhani.medium, fontSize: 12 },
 });

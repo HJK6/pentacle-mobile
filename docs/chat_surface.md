@@ -872,8 +872,9 @@ absent when no thread is open.
 `src/services/savedThreads.ts` keeps one file, `saved-threads-v1/threads.json` in Library/Caches: the
 thread list (200 rows), the front desk chat and the 20 threads opened last, 50 messages each, 1 MiB in
 all with the oldest going first. After a restart or without a connection the list paints from it, and
-`SavedCover` lays the saved text over a chat until its live rows are there. It has no composer, link or
-action, and nothing of it enters the stream.
+`SavedCover` lays the saved text over a chat until its live rows are there. `AssistantWords` draws an agent's
+words in both, so the formatting is there from the first frame. The cover has no composer, no link in it
+opens, it has no action, and nothing of it enters the stream.
 
 - **Protection:** `ProtectedFile.swift` writes only into a file that iOS keeps encrypted while the phone is
   locked (`NSFileProtectionComplete`), in a folder that no backup takes. When that cannot be proved, nothing

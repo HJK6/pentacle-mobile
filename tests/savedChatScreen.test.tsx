@@ -3,6 +3,7 @@ import { agent, entry, home, homeSession, mockDisk, mockKeychain, envelope, open
 import React from 'react';
 // Without its own cleanup, which waits on timers that this suite replaces.
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react-native/pure';
+import { Text } from 'react-native';
 import { carriesText } from './helpers/carriesText';
 import { flush } from './helpers/outboxTransport';
 
@@ -10,6 +11,7 @@ jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
 // Its endless animation never ends here.
 jest.mock('../src/components/ArcaneAtoms', () => ({ ...jest.requireActual('../src/components/ArcaneAtoms'), Spinner: () => null }));
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
+jest.mock('../modules/pentacle-message-text', () => ({ __esModule: true, default: 'MessageTextNativeBoundary', selectionHostView: () => 'SelectionHostBoundary' }));
 const mockNavigation = { getState: () => undefined, goBack: () => undefined };
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true, useNavigation: () => mockNavigation }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 59, bottom: 34, left: 0, right: 0 }) }));
@@ -45,6 +47,10 @@ const show = async (path: 'threads' | 'assistant') => {
   render(<Screen />);
   await act(flush);
 };
+/** The words of the saved messages: an agent's as iOS draws them, the person's own as text. */
+const savedWords = () => { const view = screen.queryByTestId('saved-chat'); return view ? [
+  ...within(view).UNSAFE_queryAllByType('MessageTextNativeBoundary' as any).flatMap(({ props }) => props.runs.map((run: { text: string }) => run.text)),
+  ...within(view).UNSAFE_queryAllByType(Text).map(({ props }) => props.children)].join('') : ''; };
 const step = (work: () => unknown) => act(async () => { await work(); await flush(); });
 /** The service answers every ledger read of this socket from now on. */
 function serve(answers: Record<string, (frame: any) => object | undefined>) {
@@ -61,7 +67,7 @@ const shown = (id: string, over = {}) => ({ ...wire.show, thread_id: id, canonic
 test('the list is there, a tap shows the saved messages of a thread, and nothing can be sent from them', async () => {
   await show('threads');
   await step(() => fireEvent.press(screen.getByText('Record thread')));
-  expect(screen.getByText('Saved words of the record')).toBeTruthy();
+  expect(savedWords()).toContain('Saved words of the record');
   expect(screen.getByTestId('saved-chat-state').props.children).toMatch(/^Saved .+\. Not connected\.$/);
   expect(screen.queryByLabelText('Opening thread')).toBeNull();
   expect(screen.queryByTestId('composer-input')).toBeNull();
@@ -69,7 +75,24 @@ test('the list is there, a tap shows the saved messages of a thread, and nothing
   await step(() => fireEvent.press(screen.getByTestId('thread-detail-back')));
   expect(screen.queryByTestId('saved-chat')).toBeNull();
   await step(() => fireEvent.press(screen.getByText('Agent thread')));
-  expect(screen.getByText('Saved answer of the lead')).toBeTruthy();
+  expect(savedWords()).toContain('Saved answer of the lead');
+});
+
+test('saved messages look like the live ones from the first frame, and nothing opens from them', async () => {
+  app.end();
+  app = await open([homeSession()], [saidAtHome(1, '## Plan\n\nThe **gate** is [open](https://example.com/gate) at 2026-12-28T13:00Z.\n\n- first step\n\n```\nnpm test\n```')]);
+  app.turn('background');
+  app.end();
+  phone.state = 'active';
+  app = await open();
+  await show('assistant');
+  const saved = screen.getByTestId('saved-chat');
+  expect(within(saved).queryByText(/##|\*\*|```|\]\(/)).toBeNull();
+  expect(savedWords()).toMatch(/Plan[^#*]*The gate is open at .*(AM|PM)/);
+  expect(savedWords()).not.toMatch(/##|\*\*|```|\]\(|13:00Z/);
+  expect(carriesText(screen.toJSON(), 'npm test')).toBe(true);
+  // The live screen is behind it, and a tap on a saved word goes nowhere.
+  expect(within(saved).getAllByTestId('saved-message').every(row => row.props.pointerEvents === 'none')).toBe(true);
 });
 
 test('the live thread takes over in one step', async () => {
@@ -78,7 +101,7 @@ test('the live thread takes over in one step', async () => {
   serve({ 'thread_ledger.thread.list': list, 'thread_ledger.thread.show': frame => shown(frame.thread_id) });
   await step(() => app.accept([homeSession(), agent()]));
   // Its access is confirmed, its messages are still on their way.
-  expect(screen.getByText('Saved words of the record')).toBeTruthy();
+  expect(savedWords()).toContain('Saved words of the record');
   expect(screen.getByTestId('saved-chat-state').props.children).toMatch(/Loading newer messages/);
   const reads = app.socket.frames('thread_ledger.timeline');
   expect(reads.length).toBeGreaterThan(0);
@@ -95,14 +118,14 @@ test('a refusal takes the saved messages off the screen and out of the phone', a
   await show('threads');
   await step(() => fireEvent.press(screen.getByText('Record thread')));
   await step(async () => { await app.accept(); app.socket.message({ type: 'hello.error', error_code: 'operator_auth_invalid' }); });
-  expect(screen.queryByText('Saved words of the record')).toBeNull();
+  expect(savedWords()).not.toContain('Saved words of the record');
   expect(screen.queryByText('Record thread')).toBeNull();
   expect([...mockDisk.keys()].filter(key => key.includes('saved-threads'))).toEqual([]);
 });
 
 test('the front desk chat shows its saved messages until its live rows are there', async () => {
   await show('assistant');
-  expect(screen.getByText('Hello from Home')).toBeTruthy();
+  expect(savedWords()).toContain('Hello from Home');
   expect(screen.getByTestId('saved-chat-state').props.children).toMatch(/Not connected\.$/);
   await step(() => app.accept([homeSession(), agent()], [saidAtHome(1, 'Hello from Home'), saidAtHome(3, 'News from Home')]));
   await act(async () => { jest.advanceTimersByTime(500); await flush(); });
@@ -124,10 +147,10 @@ test('a message that still waits for a connection does not hide the saved chat o
   await flush();
   expect(Object.values(app.stream.getPentacleStreamState().optimisticSends ?? {})).toHaveLength(2);
   await show('assistant');
-  expect(screen.getByText('Hello from Home')).toBeTruthy();
+  expect(savedWords()).toContain('Hello from Home');
   await act(async () => { jest.advanceTimersByTime(2_000); await flush(); });
   const saved = within(screen.getByTestId('saved-chat'));
-  expect(saved.getByText('Hello from Home')).toBeTruthy();
+  expect(savedWords()).toContain('Hello from Home');
   // It stands below the saved ones and says that it waits.
   expect(saved.getByText('Written without a connection')).toBeTruthy();
   expect(saved.getByText('Photo')).toBeTruthy();
@@ -147,18 +170,18 @@ test('page reads without an answer leave the saved messages, on the screen and o
   await step(() => app.accept([homeSession(), agent()]));
   await wait(50);
   expect(asked).toBeGreaterThan(2);
-  expect(screen.getByText('Saved words of the record')).toBeTruthy();
+  expect(savedWords()).toContain('Saved words of the record');
   expect(app.saved.chat(b)?.rows).toHaveLength(1);
 });
 
 test('an agent chat that is a record now loses its earlier messages before the record is read', async () => {
   await show('threads');
   await step(() => fireEvent.press(screen.getByText('Agent thread')));
-  expect(screen.getByText('Saved answer of the lead')).toBeTruthy();
+  expect(savedWords()).toContain('Saved answer of the lead');
   serve({ 'thread_ledger.thread.list': list, 'thread_ledger.thread.show': frame => shown(frame.thread_id) });
   await step(() => app.accept([homeSession(), agent()]));
   expect(app.socket.frames('thread_ledger.timeline').length).toBeGreaterThan(0);
-  expect(screen.queryByText('Saved answer of the lead')).toBeNull();
+  expect(savedWords()).not.toContain('Saved answer of the lead');
   expect(app.saved.chat(a)).toBeUndefined();
 });
 

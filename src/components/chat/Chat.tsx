@@ -4616,7 +4616,6 @@ export const TranscriptRow = memo(function TranscriptRow({
     );
   }
 
-  const blocks = parseAssistantBlocks(item.text);
   const messageTargetId = messageCopyTargetId(item.id);
   const link = Platform.OS === 'ios' ? item.dashboardLink : undefined;
   const designLink = link && onOpenDesign && isDesignLink(link) ? link : undefined;
@@ -4673,34 +4672,28 @@ export const TranscriptRow = memo(function TranscriptRow({
         onLongPress={Platform.OS === 'ios' ? undefined : () => onCopy?.({ targetId: messageTargetId, copyKind: 'message', text: item.text })}
         delayLongPress={350}
       >
-        <MessageTextRow.Provider value={item.id}>
         <MessageSelectionOrder.Provider value={selectionOrder}>
-        {/* iOS draws consecutive prose of the row in one native view, so a selection can cross blocks. */}
-        {Platform.OS === 'ios' ? assistantRenderUnits(item.text, item.timestamp).map((unit) => {
-          if (unit.type === 'prose') return <ProseGroupText key={unit.blockId} blocks={unit.blocks} blockId={unit.blockId} />;
-          if (unit.type === 'text-block') return renderTextBlockBreaker(unit.block, unit.index, unit.prefix, unit.key);
-          if (unit.type === 'md-block') return renderMdBlock(unit.block, unit.key);
-          return renderAssistantCard(unit.block, unit.chunk, item.id, chrome, onCopy);
-        }) : blocks.map((block, index) => {
-          if (block.type === 'edit' || block.type === 'command') {
-            return renderAssistantCard(block, index, item.id, chrome, onCopy);
-          }
-          return (
-            <FormattedAssistantText
-              key={`${item.id}-text-${index}`}
-              text={block.text}
-              rowId={item.id}
-              blockId={`text-${index}`}
-              onCopy={onCopy}
-            />
-          );
-        })}
+          <AssistantWords id={item.id} text={item.text} timestamp={item.timestamp} chrome={chrome} onCopy={onCopy} />
         </MessageSelectionOrder.Provider>
-        </MessageTextRow.Provider>
       </MessageBodyContainer>
     </Animated.View>
   );
 });
+
+/** The words of an agent's message, in the live chat and in the saved one. */
+export function AssistantWords({ id, text, timestamp, chrome, onCopy }: { id: string; text: string; timestamp?: string; chrome: HostChrome; onCopy?: CopyHandler }) {
+  return <MessageTextRow.Provider value={id}>
+    {/* iOS draws consecutive prose of the row in one native view, so a selection can cross blocks. */}
+    {Platform.OS === 'ios' ? assistantRenderUnits(text, timestamp).map((unit) => {
+      if (unit.type === 'prose') return <ProseGroupText key={unit.blockId} blocks={unit.blocks} blockId={unit.blockId} />;
+      if (unit.type === 'text-block') return renderTextBlockBreaker(unit.block, unit.index, unit.prefix, unit.key);
+      if (unit.type === 'md-block') return renderMdBlock(unit.block, unit.key);
+      return renderAssistantCard(unit.block, unit.chunk, id, chrome, onCopy);
+    }) : parseAssistantBlocks(text).map((block, index) => block.type === 'edit' || block.type === 'command'
+      ? renderAssistantCard(block, index, id, chrome, onCopy)
+      : <FormattedAssistantText key={`${id}-text-${index}`} text={block.text} rowId={id} blockId={`text-${index}`} onCopy={onCopy} />)}
+  </MessageTextRow.Provider>;
+}
 
 function renderAssistantCard(
   block: Extract<AssistantBlock, { type: 'edit' | 'command' }>,
