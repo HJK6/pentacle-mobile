@@ -6292,9 +6292,10 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
   }
 
   if (message.type === 'send.indeterminate' && typeof message.request_id === 'string') {
-    if (!canApplyPendingSendFrame(message.request_id, message)) return;
     const pending = pendingRequests.get(message.request_id);
-    setState(markOptimisticIndeterminateByRequestId(state, message.request_id, Date.now()));
+    if (canApplyPendingSendFrame(message.request_id, message)) {
+      setState(markOptimisticIndeterminateByRequestId(state, message.request_id, Date.now()));
+    }
     if (pending) {
       settlePendingRequest(message.request_id);
       pending.resolve(true);

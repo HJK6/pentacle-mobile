@@ -128,3 +128,19 @@ test('proof for another chat cannot settle the half-hour question', async () => 
   expect(saved()).toHaveLength(1);
   j.cleanup();
 });
+
+test('an ambiguous reply for another generation settles the call without changing this send', async () => {
+  const j = await connect(sessions);
+  const id = j.stream.sendTurn(chat, words)!;
+  const completed = jest.fn();
+  void j.stream.sendPentacleMessage({ streamId: chat, text: words, optimisticId: id }).then(completed, completed);
+  await flush();
+  const { request_id } = writes()[0];
+  const before = j.stream.getPentacleStreamState().optimisticSends?.[id];
+  expect(completed).not.toHaveBeenCalled();
+  socket().message({ type: 'send.indeterminate', request_id, session_generation: 'replacement' });
+  await flush();
+  expect(completed).toHaveBeenCalledTimes(1);
+  expect(j.stream.getPentacleStreamState().optimisticSends?.[id]).toEqual(before);
+  j.cleanup();
+});
