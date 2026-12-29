@@ -275,3 +275,56 @@ test('AC3: exact same-text send does not reuse or dispatch a queued durable-answ
   await settled;
   unsubscribe();
 });
+
+test.each([
+  ['decision', 'Route B', 'second'],
+  ['approval', 'Don’t buy', 'decline'],
+])('a saved %s selection survives submission, reconnect and a cold read without an echo', async (kind, label, value) => {
+  const { buildDurableQuestionResolution, durableQuestionCardModel } = require('../src/services/agentQuestionNotifications');
+  const { savedQuestionAnswer } = require('pentacle-chat-core');
+  const id = 'saved-' + kind;
+  const open = {
+    notification_id: id, state: 'open', producer: 'agent_question.v1', title: 'Choose one', body: 'Two choices',
+    created_at: new Date(CREATED_AT).toISOString(), actions: [{ kind: 'yes_no' }],
+    question: { question_id: 'q-' + kind, producer_stream_id: STREAM_ID, state: 'open', response_mode: 'single_choice',
+      options: [{ label: 'First', value: 'first' }, { label, value }],
+      card: { v: 1, kind, ...(kind === 'approval' && { subkind: 'spend' }), recommended: 'first' } },
+  };
+  const { stream, socket, unsubscribe } = connectedStream();
+  socket.message({ type: 'notification', notification: open });
+  const model = durableQuestionCardModel(stream.getPentacleStreamState().notifications.find(row => row.notification_id === id));
+  const request = stream.resolveNotification(buildDurableQuestionResolution(model, model.items[0], { selectedOptionIndex: 2 }));
+  const frame = JSON.parse(socket.sent.at(-1)!);
+  expect(frame).toMatchObject({ type: 'notification.resolve', notification_id: id, selections: [value] });
+  const saved = { ...open, state: 'answered', question: { ...open.question, state: 'answered', answer: { selections: frame.selections } } };
+  socket.message({ type: 'notification.resolve.ok', request_id: frame.request_id, notification: saved });
+  await request;
+  const verify = (client: typeof stream) => {
+    const rows = client.getPentacleStreamState().notifications.filter(row => row.notification_id === id);
+    expect(rows).toHaveLength(1);
+    expect(savedQuestionAnswer(rows[0].question).selectedIndices).toEqual([2]);
+    expect(rows[0].question?.options[1].label).toBe(label);
+  };
+  verify(stream);
+  socket.closeFromServer();
+  jest.advanceTimersByTime(1_000);
+  const again = MockWebSocket.instances.at(-1)!;
+  again.open();
+  again.message({ type: 'session.inventory', sessions: [producerSession()] });
+  const read = async (client: typeof stream, ws: MockWebSocket) => {
+    ws.message({ type: 'notification', notification: { ...open, notification_id: 'other' } });
+    const result = client.listNotifications({ states: ['answered', 'resolved'], merge: true });
+    const lookup = JSON.parse(ws.sent.at(-1)!);
+    expect(lookup).toMatchObject({ type: 'notification.list', states: ['answered', 'resolved'] });
+    ws.message({ type: 'notification.list.ok', request_id: lookup.request_id, notifications: [saved] });
+    await result;
+    verify(client);
+    expect(client.getPentacleStreamState().notifications.some(row => row.notification_id === 'other')).toBe(true);
+    expect(ws.sent.map(raw => JSON.parse(raw).type)).not.toContain('notification.resolve');
+  };
+  await read(stream, again);
+  unsubscribe();
+  const cold = connectedStream();
+  await read(cold.stream, cold.socket);
+  cold.unsubscribe();
+});

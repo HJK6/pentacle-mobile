@@ -23,6 +23,16 @@ shows the generic card unchanged and stays answerable.
   (byte-identical to pentacle's `services/agent-orch/tests/fixtures/secret_card_v1.json`) holds the
   two invented secret cards; the harness fixture `session:secret_cards` builds from it.
 
+## Completed questions in chat
+
+Chat reads confirmed answers from the notification record. It merges recent terminal
+records after reconnect and looks up older rows by notification ID. A thread also
+requires the full source and an exact question ID. The saved choice comes from the
+answer values, never the recommendation. The collapsed heading opens the original
+card in place with static options and any saved note. Only known answer text survives
+when the original context is missing. Secret entries, secret views, codes, skipped
+answers and unsettled attempts never become completed cards.
+
 ## Drawing
 
 `src/components/questions/typed/`:

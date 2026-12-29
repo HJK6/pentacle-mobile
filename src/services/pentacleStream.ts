@@ -11423,6 +11423,7 @@ export async function listNotifications(args: {
   states?: string[];
   limit?: number;
   notificationIds?: string[];
+  merge?: boolean;
 } = {}): Promise<PentacleNotification[]> {
   const payload: Record<string, unknown> = { type: 'notification.list' };
   if (args.notificationIds) {
@@ -11431,6 +11432,7 @@ export async function listNotifications(args: {
   }
   if (Array.isArray(args.states)) payload.states = args.states;
   if (typeof args.limit === 'number') payload.limit = args.limit;
+  if (args.merge) return sendCommand<PentacleNotification[]>(payload, 'notification-lookup');
   readOpenQuestions();
   return sendCommand<PentacleNotification[]>(payload, 'notification-list');
 }

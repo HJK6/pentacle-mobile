@@ -1,4 +1,5 @@
 import React from 'react';
+import type { SavedQuestionAnswer } from 'pentacle-chat-core';
 import { Pressable, Text, View } from 'react-native';
 import { Fonts, Tokens } from '../../../../constants/Colors';
 import { themedStyles } from '../../../../constants/themes';
@@ -24,6 +25,55 @@ function Marker({ on, accent, multi }: { on: boolean; accent: string; multi?: bo
 }
 
 const RecommendedMark = ({ accent }: { accent: string }) => <Text style={[styles.rec, { color: accent }]}>{'  RECOMMENDED'}</Text>;
+
+function OptionContent({ option, on, multi, accent, recommended }: {
+  option: Pick<TypedOption, 'label' | 'description'>; on: boolean; multi: boolean; accent: string; recommended: boolean;
+}) {
+  return (
+    <>
+      <Marker on={on} accent={accent} multi={multi} />
+      <View style={styles.optionCopy}>
+        <Text style={styles.optionLabel}>
+          {option.label}
+          {recommended ? <RecommendedMark accent={accent} /> : null}
+        </Text>
+        {option.description ? <Text style={styles.optionDescription}>{option.description}</Text> : null}
+      </View>
+    </>
+  );
+}
+
+export function SavedOptions({ question, answer, accent, expanded }: {
+  question: MobileQuestionItem; answer: SavedQuestionAnswer; accent: string; expanded: boolean;
+}) {
+  const recommended = typedCardOf(question)?.recommended;
+  const options = typedOptions(question);
+  const selected = answer.selectedIndices;
+  const rows = expanded ? options : options.filter(option => selected.includes(option.index));
+  const text = answer.text && (!expanded || !selected.length) ? answer.text : '';
+  if (!rows.length && !text) return null;
+  return (
+    <View style={styles.stack}>
+      {rows.map(option => {
+        const on = selected.includes(option.index);
+        const rec = expanded && !!recommended && option.value === recommended;
+        return (
+          <View key={option.index} accessible accessibilityRole="text"
+            accessibilityLabel={[option.label, on && 'Selected', rec && 'Recommended', expanded && option.description].filter(Boolean).join(', ')}
+            style={[styles.option, on && { borderColor: accent, backgroundColor: GREEN_WASH(accent) }]}>
+            {expanded && option.image ? <QuestionPicture blob={option.image.blob} alt={option.image.alt} title={option.label} aspect={1.45} /> : null}
+            <OptionContent option={expanded ? option : { label: option.label }} on={on} multi={!!question.multiSelect} accent={accent} recommended={rec} />
+          </View>
+        );
+      })}
+      {text ? (
+        <View style={[styles.option, { borderColor: accent, backgroundColor: GREEN_WASH(accent) }]}>
+          <OptionContent option={{ label: text }} on multi={false} accent={accent} recommended={false} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
 
 // The answer area of a typed card: plain rows, grouped rows with chips, a number stepper, or picture tiles.
 export default function TypedOptions({ question, draft, hasDraft, accent, disabled, onChange, onChoices, testPrefix }: Props) {
@@ -119,14 +169,7 @@ export default function TypedOptions({ question, draft, hasDraft, accent, disabl
           <Pressable key={option.index} testID={`${testPrefix}-option-${option.index}`} accessibilityRole={multi ? 'checkbox' : 'radio'}
             accessibilityState={{ checked: on, disabled: !!disabled }} disabled={disabled} onPress={() => choose(option.index)}
             style={[styles.option, on && { borderColor: accent, backgroundColor: GREEN_WASH(accent) }]}>
-            <Marker on={on} accent={accent} multi={multi} />
-            <View style={styles.optionCopy}>
-              <Text style={styles.optionLabel}>
-                {option.label}
-                {option.value === recommended ? <RecommendedMark accent={accent} /> : null}
-              </Text>
-              {option.description ? <Text style={styles.optionDescription}>{option.description}</Text> : null}
-            </View>
+            <OptionContent option={option} on={on} multi={multi} accent={accent} recommended={option.value === recommended} />
             {option.entry ? (
               <View testID={`${testPrefix}-entry-${option.index}`} style={styles.stepper}>
                 <Pressable testID={`${testPrefix}-entry-down`} accessibilityRole="button" accessibilityLabel="Decrease" disabled={disabled}
