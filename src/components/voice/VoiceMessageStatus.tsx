@@ -12,18 +12,18 @@ import { discardRetainedVoiceTake, VoiceControlButton } from './VoiceTakeControl
 import VoiceBubble from './VoiceBubble';
 
 /**
- * X on a failed voice message deletes its local copy at once (operator, 2026-11-15).
- * A server-owned send still gets a cancel attempt first so the server stops trying.
+ * Try server cancellation first. A failed draft return must reach the row's
+ * error handler. Only the store can decide whether local removal is safe.
  */
 export async function removeVoiceMessage(take: VoiceTake) {
   const id = take.recordingId;
   if (take.manifest.serverMandate && !take.manifest.serverMandateFailed) {
     if (require('../../services/pentacleStream').voiceTransportSnapshot().ready) {
-      try { await discardVoiceTake(id); } catch { /* fall through to local removal */ }
+      await discardVoiceTake(id);
     }
     if (!voiceDelivery.snapshot().takes.some(current => current.recordingId === id)) return;
     await discardVoiceTake(id, { removeLocalCopy: true });
-  } else if (take.manifest.dispatchIntent) {
+  } else if (take.manifest.dispatchIntent && take.status !== 'not_landed') {
     await discardVoiceTake(id, { removeLocalCopy: true });
   } else {
     await discardVoiceTake(id);

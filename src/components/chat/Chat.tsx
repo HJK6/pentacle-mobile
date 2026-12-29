@@ -22,7 +22,7 @@ import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
 import { selectSessionDetail, decodeThreadTimelineKey, QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart, type ThreadTimelineKey } from 'pentacle-chat-core';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
 import { useChatTimeZone } from '../../../src/services/chatTimeZone';
-import { useComposerDraft, draftText, draftRevision, submitSelection, unclaimedDraft, assetLeaving, releaseDraft, restoreDraft, submitDraft, settleDraft } from '../../../src/services/composerDrafts';
+import { useComposerDraft, draftText, draftRevision, savedDraftRevision, submitSelection, unclaimedDraft, assetLeaving, releaseDraft, restoreDraft, submitDraft, settleDraft } from '../../../src/services/composerDrafts';
 import { consumeStagedAttachments, stagingGeneration, useStagedAttachments } from '../../../src/services/composerAttachments';
 import { countWaitingRows, getPentacleStreamState, holdPentacleChatRows, olderReadRoomIn, requestStatusLog, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
 import { presentEarlierLocalMessages } from '../../../src/services/coldOutboxPresentation';
@@ -1099,7 +1099,10 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
     const row: ThreadRow = voiceTakeRow(take);
     // Local transcription can finish before the thread receipt or stream row exists.
     const transcript = take.transcription?.transcript.text.trim();
-    if (transcript) row.text = [take.draft?.textPrefix, transcript].filter(Boolean).join('\n');
+    if (transcript) {
+      const payload = take.manifest?.dispatchIntent?.payload;
+      row.text = String(payload?.message || payload?.text || [take.draft?.textPrefix, transcript].filter(Boolean).join('\n'));
+    }
     if (ledger) {
       row.threadRequestId = threadVoiceRequestId(take.recordingId);
       row.localIntent = true;
@@ -6550,6 +6553,7 @@ export function ComposerBar({
           originGeneration: capturedOrigin.session_generation,
           originLabel: record ? voiceOriginLabel ?? chrome.title : captureStreamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity(getPentacleStreamState()).name : voiceOriginLabel || (origin?.title || origin?.display_name ? displayTitleForShell(origin) : 'Chat'),
           textPrefix,
+          ...(textPrefix && {revision:savedDraftRevision(inputKey ?? captureStreamId)}),
           images: capturedImages.slice(),
           threadDestination: threadVoiceDestination, registration, replyToMessageId: replyTo,
           ...(opening && {opening: {linkedFrom: typeof mediaDraft?.target === 'string' ? mediaDraft.target : undefined}}),

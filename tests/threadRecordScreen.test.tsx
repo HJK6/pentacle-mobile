@@ -5947,6 +5947,42 @@ describe('ordinary desk thread reading and sending', () => {
         expect(spoken(mode)).toHaveLength(0);
       });
 
+      test('a silent registered voice prefix returns to the addressed reply after switching back to Home', async () => {
+        mockRealVoice = true;
+        show = {...show, media_protocol:'thread_media_v1'};
+        const { setVoiceLifecycle, voiceDelivery, resetVoicePresentationForTests, pressVoiceHeader, voiceRecorder } = voiceServices();
+        await act(async () => {
+          resetVoicePresentationForTests();
+          setVoiceLifecycle({foreground:true, unlocked:true});
+          await voiceDelivery.initialize();
+        });
+        await mountReply('registered');
+        holdVoiceTranscript = true;
+        fireEvent.changeText(input(), 'Reply only');
+        await tick(150);
+        await act(async () => { await pressVoiceHeader(); });
+        await tick(200);
+        expect(voiceRecorder.isActive()).toBe(true);
+        await act(async () => { await voiceRecorder.send(); });
+        await waitFor(() => expect(frames('transcribe_blob')).toHaveLength(1));
+        await tick(1500);
+        expect(replyLabel()).toBeNull();
+        const { ASSISTANT_STREAM_ID } = require("../src/services/assistantIdentity");
+        expect(mockStore.snapshot().drafts[ASSISTANT_STREAM_ID]).toBe('Unrelated');
+        await act(async () => socket.message({type:'transcribe_blob.ok',
+          request_id:frames('transcribe_blob')[0].request_id, text:'', duration_s:2.5}));
+        await tick(1200);
+        expect(input().props.value).toBe('Unrelated');
+        expect(frames('send')).toEqual([]);
+        await openReply();
+        expect(input().props.value).toBe('Reply only');
+        fireEvent.press(sendButton());
+        await tick(300);
+        expect(replies('registered')).toEqual(['Reply only']);
+        expect(homeSends()).toHaveLength(0);
+        expect(input().props.value).toBe('Unrelated');
+      });
+
       test('a discarded recording ends its listeners at once', async () => {
         const { voiceDelivery } = voiceServices();
         const subscribe = voiceDelivery.subscribe, checks = new Set<() => void>();
@@ -6871,6 +6907,224 @@ describe('ordinary desk thread reading and sending', () => {
         await act(async () => { await voiceServices().pressVoiceHeader(); });
         await tick(200);
       }
+      test.each(['record again', 'tap Send'])('voice prefix belongs to one saved message while waiting for a receipt (%s)', async action => {
+        await headerHome();
+        fireEvent.changeText(input(), 'Prefix');
+        await tick(150);
+        await headerStart();
+        await act(async () => { await voiceServices().voiceRecorder.send(); });
+        await waitFor(() => expect(frames('send').map(f => f.message)).toEqual(['Prefix\nVoice note']));
+        await tick(1500);
+        const box = input().props.value;
+        if (action === 'record again') {
+          await headerStart();
+          expect(voiceServices().voiceRecorder.isActive()).toBe(true);
+          await act(async () => { await voiceServices().voiceRecorder.send(); });
+        } else {
+          const button = screen.queryByTestId('composer-send-button');
+          if (button) fireEvent.press(button);
+        }
+        await tick(1500);
+        await landHere(frames('send')[0]);
+        await tick(2500);
+        const expected = action === 'record again' ? ['Prefix\nVoice note', 'Voice note'] : ['Prefix\nVoice note'];
+        expect(frames('send').map(f => f.message)).toEqual(expected);
+        expect(box).toBe('');
+      });
+
+      async function holdTranscription() {
+        await headerHome();
+        holdVoiceTranscript = true;
+        fireEvent.changeText(input(), 'Prefix');
+        await tick(150);
+        await headerStart();
+        await act(async () => { await voiceServices().voiceRecorder.send(); });
+        await waitFor(() => expect(frames('transcribe_blob')).toHaveLength(1));
+        await tick(1500);
+        return async (text = 'Voice note') => {
+          holdVoiceTranscript = false;
+          await act(async () => socket.message({type:'transcribe_blob.ok',
+            request_id:frames('transcribe_blob')[0].request_id, text, duration_s:2.5}));
+          await tick(1000);
+        };
+      }
+
+      test.each(['record again', 'tap Send'])('voice prefix is used once during transcription (%s)', async action => {
+        const finish = await holdTranscription();
+        if (action === 'record again') {
+          await headerStart();
+          expect(voiceServices().voiceRecorder.isActive()).toBe(true);
+          await act(async () => { await voiceServices().voiceRecorder.send(); });
+        } else {
+          const button = screen.queryByTestId('composer-send-button');
+          if (button) fireEvent.press(button);
+        }
+        await tick(1500);
+        await finish();
+        expect(frames('send').map(f => f.message)).toEqual(['Prefix\nVoice note']);
+        await landHere(frames('send')[0]);
+        await tick(2500);
+        expect(frames('send').map(f => f.message)).toEqual(action === 'record again'
+          ? ['Prefix\nVoice note', 'Voice note'] : ['Prefix\nVoice note']);
+      });
+
+      test('voice prefix returns to the box once on silence, even after discard', async () => {
+        const finish = await holdTranscription();
+        expect(input().props.value).toBe('');
+        await finish('   ');
+        expect(frames('send')).toEqual([]);
+        expect(input().props.value).toBe('Prefix');
+        expect(voiceServices().voiceDelivery.snapshot().takes[0].draft.textPrefix).toBe('');
+        fireEvent.press(await screen.findByTestId('voice-send-discard'));
+        await tick(500);
+        expect(input().props.value).toBe('Prefix');
+        fireEvent.press(sendButton());
+        await tick(300);
+        expect(frames('send').map(f => f.message)).toEqual(['Prefix']);
+      });
+
+      test.each(['silence', 'save error'])('voice prefix has one owner during Retry after %s', async failure => {
+        const finish = await holdTranscription();
+        const { voiceTakeStore } = require('../src/services/voiceTakeStore');
+        const save = jest.spyOn(voiceTakeStore, 'saveTranscription');
+        if (failure === 'save error') save.mockRejectedValueOnce(new Error('storage_write_failed'));
+        try { await finish(failure === 'silence' ? '' : 'Voice note'); }
+        finally { save.mockRestore(); }
+        const silent = failure === 'silence';
+        expect(input().props.value).toBe(silent ? 'Prefix' : '');
+        if (!silent) expect(screen.getAllByText('Prefix')).toHaveLength(1);
+        holdVoiceTranscript = true;
+        fireEvent.press(await screen.findByTestId('voice-send-retry'));
+        await tick(1600);
+        expect(frames('transcribe_blob')).toHaveLength(2);
+        const button = screen.queryByTestId('composer-send-button');
+        if (button) fireEvent.press(button);
+        await tick(400);
+        if (silent) await landHere(frames('send')[0]);
+        await act(async () => socket.message({type:'transcribe_blob.ok',
+          request_id:frames('transcribe_blob')[1].request_id, text:'Voice note', duration_s:2.5}));
+        await tick(1500);
+        expect(frames('send').map(f => f.message)).toEqual(silent ? ['Prefix', 'Voice note'] : ['Prefix\nVoice note']);
+        expect(voiceTakeStore.snapshot().takes[0].draft.textPrefix).toBe('');
+        await landHere(frames('send').at(-1)!);
+        await waitFor(() => expect(voiceTakeStore.snapshot().takes).toHaveLength(0));
+      });
+
+      test.each(['silence', 'discard'])('voice prefix comes back ahead of a new edit on %s', async how => {
+        const finish = await holdTranscription();
+        fireEvent.changeText(input(), 'New edit');
+        if (how === 'silence') await finish('');
+        else await act(async () => {
+          const {voiceDelivery} = voiceServices();
+          await voiceDelivery.discard(voiceDelivery.snapshot().takes[0].recordingId);
+        });
+        await tick(500);
+        expect(input().props.value).toBe('Prefix\n\nNew edit');
+        expect(mockStore.snapshot().drafts[ASSISTANT_STREAM_ID]).toBe('Prefix\n\nNew edit');
+        expect(frames('send')).toEqual([]);
+      });
+
+      test.each(['saved', 'refused'])('voice prefix returns once while a later text is being %s', async outcome => {
+        const finish = await holdTranscription();
+        const save = holdSave();
+        await sendReply('Later');
+        expect(input().props.value).toBe('Later');
+        await finish('');
+        await save(outcome === 'saved' ? undefined : new Error('disk full'));
+        await tick(1200);
+        expect(input().props.value).toBe(outcome === 'saved' ? 'Prefix' : 'Prefix\n\nLater');
+        expect(frames('send').map(f => f.message)).toEqual(outcome === 'saved' ? ['Later'] : []);
+      });
+
+      test('voice prefix returns to Home and silent Retry keeps its own publication', async () => {
+        await headerHome();
+        await openReply();
+        holdVoiceTranscript = true;
+        fireEvent.changeText(input(), 'Prefix');
+        await tick(150);
+        await headerStart();
+        await act(async () => { await voiceServices().voiceRecorder.send(); });
+        await waitFor(() => expect(frames('transcribe_blob')).toHaveLength(1));
+        holdVoiceTranscript = false;
+        await act(async () => socket.message({type:'transcribe_blob.ok',
+          request_id:frames('transcribe_blob')[0].request_id, text:'', duration_s:2.5}));
+        await tick(1500);
+        expect(input().props.value).toBe('Prefix');
+        expect(frames('send')).toEqual([]);
+        fireEvent.press(await screen.findByTestId('voice-send-retry'));
+        await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+        expect(input().props.value).toBe('Prefix');
+      });
+
+      test('voice prefix does not block a different draft during transcription', async () => {
+        const finish = await holdTranscription();
+        await sendReply('Another');
+        expect(frames('send').map(f => f.message)).toEqual(['Another']);
+        fireEvent.changeText(input(), 'Still editing');
+        await finish();
+        expect(frames('send').map(f => f.message)).toEqual(['Another', 'Prefix\nVoice note']);
+        expect(input().props.value).toBe('Still editing');
+        const {voiceDelivery} = voiceServices();
+        const id = voiceDelivery.snapshot().takes[0].recordingId;
+        await act(async () => { await voiceDelivery.discard(id, {removeLocalCopy:true}); });
+        expect(voiceDelivery.snapshot().takes[0].manifest.dispatchIntent?.payload.message).toBe('Prefix\nVoice note');
+        expect(input().props.value).toBe('Still editing');
+        await landHere(frames('send')[1]);
+        await waitFor(() => expect(voiceDelivery.snapshot().takes).toHaveLength(0));
+      });
+
+      test('header start cancelled during the draft write returns words to the original account only', async () => {
+        await headerHome();
+        const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+        fireEvent.changeText(input(), 'Prefix');
+        await tick(150);
+        const write = storage.io.write;
+        let resume!: () => void;
+        const gate = new Promise<void>(resolve => { resume = resolve; });
+        let clearing = false;
+        storage.io.write = async (path, contents) => {
+          const row = JSON.parse(contents);
+          if (row.kind === 'draft' && row.text === '' && row.streamId === ASSISTANT_STREAM_ID) {
+            clearing = true;
+            await gate;
+          }
+          await write(path, contents);
+        };
+        try {
+          let start!: Promise<unknown>;
+          await act(async () => { start = Promise.resolve(voiceServices().pressVoiceHeader()); });
+          await waitFor(() => expect(clearing).toBe(true));
+          await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174005')); });
+          await tick(200);
+          await act(async () => { resume(); await start; });
+          await tick(500);
+        } finally { resume(); storage.io.write = write; }
+        expect(voiceServices().voiceRecorder.isActive()).toBe(false);
+        expect(mockStore.snapshot().drafts[ASSISTANT_STREAM_ID]).not.toBe('Prefix');
+        expect(frames('send')).toEqual([]);
+        await act(async () => { await voiceServices().voiceDelivery.discardHeld(); });
+        const copy = disk();
+        storage.files.forEach((v, k) => copy.files.set(k, v));
+        storage.dirs.forEach(k => copy.dirs.add(k));
+        const fresh: OutboxStore = new Store(copy.io);
+        await fresh.setScope({serverIdentity, credentialId:credentialId!});
+        expect(fresh.snapshot().drafts[ASSISTANT_STREAM_ID]).toBe('Prefix');
+        expect(voiceServices().voiceDelivery.snapshot().heldCount).toBe(0);
+      });
+
+      test('voice prefix stays with the saved take across a draft restart during transcription', async () => {
+        await holdTranscription();
+        expect(voiceServices().voiceDelivery.snapshot().takes[0].draft.textPrefix).toBe('Prefix');
+        const copy = disk();
+        storage.files.forEach((v, k) => copy.files.set(k, v));
+        storage.dirs.forEach(k => copy.dirs.add(k));
+        const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+        const fresh: OutboxStore = new Store(copy.io);
+        await fresh.setScope({serverIdentity, credentialId:credentialId!});
+        expect(fresh.snapshot().drafts[ASSISTANT_STREAM_ID] ?? '').toBe('');
+        expect(input().props.value).toBe('');
+      });
+
       test('voice prefix reply releases the label before the next ordinary message', async () => {
         await headerHome();
         await openReply();

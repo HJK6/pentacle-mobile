@@ -748,16 +748,37 @@ file and calls authenticated `transcribe_blob`. Before text dispatch, Discard
 removes the row, deletes the file and prevents late completion from sending.
 Upload/transcription failure or empty text leaves a failed row with Retry and
 Discard. Retry preserves the transcription request ID and recorded origin.
+The first saved take owns the typed prefix. The app clears only the
+original draft revision. A failed transcription or outgoing save shows
+the words on the failed row. Retry uses that row alone. Silence and
+discard before dispatch return the prefix once, ahead of later edits in
+the original chat or addressed thread. Removing a local copy or checking
+an uncertain delivery never returns words.
 
-A nonempty transcript immediately replaces the pending voice row with the
-ordinary optimistic text send, explicitly identified by its optimistic ID.
-Only text and `meta: {voice: {duration_s}}` are sent to the agent. The audio file
-is deleted after receiving the transcript; after text dispatch, the existing
-receipt/reconnect/retry lifecycle owns delivery. `pentacleStream.ts` preserves
-voice metadata on the optimistic event and every retry payload. Daemon echoes
-and history project `item.voice`, so the text bubble's mic/duration caption
-survives reload. Recording/transcription state is process-local; app restart
-does not recover unfinished takes.
+Startup cancellation, X and removal of held recordings all use the same
+check. A recording with typed words can be removed only after delivery
+is confirmed or the original account's draft durably owns the words.
+A saved transcript alone proves neither. If the return fails, the row
+keeps the words for Retry. Discarding held recordings leaves drafts alone.
+
+The take and draft are separate files. The phone saves the take before
+clearing the draft. On return it writes the recording ID with the draft
+before releasing the prefix in the take. Recovery checks the original
+account, composer key, draft revision and recording ID to finish an
+interrupted move. Identical words typed again count as a new edit.
+
+For local transcription the phone saves the complete outgoing message
+in the take. In the same write the typed prefix moves from the draft to
+the saved dispatch. This preserves the words even on older recordings
+without a draft revision. X keeps an unconfirmed message with typed
+words visible. Once the server confirms it did not land, Discard saves
+the words back to the draft before removing the recording. If that write
+fails, Retry keeps the complete saved message, even after a restart.
+Server cancellation can retire the empty server placeholder only. The ordinary
+optimistic row and its retries use the saved message and voice metadata.
+For server transcription the existing send mandate owns delivery. A
+confirmed cancellation or empty transcript can return the words. A
+pending receipt never holds the composer.
 
 Lifecycle evidence uses tagged `chat.voice.*` events with `mobile_voice`, the
 voice spec's `bug_ref`, origin stream and recording identity. Focused coverage:

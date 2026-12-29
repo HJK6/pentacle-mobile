@@ -7,6 +7,7 @@ import { useCallback, useState, useSyncExternalStore } from 'react';
 // draft) from a late failed send restoring older text.
 const drafts = new Map<string, { text: string; revision: number }>();
 const listeners = new Set<() => void>();
+export const savedDraftRevision = (streamId: string) => outboxStore.draftRevision(streamId);
 export const draftRevision = (streamId: string) => drafts.get(streamId)?.revision ?? 0;
 export const draftText = (streamId: string) => drafts.get(streamId)?.text ?? '';
 export function setDraft(streamId: string, value: string | ((text: string) => string)) {

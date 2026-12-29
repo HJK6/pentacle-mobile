@@ -11,14 +11,14 @@ export function VoiceControlButton({ label, children, onPress, disabled, testID 
 }
 /**
  * Discard a take without asking. A live server mandate is cancelled through the daemon (nothing
- * more to do while the transport is down or the send is already in flight); a take with a
- * dispatch intent is removed outright, since a delivered message still arrives through its echo.
+ * more to do while the transport is down or the send is already in flight); a negative receipt
+ * permits returning the words. The store protects any unconfirmed typed dispatch.
  */
 export function discardRetainedVoiceTake(take: VoiceTake) {
   const id = take.recordingId;
   if (take.manifest.serverMandate && !take.manifest.serverMandateFailed) {
     if (require('../../services/pentacleStream').voiceTransportSnapshot().ready) run(() => discardVoiceTake(id));
-  } else if (take.manifest.dispatchIntent) {
+  } else if (take.manifest.dispatchIntent && take.status !== 'not_landed') {
     run(() => discardVoiceTake(id, { removeLocalCopy: true }));
   } else run(() => discardVoiceTake(id));
 }
