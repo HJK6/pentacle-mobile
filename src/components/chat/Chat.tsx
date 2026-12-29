@@ -5159,9 +5159,12 @@ export function useChatScroll() {
   }, [setAtBottom]);
   // What lay above the reader's screen when a tap opened the questions. Newer rows do not change it.
   const beforeCard = useRef<{ above: number; closed?: boolean } | null>(null);
+  // Ends a jump to a far row that still tries to arrive.
+  const cancelRow = useRef<(() => void) | undefined>(undefined);
   const jumpToLatest = useCallback((requested = interaction.current) => {
     if (requested !== interaction.current) return;
     resetGesture();
+    cancelRow.current?.();
     beforeCard.current = null;
     jumpRef.current = !isAtBottomRef.current;
     reader.jumpStarted();
@@ -5214,7 +5217,7 @@ export function useChatScroll() {
     });
     return () => subscription.remove();
   }, [resetGesture, reader]);
-  return { reader, phase, earlierFrom, fingers, handoff, interrupt, afterAdmission, revealCard, cardLayout, cancelCard, beforeCard, isAtBottom, isAtBottomRef, gestureRef, jumpRef, isDragging, setIsDragging, resetGesture, setAtBottom, transcriptRef, jumpToLatest };
+  return { reader, phase, earlierFrom, fingers, handoff, interrupt, afterAdmission, revealCard, cardLayout, cancelCard, beforeCard, cancelRow, isAtBottom, isAtBottomRef, gestureRef, jumpRef, isDragging, setIsDragging, resetGesture, setAtBottom, transcriptRef, jumpToLatest };
 }
 
 const inputKey = threadInputRowId;
@@ -5739,6 +5742,7 @@ function ChatViewport({
     threadDeck.store.show();
     return true;
   }, native?.quoteTarget, () => scroll.revealCard(true), scroll.cancelCard);
+  scroll.cancelRow.current = sourceAdapter.cancelPending;
   // Only the iOS host reports an extended selection, so Android and web skip the block lists.
   const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(transcriptData) : NO_SELECTION_ROWS, [transcriptData, timeZone]);
   const extendedSelection = useTranscriptExtendedSelection(selectionRows);
@@ -6215,7 +6219,7 @@ function ChatViewport({
             }}
             onMomentumScrollEnd={event => endGesture(event, 'momentum')}
             // A tap on the status bar is the reader's own way to the newest message, and sends no drag.
-            onScrollToTop={event => { beforeCard.current = null; endGesture(event, 'top'); }}
+            onScrollToTop={event => { beforeCard.current = null; sourceAdapter.cancelPending(); endGesture(event, 'top'); }}
             maxToRenderPerBatch={TRANSCRIPT_RENDER_BATCH_ROWS}
             initialNumToRender={INITIAL_RENDERED_TRANSCRIPT_ROWS}
             windowSize={Platform.OS === 'ios' ? 21 : 3}
