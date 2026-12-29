@@ -1,6 +1,6 @@
 import React from 'react';
 import { processColor, StyleSheet, Text } from 'react-native';
-import { render, screen, within } from '@testing-library/react-native';
+import { fireEvent, render, screen, within } from '@testing-library/react-native';
 import { getActiveTheme } from '../constants/themes';
 import { OriginContext, ThreadOriginRow } from '../src/components/chat/ThreadOriginRow';
 
@@ -30,6 +30,17 @@ test.each(['named', 'quoted'])('%s reply paints the tint on the full text contai
       colorStops:[{color:processColor('#55cfe71a')}, {color:processColor('#55cfe700')}],
     }]);
   }
+});
+
+test('an answer to a message without words keeps a way back to it, without quoting anything', async () => {
+  const quote = jest.fn(), parent = { streamId:'home', messageId:'photo', daemonSeq:1 };
+  render(<OriginContext.Provider value={{labels:new Map(), open:jest.fn(), quote, reply:jest.fn()}}>
+    <ThreadOriginRow origin={{direction:'from', threadId:'music', title:'Music composer', handover:true, parent}}><Text>Use navy.</Text></ThreadOriginRow>
+  </OriginContext.Provider>);
+  expect(screen.getByText('Music composer')).toBeTruthy();
+  expect(screen.queryByText(/[“”]|undefined|Original/)).toBeNull();
+  fireEvent.press(screen.getByLabelText('Show original message in Music composer'));
+  expect(quote).toHaveBeenCalledWith(parent, 'music');
 });
 
 test('a held message shows the lead state after the thread name in the same row', async () => {

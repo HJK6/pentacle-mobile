@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Svg, { Path } from 'react-native-svg';
 import { MESSAGE_DUTY_LABELS, threadMarks, type PentacleTranscriptItem, type ThreadOrigin } from 'pentacle-chat-core';
 import { Fonts } from '../../../constants/Colors';
@@ -65,10 +66,11 @@ export function ThreadOriginRow({ origin, messageId, duty, children }: {
       experimental_backgroundImage: `linear-gradient(to right, ${label.color}1a, ${label.color}00)`,
     }]}>
     <View style={styles.header}>
-      <Link label={label} open={links.open} named={!parent} />
+      <Link label={label} open={links.open} named={!parent?.preview} />
       {parent && <Pressable accessibilityRole="button" accessibilityLabel={'Show original message in ' + label.title}
-        onPress={() => links.quote(parent, label.id)} testID={'thread-quote-' + label.id} style={styles.quote}>
-        <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.meta, {color:palette.dim}]}>“{parent.preview}”</Text>
+        onPress={() => links.quote(parent, label.id)} testID={'thread-quote-' + label.id} style={parent.preview ? styles.quote : styles.target}>
+        {parent.preview ? <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.meta, {color:palette.dim}]}>“{parent.preview}”</Text>
+          : <FontAwesome name="chevron-up" size={11} color={palette.dim} />}
       </Pressable>}
       {label.writable && <Pressable accessibilityRole="button" accessibilityLabel={'Reply in ' + label.title}
         onPress={() => links.reply(label.id, messageId)} testID={'thread-reply-' + label.id} style={styles.target}>

@@ -2356,8 +2356,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const quoteRow = quoteJump && !quoteJump.missing && isFocused && transcriptReady
     ? transcriptData.find(item => item.messageId === quoteJump.parent.messageId &&
       item.eventKey === quoteJump.parent.streamId + ':' + quoteJump.parent.daemonSeq &&
-      item.threadOrigin?.direction === 'for' && item.threadOrigin.threadIds.length === 1 &&
-      item.threadOrigin.threadIds[0] === quoteJump.id)?.id : undefined;
+      item.threadOrigin?.direction === 'for' && (item.threadOrigin.sentThreadIds?.includes(quoteJump.id)
+        || item.threadOrigin.threadIds.length === 1 && item.threadOrigin.threadIds[0] === quoteJump.id))?.id : undefined;
   const quoteTarget = useMemo(() => quoteRow && quoteJump ? {
     id: quoteRow,
     unavailable: () => setQuoteJump(current => current === quoteJump ? {...current, missing:true} : current),
