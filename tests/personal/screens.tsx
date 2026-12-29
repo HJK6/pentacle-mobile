@@ -31,7 +31,6 @@ export function resetWorld(server: FakeHousehold = new FakeHousehold()): FakeHou
 }
 
 export type PersonalComponent =
-  | 'PersonalHome'
   | 'ListsIndex'
   | 'ListDetail'
   | 'CalendarView'

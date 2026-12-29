@@ -609,7 +609,7 @@ test('focusing the composer and opening the keyboard while scrolled up keeps the
   expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
 });
 
-test('a programmatic composer focus while scrolled up keeps the reading position', async () => {
+test('a returned message stays on its row without stealing focus or the reading position', async () => {
   const { TextInput } = require('react-native');
   const focusSpy = jest.spyOn(TextInput.prototype, 'focus');
   const socket = await mountAtBottom();
@@ -622,6 +622,7 @@ test('a programmatic composer focus while scrolled up keeps the reading position
   await settle();
   expect(screen.getByTestId('composer-input').props.value).toBe('');
   await scrollTo(SCROLLED_UP_OFFSET);
+  focusSpy.mockClear();
   await act(async () => {
     socket.message({
       type: 'chat.event',
@@ -632,8 +633,10 @@ test('a programmatic composer focus while scrolled up keeps the reading position
     });
   });
   await settle();
-  expect(screen.getByTestId('composer-input').props.value).toBe('returned draft');
-  expect(focusSpy).toHaveBeenCalled();
+  expect(screen.getByTestId('composer-input').props.value).toBe('');
+  expect(screen.getAllByText('returned draft')).toHaveLength(1);
+  expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+  expect(focusSpy).not.toHaveBeenCalled();
   mockScrollToOffset.mockClear();
 
   // Jest's TextInput.focus does not fire onFocus, so deliver the event the native input would.

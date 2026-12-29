@@ -2,10 +2,11 @@ import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
 import { compareTimelineKeys, decodeThreadTimeline, timelineEntryKey, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey } from '../../services/threadLedger';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 
-export function isLinkedMessage(entry: ThreadTimelineEntry) {
-  return entry.subject_stream === ASSISTANT_STREAM_ID && !entry.source_missing && entry.full_text
-    && entry.entry_kind === entry.subject_kind
-    && (entry.subject_kind === 'operator_message' || entry.subject_kind === 'publication');
+export function isLinkedMessage(entry: ThreadTimelineEntry, liveStream: string) {
+  const { subject_stream: stream, subject_kind: kind } = entry;
+  if (!stream || entry.source_missing || !entry.full_text || entry.entry_kind !== kind) return false;
+  if (stream === ASSISTANT_STREAM_ID) return kind === 'operator_message' || kind === 'publication';
+  return stream !== liveStream && (kind === 'direct_message' || kind === 'direct_reply');
 }
 
 export type LinkedHistorySource = {
@@ -33,12 +34,12 @@ function readPage(value: unknown, id: string, after?: ThreadTimelineKey) {
 
 /** Only the mounted chat keeps pages. A refresh replaces the entire range,
  * including older pages pulled into view by native history or an earlier tap. */
-export function useLinkedHistory(source: LinkedHistorySource | undefined, oldestNative: number) {
+export function useLinkedHistory(source: LinkedHistorySource | undefined, oldestNative: number, liveStream: string) {
   const { scope, threadId, timeline, refresh } = source ?? {};
   const reader = useMemo(() => ({
     version: 0, refreshing: false, oldest: Infinity, window: empty,
     boundary: undefined as ThreadTimelineKey | undefined,
-  }), [scope, threadId, timeline]);
+  }), [scope, threadId, timeline, liveStream]);
   const [snapshot, setSnapshot] = useState({ reader, window: empty });
   const current = snapshot.reader === reader && refresh !== undefined ? snapshot.window : empty;
 
@@ -78,9 +79,9 @@ export function useLinkedHistory(source: LinkedHistorySource | undefined, oldest
             next = timelineEntryKey(entries[entries.length - 1]);
             pages.push({ ...page, entries, next_key: next });
           }
-          // A clipped Home row is still reachable by tap. Otherwise the probe
+          // A clipped linked row is still reachable by tap. Otherwise the probe
           // supersedes the prior offer, even when none of its rows were kept.
-          const hasMore = page.entries.slice(entries.length).some(isLinkedMessage) || page.has_more;
+          const hasMore = page.entries.slice(entries.length).some(row => isLinkedMessage(row, liveStream)) || page.has_more;
           pages[pages.length - 1] = { ...pages[pages.length - 1], has_more: hasMore };
           if (hasMore === false) next = null;
           break;
@@ -99,7 +100,7 @@ export function useLinkedHistory(source: LinkedHistorySource | undefined, oldest
     } finally {
       if (live()) reader.refreshing = false;
     }
-  }, [reader, threadId, timeline, oldestNative]);
+  }, [reader, threadId, timeline, oldestNative, liveStream]);
 
   useLayoutEffect(() => () => {
     reader.version++;

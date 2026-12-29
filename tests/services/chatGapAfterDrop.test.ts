@@ -1315,7 +1315,7 @@ describe('at the edges of the rule', () => {
     expect(stream.getPentacleStreamState().optimisticSends?.[id]).toBeUndefined();
   });
 
-  test('a row below the position that returns its message to the prompt marks that message', async () => {
+  test('a returned text below the position stays on a failed row for explicit Retry', async () => {
     await fill(1, 40);
     stream.prefetchStreamEvents(one);
     const request = newest().at(-1)!;
@@ -1325,8 +1325,9 @@ describe('at the edges of the rule', () => {
     expect(texts()).toEqual([...written(61, 85), 'A sent message']);
     live(own(50, id, {raw: {returned_to_prompt: true}}));
     await settle(1000);
-    expect([held(), texts()]).toEqual([numbers(61, 85), written(61, 85)]);
-    expect(stream.getPentacleStreamState().optimisticSends?.[id]?.status).toBe('returned_to_prompt');
+    expect([held(), texts()]).toEqual([numbers(61, 85), [...written(61, 85), 'A sent message']]);
+    expect(stream.getPentacleStreamState().optimisticSends?.[id]?.status).toBe('failed');
+    expect(socket.sent.filter(f => f.type === 'send')).toHaveLength(1);
   });
 
   test('a chat that comes to the front adopts the background read on its way: its 300 follows', async () => {

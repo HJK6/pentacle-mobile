@@ -12,8 +12,16 @@ export const draftRevision = (streamId: string) => drafts.get(streamId)?.revisio
 export const draftText = (streamId: string) => drafts.get(streamId)?.text ?? '';
 export function setDraft(streamId: string, value: string | ((text: string) => string)) {
   const text = typeof value === 'function' ? value(drafts.get(streamId)?.text ?? '') : value;
-  drafts.set(streamId, { text, revision: draftRevision(streamId) + 1 });
   if (outboxStore.scopeHash()) void outboxStore.setDraft(streamId,text).catch(() => undefined);
+  displayDraft(streamId, text);
+}
+// The outgoing write consumes the saved revision. Do not erase it on disk before that write.
+export function takeTypedDraft(streamId: string) {
+  outboxStore.takeDraft(streamId);
+  displayDraft(streamId, '');
+}
+function displayDraft(streamId: string, text: string) {
+  drafts.set(streamId, { text, revision: draftRevision(streamId) + 1 });
   for (const listener of listeners) listener();
 }
 // Claims span remounts. A second tap may add different words or another

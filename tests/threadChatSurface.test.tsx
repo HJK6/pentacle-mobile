@@ -145,6 +145,22 @@ test.each(['image','voice','preview','missing'])('thread history shares only aut
   if (kind === 'image') expect(input.props.onPressAttachment).toEqual(expect.any(Function));
 });
 
+test.each(['full', 'mixed', 'preview', 'missing', 'direct', 'invalid'])('handed-over document needs a visible full input (%s)', async kind => {
+  const document = { key: 'c'.repeat(64), mime: 'application/pdf', size: 120, filename: 'Plan.pdf', upload_id: 'upload-1' };
+  const image = { key: 'b'.repeat(64), mime: 'image/jpeg' };
+  const attachments = kind === 'mixed' ? [image, document] : [document];
+  if (kind === 'invalid') document.key = 'invalid';
+  const shown = kind === 'full' || kind === 'mixed';
+  await open(undefined, {
+    subject_stream: kind === 'direct' ? 'thread:fixture' : 'fixture:assistant', attachments,
+    source_missing: kind === 'missing', full_text: kind !== 'preview',
+  });
+  const input = screen.UNSAFE_getAllByType((TranscriptRow as any).type).find(row => row.props.item.isUser)!;
+  expect(input.props.item.attachments).toEqual(shown ? attachments : undefined);
+  expect(screen.queryAllByText('Plan.pdf')).toHaveLength(shown ? 1 : 0);
+  expect(screen.queryAllByTestId(/^message-image-\d+-file$/)).toHaveLength(shown ? 1 : 0);
+});
+
 test('Threads uses normal chat rows with formatting and message times', async () => {
   await open();
   const rows = screen.UNSAFE_getAllByType((TranscriptRow as any).type);
@@ -237,8 +253,9 @@ test.each(['send', 'resume', 'edited', 'refused', 'moved'])('native input retire
     await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
     expect(resume ? resumeUnstarted : send).toHaveBeenCalledTimes(1);
     if (kind === 'refused') {
-      expect(input().props.value).toBe('My original');
-      expect(dismiss).not.toHaveBeenCalled();
+      act(() => staleIME('stale commit'));
+      expect(input().props.value).toBe('');
+      expect(dismiss).toHaveBeenCalledTimes(1);
       return;
     }
     if (kind === 'edited') await act(async () => { fireEvent.changeText(input(), 'New draft'); });
@@ -264,7 +281,7 @@ test.each(['send', 'resume', 'edited', 'refused', 'moved'])('native input retire
     if (!resume) act(() => prepared());
     if (kind === 'edited') {
       expect(input().props.value).toBe('New draft');
-      expect(dismiss).not.toHaveBeenCalled();
+      expect(dismiss).toHaveBeenCalledTimes(1);
       return;
     }
     expect(input().props.value).toBe('');

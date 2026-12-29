@@ -14,7 +14,6 @@ const EXPECTED_FILES = [
   'src/services/household/selectors.ts',
   'src/services/household/householdClient.ts',
   'src/services/household/householdStore.ts',
-  'src/components/personal/PersonalHome.tsx',
   'src/components/personal/ListsIndex.tsx',
   'src/components/personal/ListDetail.tsx',
   'src/components/personal/CalendarView.tsx',

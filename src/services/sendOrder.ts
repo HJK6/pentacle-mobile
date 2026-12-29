@@ -19,8 +19,7 @@ export function takeSendTurn(line: string) {
 export async function orderedDestination<T>(key: string, check: () => Promise<T>) {
   const turn = takeSendTurn('destination:' + key);
   try {
-    // The destination has no outgoing row yet. Retire a timed-out read and
-    // return its draft for explicit retry. A late result must never send it.
+    // Retire a timed-out read. A late result must never authorize a write.
     const result = await Promise.race([check().then(value => ({value})), turn.ended.then(() => undefined)]);
     if (turn.before) await turn.before;
     return result;

@@ -611,7 +611,7 @@ test('a malformed thread destination cannot become an assistant voice send', asy
 const registration = { threadId: 'thr-' + 'a'.repeat(32), streamId: ORIGIN.streamId, generation: ORIGIN.generation };
 test.each([
   ['chat_agent_changed', 'The thread’s agent changed.'],
-  ['chat_agent_unknown', 'Couldn’t verify the thread’s agent. Your draft is saved.'],
+  ['chat_agent_unknown', 'Couldn’t verify the thread’s agent.'],
 ])('registered voice refuses server-owned dispatch, retains %s on restart and retries the same request', async (code, message) => {
   const h = harness();
   h.io.serverOwned = () => true;

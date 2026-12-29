@@ -270,7 +270,7 @@ test.each([false, true])('a late native commit cannot repopulate the composer af
     };
   }
   if (!working) mockActions.sendMessage.mockResolvedValueOnce(true);
-  mockActions.enqueueTurn.mockImplementationOnce(mockActions.sendTurn.getMockImplementation()!);
+  if (working) mockActions.enqueueTurn.mockImplementationOnce(mockActions.sendTurn.getMockImplementation()!);
   render(<SessionScreen />);
   fireEvent.changeText(screen.getByTestId('composer-input'), 'old text');
   const lateCommit = mockNativeCommit;
@@ -309,14 +309,17 @@ test('an RPC failure keeps the draft empty and routes transcript Retry to the fa
   expect(screen.getByTestId('composer-input').props.value).toBe('');
 });
 
-test('a refused send with no optimistic row leaves the draft intact', async () => {
-  mockActions.sendTurn.mockReturnValueOnce(undefined);
+test('a turn starting during the tap queues the message once', async () => {
+  mockActions.sendTurn.mockReturnValueOnce('');
+  mockActions.enqueueTurn.mockReturnValueOnce('queued-on-tap');
   render(<SessionScreen />);
   fireEvent.changeText(screen.getByTestId('composer-input'), 'keep unsent text');
   await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
   expect(mockActions.sendTurn).toHaveBeenCalledTimes(1);
   expect(mockActions.sendMessage).not.toHaveBeenCalled();
-  expect(screen.getByTestId('composer-input').props.value).toBe('keep unsent text');
+  expect(mockActions.enqueueTurn).toHaveBeenCalledTimes(1);
+  expect(mockActions.dispatchQueuedSendsByOptimisticId).toHaveBeenCalledWith('hostc:codex:one', 'queued-on-tap');
+  expect(screen.getByTestId('composer-input').props.value).toBe('');
 });
 
 test.each(['0', '1'])('a second draft queues without an alert or a suppressed error (harness=%s)', async flag => {

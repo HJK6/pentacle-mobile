@@ -3,17 +3,47 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
 import { threadIntentStatus, threadIntentDetail } from '../../services/threadTurnPresentation';
-import type { ThreadIntentEntry } from '../../services/outboxStore';
+import { outboxStore, type ThreadIntentEntry, type OutboxText } from '../../services/outboxStore';
+import { recoverThreadText, usePentacleStreamSelectorWhen, type ChatRegistration, type RetryInRecord } from '../../services/pentacleStream';
 import Bevel from '../Bevel';
 
 type Action = (entry: ThreadIntentEntry) => void;
 export type Delivery = {
   source: {
     pending: {entry: ThreadIntentEntry; restored: boolean; canResume: boolean; canCheck: boolean; canRetry: boolean; matches: boolean}[];
+    submitting?: readonly { requestId: string }[];
     threadTitle: string; linkedFrom?: string; busy: boolean;
   };
-  actions: { resume: Action; checkStatus: Action; retry: Action };
+  actions: { resume: Action; checkStatus: Action; retry: Action; retryText?: RetryInRecord };
 };
+
+// These rows belong to a different chat, so the open transcript cannot draw them.
+export function PriorChatTexts({threadId, destination}: {threadId: string; destination: ChatRegistration | RetryInRecord}) {
+  const {palette} = useActiveTheme();
+  const {entries} = React.useSyncExternalStore(outboxStore.subscribe, outboxStore.snapshot);
+  const prior = entries.filter((entry): entry is OutboxText => entry.kind === 'text' && entry.registration?.threadId === threadId
+    && (typeof destination === 'function' || entry.streamId !== destination.streamId || entry.registration.generation !== destination.generation));
+  const rows = usePentacleStreamSelectorWhen(prior.length > 0, state => state.optimisticSends);
+  return <>{prior.map(entry => {
+    const row = rows?.[entry.id];
+    if (row && !['failed','queued','dispatched','indeterminate'].includes(row.status)) return null;
+    const sending = row && row.status !== 'failed';
+    const check = () => {
+      // A failed lookup or save leaves the original row available for Retry.
+      void recoverThreadText(entry, threadId, destination).catch(() => undefined);
+    };
+    return <View key={entry.id} style={[styles.recovery, {borderColor:palette.line}]}>
+      <View style={styles.recoveryText}>
+        <Text selectable style={[styles.recoveryTitle, {color:palette.text}]}>{String(entry.frame.text ?? '')}</Text>
+        {sending && <Text style={[styles.recoveryDetail, {color:palette.dim}]}>Sending</Text>}
+      </View>
+      {!sending && <Pressable accessibilityRole="button" accessibilityLabel="Retry sending"
+        onPress={check} style={styles.recoveryButton}>
+        <Text style={[styles.recoveryButtonText, {color:palette.amber}]}>Retry</Text>
+      </Pressable>}
+    </View>;
+  })}</>;
+}
 
 export function DeliveryControls({source, actions, navigate}: Delivery & {navigate?: (id: string) => void}) {
   const {palette} = useActiveTheme();
@@ -35,10 +65,11 @@ export function DeliveryControls({source, actions, navigate}: Delivery & {naviga
     const excerpt = !prefix && entry.intent.attachments?.length ? 'Photo'
       : (counts.get(prefix) ?? 0) > 1 ? entry.intent.input : prefix;
     const legacyDraft = restored && entry.kind === 'thread_intent' && entry.intent.protocol !== 'composite_v2';
-    const title = legacyDraft ? 'Draft restored' : threadIntentStatus(entry);
-    const detail = legacyDraft ? 'Unsent' : threadIntentDetail(entry, threadTitle);
+    const failedText = canRetry && !entry.state && !entry.intent.voice && !entry.intent.attachments && !!entry.intent.draftRevision;
+    const title = failedText ? '' : legacyDraft ? 'Draft restored' : threadIntentStatus(entry);
+    const detail = failedText ? '' : legacyDraft ? 'Unsent' : threadIntentDetail(entry, threadTitle);
     const description = <View style={styles.recoveryText}>
-      <Text accessibilityRole="text" style={[styles.recoveryTitle, { color: palette.text }]}>{title}</Text>
+      {!!title && <Text accessibilityRole="text" style={[styles.recoveryTitle, { color: palette.text }]}>{title}</Text>}
       {detail || (pending.length > 1 && excerpt) ? <Text style={[styles.recoveryDetail, { color: palette.dim }]}>{[detail, pending.length > 1 ? excerpt : ''].filter(Boolean).join(' · ')}</Text> : null}
     </View>;
     return <View key={entry.intent.requestId} style={[styles.recovery, { borderColor: palette.line }]}>

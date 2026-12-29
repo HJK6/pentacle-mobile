@@ -448,22 +448,23 @@ describe('a finished thread offers the ordinary composer', () => {
       { route: 'reopen', expected_revision: 'rev' }, { route: 'reopen', expected_revision: 'rev2' }]);
     expect(new Set(sent.map(frame => frame.request_id)).size).toBe(1);
     expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_revision_conflict' });
-    await waitFor(() => expect(composer().props.value).toBe('Race twice'));
+    expect(screen.queryByText('Sending')).toBeNull();
+    await waitFor(() => expect(composer().props.value).toBe(''));
     await refresh();
     expect(frames(append)).toHaveLength(2);
     await restart();
     await refresh();
     expect(frames(append)).toHaveLength(0);
-    expect(composer().props.value).toBe('Race twice');
-    // An explicit Send is the author's own retry; the one automatic resubmit is spent.
-    fireEvent.press(screen.getByLabelText('Send message'));
+    expect(composer().props.value).toBe('');
+    // Explicit Retry keeps the request and uses the new reopen revision.
+    fireEvent.press(screen.getByLabelText('Retry message “Race twice”'));
     await waitFor(() => expect(frames(append)).toHaveLength(1));
     await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_revision_conflict' }));
     expect(frames(append)[0]).toMatchObject({ request_id: sent[0].request_id, input: 'Race twice',
       closed_decision: { route: 'reopen', expected_revision: 'rev3' } });
     await refresh();
     expect(frames(append)).toHaveLength(1);
-    await waitFor(() => expect(composer().props.value).toBe('Race twice'));
+    await waitFor(() => expect(composer().props.value).toBe(''));
   });
 
   // The reread after a race fails: a malformed show, or the thread now has a registered Chat.
@@ -473,7 +474,7 @@ describe('a finished thread offers the ordinary composer', () => {
     ['a registered Chat', () => ({ ...capable, lead: registeredChat, chat: registeredChat, lead_qualifies: true })],
   ] as const;
 
-  test.each(failedReads)('a race whose reread gives %s never uses the cached open show, and Resume sends once', async (_, failed) => {
+  test.each(failedReads)('a race whose reread gives %s never uses the cached open show, and Retry sends once', async (_, failed) => {
     show = finished('r1');
     receipt = undefined;
     await open();
@@ -495,10 +496,10 @@ describe('a finished thread offers the ordinary composer', () => {
     expect(frames(append)).toEqual([first]);
     expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_revision_conflict' });
     expect(mockStore.snapshot().threadIntents[0].autoResubmitted).toBeUndefined();
-    await waitFor(() => expect(composer().props.value).toBe('Reread fails'));
+    expect(screen.queryByTestId('composer-input')?.props.value ?? '').toBe('');
     show = capable;
     appendReply = savedFor;
-    fireEvent.press(screen.getByLabelText('Send message'));
+    fireEvent.press(screen.getByLabelText('Retry message “Reread fails”'));
     await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
     expect(frames(append)).toEqual([first, { type: append, thread_id, request_id: first.request_id, input: 'Reread fails' }]);
   });
@@ -523,7 +524,7 @@ describe('a finished thread offers the ordinary composer', () => {
       closed_decision: { route: 'reopen', expected_revision: 'rev2' } });
     expect(composer().props.value).toBe('Newer draft');
     expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Newer draft');
-    if (races === 2) expect(screen.getByLabelText('Resume message “Original words”')).toBeTruthy();
+    if (races === 2) expect(screen.getByLabelText('Retry message “Original words”')).toBeTruthy();
     await refresh();
     expect(frames(append)).toHaveLength(2);
   });
@@ -534,7 +535,8 @@ describe('a finished thread offers the ordinary composer', () => {
     await open();
     send('Too late');
     await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.refusalCode).toBe('thread_revision_conflict'));
-    await waitFor(() => expect(composer().props.value).toBe('Too late'));
+    expect(screen.queryByTestId('composer-input')?.props.value ?? '').toBe('');
+    expect(mockStore.snapshot().threadIntents[0].intent.input).toBe('Too late');
     expect(frames(append)).toHaveLength(1);
   });
 
@@ -561,7 +563,7 @@ describe('a finished thread offers the ordinary composer', () => {
     await open();
     send('Service says no');
     await waitFor(() => expect(screen.getByText('Message was not sent')).toBeTruthy());
-    await waitFor(() => expect(composer().props.value).toBe('Service says no'));
+    await waitFor(() => expect(composer().props.value).toBe(''));
     expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_evolution_disabled' });
     await refresh();
     expect(frames(append)).toHaveLength(1);
@@ -599,7 +601,7 @@ describe('a finished thread offers the ordinary composer', () => {
     expect(screen.queryByText('Message was not sent')).toBeNull();
   });
 
-  test('a kill during Send that both lookups miss after the revision changed comes back with Resume and sends once', async () => {
+  test('a kill during Send that both lookups miss after the revision changed offers Retry and sends once', async () => {
     const original = await killDuringSend('changed');
     await refresh();
     await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_revision_conflict' }));
@@ -607,9 +609,8 @@ describe('a finished thread offers the ordinary composer', () => {
     expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ intent: { requestId: original.request_id, input: 'Kill now' } });
     expect(mockStore.snapshot().threadIntents[0].state).toBeUndefined();
     appendReply = savedFor;
-    fireEvent.press(await screen.findByLabelText('Resume message “Kill now”'));
-    await waitFor(() => expect(composer().props.value).toBe('Kill now'));
-    fireEvent.press(screen.getByLabelText('Send message'));
+    fireEvent.press(await screen.findByLabelText('Retry message “Kill now”'));
+    expect(composer().props.value).toBe('');
     await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
     expect(frames(append)).toEqual([{ type: append, thread_id, request_id: original.request_id, input: 'Kill now',
       closed_decision: { route: 'reopen', expected_revision: 'changed' } }]);
@@ -640,17 +641,17 @@ describe('a finished thread offers the ordinary composer', () => {
     await seedLegacy('Old choice', decision, true);
     show = finished(revision);
     await restart();
-    fireEvent.press(await screen.findByLabelText('Resume message “Old choice”'));
-    await waitFor(() => expect(composer().props.value).toBe('Old choice'));
-    fireEvent.press(screen.getByLabelText('Send message'));
+    const retry = await screen.findByLabelText('Retry message “Old choice”');
+    expect(composer().props.value).toBe('');
+    fireEvent.press(retry);
     if (revision === 'rev') {
       await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
       expect(frames(append)).toEqual([{ type: append, thread_id, request_id: 'legacy-request', input: 'Old choice', closed_decision: decision }]);
       expect(mockStore.snapshot().threadIntents[0].destinationThreadId).toBe(savedFor({ closed_decision: decision }).destination_thread_id);
     } else {
-      await waitFor(() => expect(screen.getByText('Original message is unavailable')).toBeTruthy());
+      expect(retry.props.accessibilityState.disabled).toBe(true);
       expect(frames(append)).toHaveLength(0);
-      expect(composer().props.value).toBe('Old choice');
+      expect(composer().props.value).toBe('');
       expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_transition_invalid',
         intent: { closedDecision: decision } });
     }
@@ -1332,7 +1333,8 @@ test('a failed local claim can only retry explicitly with the same ID and unchan
   await open();
   jest.spyOn(mockStore, 'beginThreadDispatch').mockRejectedValueOnce(new Error('local storage failed'));
   send('Not yet submitted');
-  await waitFor(() => expect(screen.getByText('Failed')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('Retry')).toBeTruthy());
+  expect(screen.queryByText('Failed')).toBeNull();
   const [entry] = mockStore.snapshot().threadIntents;
   expect(frames(append)).toHaveLength(0);
   await restart();
@@ -1353,7 +1355,8 @@ test('a closed refusal racing a newer draft preserves both originals on restart 
   const { request_id } = frames(append)[0];
   fireEvent.changeText(composer(), 'Newer draft');
   await act(async () => { socket.message({ type: append + '.error', request_id, error_code: 'thread_transition_invalid' }); });
-  await waitFor(() => expect(screen.getAllByText('Draft')).toHaveLength(1));
+  await waitFor(() => expect(screen.getAllByText('Retry')).toHaveLength(1));
+  expect(screen.queryByText('Failed')).toBeNull();
   expect(screen.getByText('Original\n  kept', {exact:false})).toBeTruthy();
   expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Newer draft');
   expect(composer().props.value).toBe('Newer draft');
@@ -1368,23 +1371,24 @@ test('a closed refusal racing a newer draft preserves both originals on restart 
   expect(frames(append)).toHaveLength(0);
 });
 
-test.each(['thread_transition_invalid', 'thread_public_append_unauthorized'])('definitive %s restores the exact draft, and only explicit V2 send may consume it', async (error_code) => {
+test.each(['thread_transition_invalid', 'thread_public_append_unauthorized'])('definitive %s retains the failed row, and only explicit V2 send may consume it', async (error_code) => {
   receipt = { type: append + '.error', error_code };
   await open();
   send('My unsent text');
-  await waitFor(() => expect(screen.getByText('Draft')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('Retry')).toBeTruthy());
+  expect(screen.queryByText('Failed')).toBeNull();
   const { request_id } = frames(append)[0];
-  expect(composer().props.value).toBe('My unsent text');
+  expect(composer().props.value).toBe('');
   show = wire.show;
   await restart();
-  expect(composer().props.value).toBe('My unsent text');
-  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(true);
+  expect(composer().props.value).toBe('');
+  expect(screen.getByLabelText('Retry message “My unsent text”').props.accessibilityState.disabled).toBe(true);
   expect(frames(legacy)).toHaveLength(0);
   show = capable;
   receipt = { type: append + '.ok', thread_id, state: 'saved', dispatch_id: 'route' };
   await restart();
   expect(frames(append)).toHaveLength(0);
-  fireEvent.press(screen.getByLabelText('Send message'));
+  fireEvent.press(screen.getByLabelText('Retry message “My unsent text”'));
   await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
   expect(frames(append)).toEqual([{ type: append, request_id, thread_id, input: 'My unsent text' }]);
   expect(mockStore.snapshot().threadIntents).toHaveLength(1);
@@ -3976,6 +3980,59 @@ describe('ordinary desk thread reading and sending', () => {
     const native = ['Planner response', 'Planner input'];
     const load = () => act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
 
+    const absorbed = (n: number, text: string, kind = 'direct_message', stream = 'local:earlier') => ({
+      ...entry(n, text), subject_kind: kind, entry_kind: kind, subject_stream: stream, subject_id: '42',
+      author: kind === 'direct_reply' ? stream : 'operator', opening_words: 'Same opening', pointer: {},
+    });
+
+    test('merged history shows only proven foreign turns once and drops them on denial', async () => {
+      const question = absorbed(1, 'Same opening\nLake');
+      const answer = absorbed(4, 'A boat.', 'direct_reply');
+      const other = absorbed(5, 'Same opening\nForest', 'direct_message', 'local:other');
+      timeline = asPage([prompt(6, 'From Home'), other, answer, question,
+        { ...absorbed(0, 'Compact'), subject_id: 'a', full_text: false },
+        { ...absorbed(-1, 'Missing'), subject_id: 'b', source_missing: true },
+        { ...absorbed(-2, 'Mismatched'), subject_id: 'c', entry_kind: 'publication' },
+        absorbed(-3, 'Unattributed', 'direct_reply', ''),
+        absorbed(-4, 'Native duplicate', 'direct_message', lead.stream_id)]);
+      const {events} = await mountJourney('registered');
+      await tick(100);
+      expect(texts()).toEqual(['From Home', other.text, answer.text, ...native, question.text]);
+      expect(new Set(rows().map(row => row.id)).size).toBe(6);
+      expect(rows()[2]).toMatchObject({label: answer.author, threadRequestId: undefined});
+      timelineReply = () => ({type: history + '.error', error_code: 'thread_not_found'});
+      await liveFor(15_000, events);
+      expect(screen.queryByText(/Same opening|A boat|From Home/)).toBeNull();
+      expect(frames('send')).toHaveLength(0);
+    });
+
+    test('merged history rechecks a clipped direct-only page during a pending send', async () => {
+      const head = withEarlier([prompt(4, 'Latest')]);
+      const question = absorbed(0, 'Earlier input');
+      const answer = absorbed(1, 'Older reply', 'direct_reply');
+      let older: ThreadTimelineEntry[] = [answer, question];
+      timelineReply = frame => frame.after_key ? {...asPage(older), has_more: false} : head;
+      const {session, events} = await mountJourney('registered');
+      await tick(100);
+      expectHistoryReads(undefined, undefined, head.next_key);
+      reachEarlierButton();
+      await load();
+      expect(texts()).toEqual(['Latest', ...native, answer.text, question.text]);
+      expect(frames('send')).toHaveLength(0);
+      await liveFor(13_000, events);
+      storage.io.now = () => Date.now();
+      fireEvent.changeText(input(), 'Keep going');
+      fireEvent.press(sendButton());
+      await tick(100);
+      older = [{...answer, source_missing: true}, question];
+      await liveFor(2_000, events);
+      expect(texts()).toEqual(['Keep going', 'Latest', ...native, question.text]);
+      expect(frames('send')).toEqual([expect.objectContaining({
+        host: session.host, session_name: session.session_name, text: 'Keep going',
+      })]);
+      expect(frames(append)).toHaveLength(0);
+    });
+
     test.each([false, true])('earlier history evidence for a registered linked page with has_more %s', async more => {
       const first = asPage([prompt(1, 'Linked input')]);
       // Opening reads the newest page twice for one thread and scope. The first read
@@ -5738,7 +5795,7 @@ describe('ordinary desk thread reading and sending', () => {
       expect(replyLabel()).toBeNull();
     });
 
-    test.each(modes)('%s: a reply that could not be saved keeps the label and the words', async mode => {
+    test.each(modes)('%s: a failed first save leaves one reply with Retry', async mode => {
       await mountReply(mode);
       const write = storage.io.write;
       storage.io.write = async (path, contents) => {
@@ -5749,7 +5806,8 @@ describe('ordinary desk thread reading and sending', () => {
         await sendReply('Addressed reply');
         expect(replies(mode)).toEqual([]);
         expect(replyLabel()).toBeTruthy();
-        expect(input().props.value).toBe('Addressed reply');
+        expect(input().props.value).toBe('');
+        expect(screen.getByLabelText('Retry sending')).toBeTruthy();
       } finally { storage.io.write = write; }
     });
 
@@ -5788,13 +5846,14 @@ describe('ordinary desk thread reading and sending', () => {
         await openReply();
         await act(async () => release());
         await tick(300);
-        expect(replies(mode)).toEqual(['First']);
+        expect(replies(mode)).toEqual([]);
+        expect(screen.getByLabelText('Retry sending')).toBeTruthy();
         expect(replyLabel()).toBeTruthy();
         expect(input().props.value).toBe('');
       } finally { storage.io.write = write; release(); }
     });
 
-    test('a refused thread record shows the check line alone until the next reply', async () => {
+    test('a refused thread record keeps Retry when the next reply dismisses its notice', async () => {
       await mountReply('saved');
       receipt = {type:append + '.error', error_code:'thread_transition_invalid'};
       await sendReply('Refused later');
@@ -5803,6 +5862,7 @@ describe('ordinary desk thread reading and sending', () => {
       expect(checkLine()).toBeTruthy();
       await openReply();
       expect(checkLine()).toBeNull();
+      expect(screen.getByLabelText('Retry sending')).toBeTruthy();
       expect(frames(append)).toHaveLength(1);
     });
 
@@ -5880,6 +5940,7 @@ describe('ordinary desk thread reading and sending', () => {
       await tick(150);
       expect(homeSends()).toHaveLength(1);
       expect(checkLine()).toBeNull();
+      expect(screen.getByLabelText('Retry sending')).toBeTruthy();
     });
 
     test.each(modes)('%s: the check line never shows to another account', async mode => {
@@ -6471,23 +6532,21 @@ describe('ordinary desk thread reading and sending', () => {
       await act(async () => socket.close());
       fireEvent.press(sendButton());
       await tick(100);
-      expect(offlineLine()).toBeTruthy();
-      expect(replyLabel()).toBeTruthy();
-      expect(input().props.value).toBe('Not yet');
-      expect(ownRow()).toEqual([]);
+      expect(input().props.value).toBe('');
+      expect(ownRow()).toMatchObject([{text:'Not yet', status:'failed'}]);
+      expect(screen.getByLabelText('Retry sending')).toBeTruthy();
       await tick(5000);
       await act(async () => { socket = ThreadSocket.instances.at(-1)!; greet(socket); });
       await tick(150);
       // Connected, but the list of this connection is still missing.
-      fireEvent.press(sendButton());
+      expect(screen.queryByTestId('composer-send-button')).toBeNull();
       await tick(100);
-      expect(ownRow()).toEqual([]);
-      expect(offlineLine()).toBeTruthy();
+      expect(ownRow()).toMatchObject([{text:'Not yet', status:'failed'}]);
       await act(async () => socket.message({type:'snapshot', sessions:list, events:[]}));
       await tick(150);
       expect(offlineLine()).toBeNull();
       expect(frames('send')).toHaveLength(0);
-      fireEvent.press(sendButton());
+      fireEvent.press(screen.getByLabelText('Retry sending'));
       await tick(300);
       expect(frames('send')).toEqual([linked('Not yet')]);
       expect(replyLabel()).toBeNull();
@@ -6565,16 +6624,18 @@ describe('ordinary desk thread reading and sending', () => {
       expect(frames('send')).toHaveLength(1);
     });
 
-    test.each(['text', 'photo'])('%s: label and words stay until the reply is saved, and a second tap sends nothing', async kind => {
+    test.each(['text', 'photo'])('%s: label stays until the reply is saved, and a second tap sends nothing', async kind => {
       await mountOffered();
       await openReply();
       if (kind === 'photo') await stagePhoto();
       const save = holdSave();
       await sendReply('Being saved');
       expect(replyLabel()).toBeTruthy();
-      expect(input().props.value).toBe('Being saved');
-      if (kind === 'photo') expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
-      fireEvent.press(sendButton());
+      expect(input().props.value).toBe(kind === 'photo' ? 'Being saved' : '');
+      if (kind === 'photo') {
+        expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
+        fireEvent.press(sendButton());
+      } else expect(screen.queryByTestId('composer-send-button')).toBeNull();
       await tick(150);
       expect(ownRow()).toHaveLength(1);
       expect(frames('send')).toEqual([]);
@@ -6588,7 +6649,7 @@ describe('ordinary desk thread reading and sending', () => {
       nothingToTheLead();
     });
 
-    test.each(['text', 'photo'])('%s: a reply that cannot be saved stays in its box and leaves no row', async kind => {
+    test.each(['text', 'photo'])('%s: a failed save gives only typed replies a Retry row', async kind => {
       await mountOffered();
       await openReply();
       if (kind === 'photo') await stagePhoto();
@@ -6596,14 +6657,19 @@ describe('ordinary desk thread reading and sending', () => {
       await sendReply('Not stored');
       await save(new Error('Storage full'));
       await tick(300);
-      expect(replyLabel()).toBeTruthy();
-      expect(input().props.value).toBe('Not stored');
+      expect(!!replyLabel()).toBe(kind === 'photo');
+      expect(input().props.value).toBe(kind === 'photo' ? 'Not stored' : '');
       if (kind === 'photo') expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
-      expect(ownRow()).toEqual([]);
-      expect(screen.queryByLabelText('Retry sending')).toBeNull();
+      if (kind === 'text') {
+        expect(ownRow()).toMatchObject([{status:'failed', text:'Not stored'}]);
+        expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+      } else {
+        expect(ownRow()).toEqual([]);
+        expect(screen.queryByLabelText('Retry sending')).toBeNull();
+      }
       expect(frames('send')).toEqual([]);
       expect(mockStore.snapshot().entries).toEqual([]);
-      fireEvent.press(sendButton());
+      fireEvent.press(kind === 'photo' ? sendButton() : screen.getByLabelText('Retry sending'));
       await tick(300);
       expect(ownRow()).toHaveLength(1);
       if (kind === 'text') expect(frames('send')).toEqual([linked('Not stored')]);
@@ -6612,7 +6678,7 @@ describe('ordinary desk thread reading and sending', () => {
       nothingToTheLead();
     });
 
-    test('a reply that cannot be saved while the assistant works leaves no row either', async () => {
+    test('a failed save while the assistant works leaves one failed row', async () => {
       await mountOffered();
       await act(async () => socket.message({type:'chat.event', event:{stream_id:ASSISTANT_STREAM_ID, provider:'composite',
         timestamp:entry(14, '').happened_at, daemon_seq:14, kind:'WORKING', text:'', raw:{working:true}}}));
@@ -6622,9 +6688,9 @@ describe('ordinary desk thread reading and sending', () => {
       await sendReply('Behind the turn');
       await save(new Error('Storage full'));
       await tick(300);
-      expect(replyLabel()).toBeTruthy();
-      expect(input().props.value).toBe('Behind the turn');
-      expect(ownRow()).toEqual([]);
+      expect(replyLabel()).toBeNull();
+      expect(input().props.value).toBe('');
+      expect(ownRow()).toMatchObject([{status:'failed', text:'Behind the turn'}]);
       expect(frames('send')).toEqual([]);
     });
 
@@ -6636,10 +6702,11 @@ describe('ordinary desk thread reading and sending', () => {
       fireEvent.changeText(input(), 'Newer');
       await save(saved ? undefined : new Error('Storage full'));
       await tick(300);
-      expect(input().props.value).toBe(saved ? 'Newer' : 'First\n\nNewer');
+      expect(input().props.value).toBe('Newer');
       expect(replyLabel()).toBeTruthy();
       expect(frames('send')).toEqual(saved ? [linked('First')] : []);
-      expect(ownRow()).toHaveLength(saved ? 1 : 0);
+      expect(ownRow()).toHaveLength(1);
+      if (!saved) expect(screen.getByLabelText('Retry sending')).toBeTruthy();
     });
 
     test.each([
@@ -6679,7 +6746,7 @@ describe('ordinary desk thread reading and sending', () => {
       expect(drafts[ASSISTANT_STREAM_ID] ?? '').toBe(box);
     });
 
-    test('two refused reply saves return each draft once', async () => {
+    test('two refused reply saves keep two independent Retry rows', async () => {
       await mountOffered();
       await openReply();
       const save = holdSave();
@@ -6688,9 +6755,10 @@ describe('ordinary desk thread reading and sending', () => {
       expect(ownRow()).toHaveLength(2);
       await save(new Error('Storage full'));
       await tick(600);
-      expect(input().props.value).toBe('First\n\nNewer');
+      expect(input().props.value).toBe('');
       expect(frames('send')).toEqual([]);
-      expect(ownRow()).toEqual([]);
+      expect(ownRow().map(row => row.text)).toEqual(['First', 'Newer']);
+      expect(screen.getAllByLabelText('Retry sending')).toHaveLength(2);
     });
 
     test('newer words typed while a photo reply cannot be saved stay behind its caption', async () => {
@@ -6720,7 +6788,7 @@ describe('ordinary desk thread reading and sending', () => {
       fireEvent.press(send);
       await tick(150);
       expect(alert).not.toHaveBeenCalled();
-      expect(input().props.value).toBe('Newer');
+      expect(input().props.value).toBe('');
       expect(frames('send')).toEqual([]);
       await save();
       await tick(300);
@@ -6770,7 +6838,7 @@ describe('ordinary desk thread reading and sending', () => {
       fireEvent.press(button);
       fireEvent.press(button);
       await tick(150);
-      expect(input().props.value).toBe('Text only');
+      expect(input().props.value).toBe('');
       await save();
       await tick(400);
       expect(alert).not.toHaveBeenCalled();
@@ -6784,11 +6852,11 @@ describe('ordinary desk thread reading and sending', () => {
       expect(input().props.value).toBe('');
     });
 
-    test('an ordinary message leaves its box only when it is saved', async () => {
+    test('an ordinary message leaves its box before it is saved', async () => {
       await mountOffered();
       const save = holdSave();
       await sendReply('Ordinary');
-      expect(input().props.value).toBe('Ordinary');
+      expect(input().props.value).toBe('');
       expect(frames('send')).toEqual([]);
       await save();
       await tick(150);
@@ -7028,11 +7096,12 @@ describe('ordinary desk thread reading and sending', () => {
         const finish = await holdTranscription();
         const save = holdSave();
         await sendReply('Later');
-        expect(input().props.value).toBe('Later');
+        expect(input().props.value).toBe('');
         await finish('');
         await save(outcome === 'saved' ? undefined : new Error('disk full'));
         await tick(1200);
-        expect(input().props.value).toBe(outcome === 'saved' ? 'Prefix' : 'Prefix\n\nLater');
+        expect(input().props.value).toBe('Prefix');
+        if (outcome === 'refused') expect(ownRow().filter(row => row.text === 'Later')).toMatchObject([{status:'failed'}]);
         expect(frames('send').map(f => f.message)).toEqual(outcome === 'saved' ? ['Later'] : []);
       });
 
@@ -7434,13 +7503,13 @@ describe('ordinary desk thread reading and sending', () => {
     expect(frames('send')).toHaveLength(0);
     expect(frames(append)).toHaveLength(0);
     expect(input().props.editable).toBe(false);
-    expect(input().props.value).toBe('Keep me');
+    expect(input().props.value).toBe('');
     show = original;
     await tick(15000);
     expect(input().props.editable).toBe(false);
     fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
     await waitFor(() => expect(input().props.editable).toBe(true));
-    expect(input().props.value).toBe('Keep me');
+    expect(input().props.value).toBe('');
   });
 
   test.each(['saved','registered'] as const)('Assistant never sends a %s reply to Home on denial', async mode => {
@@ -7457,7 +7526,7 @@ describe('ordinary desk thread reading and sending', () => {
     expect(screen.queryByTestId('thread-origin-' + thread_id)).toBeNull();
     expect(screen.queryByText('“Will this fit?”')).toBeNull();
     expect(input().props.editable).toBe(false);
-    expect(input().props.value).toBe('Private');
+    expect(input().props.value).toBe('');
   });
 
   test('Assistant uses the complete browse set for collisions, refreshes names, and reads off-list marks separately', async () => {
@@ -7773,10 +7842,11 @@ describe('ordinary desk thread reading and sending', () => {
       if (reopened) {
         await back();
         fireEvent.press(await screen.findByLabelText('Open ' + planner));
-        expect((await screen.findByTestId('composer-input')).props.value).toBe(line);
+        expect((await screen.findByTestId('composer-input')).props.value).toBe('');
       }
       hold = true;
-      fireEvent.press(sendButton());
+      if (!reopened) fireEvent.press(sendButton());
+      else expect(screen.queryByTestId('composer-send-button')).toBeNull();
       await tick(150);
       hold = false;
       // A shared claim may reject the second tap before a second check.
@@ -7831,7 +7901,7 @@ describe('ordinary desk thread reading and sending', () => {
     expect(before).toBe(line);
   });
 
-  test.each([false, true])('a message on its way when the agent changes is not offered again, unless it is refused (%s)', async refused => {
+  test.each([false, true])('a message on its way when the agent changes never enters the new draft (%s)', async refused => {
     await mountJourney('registered');
     fireEvent.changeText(input(), 'Send me once');
     await tick(300);
@@ -7851,9 +7921,9 @@ describe('ordinary desk thread reading and sending', () => {
     await act(async () => socket.message({ ...show, request_id: heldShowFrame!.request_id }));
     await tick(1000);
     expect(frames('send').map(frame => frame.text)).toEqual(refused ? [] : ['Send me once']);
-    expect(input().props.value).toBe(refused ? 'Next words\nSend me once' : 'Next words');
+    expect(input().props.value).toBe('Next words');
     await tick(300);
-    expect(mockStore.snapshot().threadDrafts[thread_id]).toBe(refused ? 'Next words\nSend me once' : 'Next words');
+    expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Next words');
     expect(mockStore.snapshot().drafts[threadChatDraftKey(thread_id)] ?? '').toBe('');
   });
 
@@ -7865,14 +7935,10 @@ describe('ordinary desk thread reading and sending', () => {
     const messages = () => mockStore.snapshot().entries.filter(entry => entry.kind === 'text' || entry.kind === 'photo');
     /** Sends up to the service's answer, or up to the check after the save. */
     async function sendUntil(when: string) {
-      const stays = show;
       if (when !== 'check') { fireEvent.press(sendButton()); await tick(300); return frames('send').at(-1)!; }
       holdNextShow = true;
       fireEvent.press(sendButton());
       await waitFor(() => expect(heldShowFrame?.thread_id).toBe(thread_id));
-      const first = heldShowFrame!;
-      await act(async () => { holdNextShow = true; socket.message({ ...stays, request_id: first.request_id }); await jest.advanceTimersByTimeAsync(50); });
-      expect(heldShowFrame!.request_id).not.toBe(first.request_id);
       return heldShowFrame!;
     }
     async function refuse(when: string, frame: Record<string, any>) {
@@ -7886,8 +7952,27 @@ describe('ordinary desk thread reading and sending', () => {
       await act(async () => { socket.message({ type: 'snapshot', sessions, events: [] }); await jest.advanceTimersByTimeAsync(0); });
     }
 
+    // Simulate closing the app between the replacement write and the old row's removal.
+    function cutAtRetry() {
+      const copy = disk();
+      const stop = mockStore.subscribe(() => {
+        // The old manifest is still on disk but hidden as soon as its successor commits.
+        if (![...storage.files].some(([path, json]) => path.endsWith('/manifest.json') && json.includes('"replacesTextId"'))) return;
+        storage.files.forEach((value, path) => copy.files.set(path, value));
+        storage.dirs.forEach(path => copy.dirs.add(path));
+        stop();
+      });
+      return async () => {
+        const cold = new Store(copy.io);
+        const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+        await cold.setScope({serverIdentity, credentialId});
+        const saved: ReturnType<OutboxStore['snapshot']> = cold.snapshot();
+        expect([...saved.entries, ...saved.threadIntents]).toHaveLength(1);
+        expect(saved.entries.some(e => e.kind === 'text' && e.streamId === lead.stream_id)).toBe(false);
+      };
+    }
     test.each(['check', 'service'].flatMap(when => ['open', 'left', 'opened later', 'agent closed'].map(how => [when, how])))(
-      'comes back into the box of the thread that has another agent (%s, %s)', async (when, how) => {
+      'shows the unsent text in the thread after a handoff (%s, %s)', async (when, how) => {
         await mountJourney('registered');
         fireEvent.changeText(input(), line);
         await tick(300);
@@ -7901,16 +7986,40 @@ describe('ordinary desk thread reading and sending', () => {
         await refuse(when, frame);
         if (how === 'opened later') { expect(messages()).toHaveLength(1); await reopen(); }
         await tick(20_000);
-        const kept = how === 'left' || how === 'agent closed' ? 'Next words\n' + line : line;
+        const kept = how === 'left' || how === 'agent closed' ? 'Next words' : '';
         expect(input().props.value).toBe(kept);
-        expect(mockStore.snapshot().threadDrafts[thread_id]).toBe(kept);
+        expect(mockStore.snapshot().threadDrafts[thread_id] ?? '').toBe(kept);
         expect(mockStore.snapshot().drafts[chatKey] ?? '').toBe('');
-        expect(messages()).toEqual([]);
-        expect(rows()).toEqual([]);
+        expect(messages()).toMatchObject([{registration:expect.objectContaining({streamId:lead.stream_id}), frame:expect.objectContaining({text:line})}]);
+        expect(rows().every(row => row.status === 'failed')).toBe(true);
         expect(frames('send')).toHaveLength(when === 'check' ? 0 : 1);
+        expect(screen.getByText(line)).toBeTruthy();
+        expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+        expect(frames(append)).toHaveLength(0);
+        if (how !== 'agent closed') return;
+        const write = storage.io.write;
+        let release!: () => void;
+        const blocked = new Promise<void>(resolve => { release = resolve; });
+        storage.io.write = async (path, contents) => {
+          if (contents.includes('"thread_intent"')) await blocked;
+          return write(path, contents);
+        };
+        fireEvent.press(screen.getByLabelText('Retry sending'));
+        await tick(300);
+        expect(messages()).toHaveLength(1);
+        expect(frames(append)).toHaveLength(0);
+        fireEvent.press(screen.getByLabelText('Retry sending'));
+        const checkCold = cutAtRetry();
+        await act(async () => release());
+        await tick(1000);
+        await checkCold();
+        expect(frames(append)).toMatchObject([{thread_id, input:line}]);
+        expect(frames(append)[0].request_id).not.toBe(frame.request_id);
+        expect(messages()).toHaveLength(0);
+        expect(input().props.value).toBe(kept);
       });
 
-    test.each([true, false])('any refusal comes back only when the service says that nothing was typed (%s)', async said => {
+    test.each([true, false])('a refusal never restores the draft, with or without a non-delivery proof (%s)', async said => {
       await mountJourney('registered');
       fireEvent.changeText(input(), line);
       await tick(300);
@@ -7919,19 +8028,83 @@ describe('ordinary desk thread reading and sending', () => {
       await act(async () => socket.message({ type: 'send.error', request_id: frame.request_id, optimistic_id: frame.optimistic_id, ok: false,
         error_code: 'host_offline', error: 'The computer is offline', ...(said && { phase: 'not_started' }) }));
       await tick(25_000);
-      expect(input().props.value).toBe(said ? line : '');
-      expect(messages()).toHaveLength(said ? 0 : 1);
+      expect(input().props.value).toBe('');
+      expect(messages()).toHaveLength(1);
+      expect(!!messages()[0].unsent).toBe(said);
+      await cleanupAsync();
+      await openAgentChat();
+      await tick(500);
+      expect(screen.getByText(line)).toBeTruthy();
+      if (!said) {
+        expect(screen.queryByText('Delivery unconfirmed')).toBeNull();
+        fireEvent.press(screen.getByText('Retry'));
+        const {request_id} = frame;
+        expect(frames('send.receipt.get')).toContainEqual(expect.objectContaining({request_id, to_stream_id:lead.stream_id}));
+        await act(async () => socket.message({type:'send.receipt.get.ok', request_id, found:true,
+          receipts:[{request_id, to_stream_id:lead.stream_id, state:'not_landed'}]}));
+        await tick(300);
+      }
+      expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+      expect(frames(append)).toHaveLength(0);
       expect(frames('send')).toHaveLength(1);
     });
 
-    test('comes back after a restart of the app, also into the chat of the next agent', async () => {
+    test.each(['closed', 'open'].flatMap(chat => ['landed', 'not_landed'].map(state => [chat, state])))(
+      'an old chat needs its original receipt after handoff (%s, %s)', async (chat, state) => {
+      await mountJourney('registered');
+      fireEvent.changeText(input(), line);
+      const {request_id, optimistic_id} = await sendUntil('service');
+      await cleanupAsync();
+      show = ledBy(agentB, swapped);
+      await act(async () => socket.message({type:'send.error', request_id, optimistic_id, ok:false, error_code:'host_offline'}));
+      await tick(500);
+      if (chat === 'closed') await act(async () => socket.message({type:'session.inventory', sessions:[]}));
+      await openAgentChat();
+      await tick(500);
+      expect(rows()).toHaveLength(chat === 'closed' ? 0 : 1);
+      expect(screen.getByText(line)).toBeTruthy();
+      expect(screen.queryByText('Check delivery')).toBeNull();
+      fireEvent.press(screen.getByText('Retry'));
+      expect(frames('send.receipt.get')).toContainEqual(expect.objectContaining({request_id, to_stream_id:lead.stream_id}));
+      expect(frames('send')).toHaveLength(1);
+      await act(async () => socket.message({type:'send.receipt.get.ok', request_id, found:true,
+        receipts:[{request_id, to_stream_id:lead.stream_id, state}]}));
+      await tick(500);
+      if (state === 'landed') {
+        expect(messages()).toHaveLength(0);
+        expect(screen.queryByText(line)).toBeNull();
+      } else {
+        expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+        expect(screen.queryByText('Not sent')).toBeNull();
+      }
+      expect(frames('send')).toHaveLength(1);
+      expect(frames(append)).toHaveLength(0);
+    });
+
+    test.each(['offline', 'upgrade'])('handoff after %s requires a tap and a new message to the current chat', async how => {
       await mountJourney('registered');
       fireEvent.changeText(input(), line);
       await tick(300);
-      const frame = await sendUntil('service');
+      const frame = await sendUntil(how === 'offline' ? 'check' : 'service');
+      if (how === 'offline') {
+        await act(async () => socket.close());
+        await tick(1000);
+        expect(frames('send')).toHaveLength(0);
+      }
       await cleanupAsync();
-      show = ledBy(agentB, { chat: agentB });
-      await refuse('service', frame);
+      const next = { ...agentB, stream_id:'hostc:next' };
+      show = ledBy(next, { chat:next });
+      if (how === 'upgrade') await refuse('service', frame);
+      else await tick(1000);
+      const [original] = messages();
+      expect(original).toMatchObject({unsent:true});
+      if (how === 'upgrade') {
+        // A prior version saved a refused registered text without the new receipt flag.
+        await mockStore.update(original.id, entry => {
+          if (entry.kind === 'text') delete entry.checkReceipt;
+          return entry;
+        });
+      }
       const cold = new Store(storage.io);
       const { serverIdentity, credentialId } = stream.voiceTransportSnapshot();
       await cold.setScope({ serverIdentity, credentialId });
@@ -7940,11 +8113,146 @@ describe('ordinary desk thread reading and sending', () => {
       stream.setPentacleAuthToken(null);
       installStore(storage.io);
       connect();
+      socket.message({type:'snapshot', sessions:[{...session(), stream_id:next.stream_id, session_generation:next.generation, session_name:'next'}], events:[]});
       await openAgentChat();
       await tick(1000);
-      expect(mockStore.snapshot().drafts[chatKey]).toBe(line);
-      expect(messages()).toEqual([]);
+      expect(mockStore.snapshot().drafts[chatKey] ?? '').toBe('');
+      expect(messages()).toMatchObject([{unsent:true, frame:expect.objectContaining({text:line})}]);
+      expect(frames('send')).toHaveLength(0);
+      expect(screen.getByText(line)).toBeTruthy();
+      fireEvent.changeText(input(), 'New words');
+      if (how === 'upgrade') {
+        const write = storage.io.write;
+        storage.io.write = async (path, contents) => {
+          if (contents.includes('"registered_text"')) throw new Error('Out of space');
+          return write(path, contents);
+        };
+        fireEvent.press(screen.getByLabelText('Retry sending'));
+        await tick(500);
+        expect(frames('send')).toHaveLength(0);
+        expect(mockStore.get(original.id)).toBeDefined();
+        expect(screen.getByText(line)).toBeTruthy();
+        expect(screen.queryByText('Could not send. Try again.')).toBeNull();
+        storage.io.write = write;
+      }
+      const checkCold = cutAtRetry();
+      fireEvent.press(screen.getByLabelText('Retry sending'));
+      await tick(1000);
+      await checkCold();
+      expect(frames('send')).toMatchObject([{host:'hostc', session_name:'next', text:line}]);
+      expect(frames('send')[0].request_id).not.toBe(original.frame.request_id);
+      expect(frames('send')[0].optimistic_id).not.toBe(original.id);
+      expect(mockStore.get(original.id)).toBeUndefined();
+      expect(input().props.value).toBe('New words');
     });
+
+    test.each(['', line])('Cancel after a failed first save preserves only a later edit (%s)', async edit => {
+      await mountJourney('registered');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const write = storage.io.write;
+      storage.io.write = async (path, contents) => {
+        if (contents.includes('"registered_text"')) throw new Error('Out of space');
+        return write(path, contents);
+      };
+      await sendUntil('service');
+      storage.io.write = write;
+      if (edit) fireEvent.changeText(input(), edit);
+      await tick(400);
+      fireEvent.press(screen.getByLabelText('Cancel and delete'));
+      await tick(500);
+      expect(input().props.value).toBe(edit);
+      expect(messages()).toEqual([]);
+      const cold = new Store(storage.io);
+      const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+      await cold.setScope({serverIdentity, credentialId});
+      expect(cold.snapshot().drafts[chatKey] ?? '').toBe(edit);
+    });
+
+    test.each(['first save refused', 'first save refused without editing', 'removal delayed', 'removal refused', 'Stop during removal'])(
+      'one Retry through handoff with the old agent closed and %s', async how => {
+        await mountJourney('registered');
+        const write = storage.io.write;
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        const memory = how.startsWith('first save refused');
+        const stop = how === 'Stop during removal';
+        const edit = how.endsWith('without editing') ? '' : 'Later draft';
+        if (memory) storage.io.write = async (path, contents) => {
+          if (contents.includes('"registered_text"')) throw new Error('Out of space');
+          return write(path, contents);
+        };
+        const frame = await sendUntil('service');
+        await tick(500);
+        if (!memory) await refuse('service', frame);
+        storage.io.write = write;
+        expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+        const original = rows()[0].optimistic_id;
+        if (edit) fireEvent.changeText(input(), edit);
+        await tick(400);
+        await cleanupAsync();
+        const next = {...agentB, stream_id:'hostc:next'};
+        show = ledBy(next, {chat:next});
+        await act(async () => socket.message({type:'session.inventory', sessions:[
+          {...session(), stream_id:next.stream_id, session_generation:next.generation, session_name:'next'}]}));
+        await openAgentChat();
+        await tick(1000);
+        expect(input().props.value).toBe(edit);
+        expect(screen.getByText(line)).toBeTruthy();
+        const button = screen.getByLabelText('Retry sending');
+        // Save the handler on Pressable, before the row disappears.
+        let pressable = button;
+        while (!pressable.props.onPress && pressable.parent) pressable = pressable.parent;
+        const staleTap = pressable.props.onPress;
+        let release!: () => void;
+        const hold = new Promise<void>(resolve => { release = resolve; });
+        let removed = 0;
+        storage.io.write = async (path, contents) => {
+          if (path.includes('/' + original + '/') && contents.includes('"removed":true') && ++removed === 1) {
+            if (how === 'removal refused') throw new Error('Out of space');
+            if (stop || how === 'removal delayed') await hold;
+          }
+          return write(path, contents);
+        };
+        try {
+          fireEvent.press(button);
+          await tick(500);
+          const sends = () => frames('send').filter(item => item.session_name === 'next');
+          expect(sends()).toMatchObject([{text:line}]);
+          const {request_id} = sends()[0];
+          await act(async () => socket.message({type:'send.result', request_id, delivery:'landed'}));
+          await tick(500);
+          expect(screen.queryByLabelText('Retry sending')).toBeNull();
+          expect(messages().some(entry => entry.id === original)).toBe(false);
+          if (!memory) expect(removed).toBeGreaterThan(0);
+          if (how === 'removal delayed') {
+            // Delivery does not drop the only durable proof that the earlier Retry is spent.
+            expect(mockStore.get(sends()[0].optimistic_id as string)).toMatchObject({replacesTextId:original});
+          }
+          if (stop) {
+            await act(async () => socket.message({type:'chat.event', event:{
+              event_id:'returned-text', stream_id:next.stream_id, session_generation:next.generation, host:'hostc',
+              session_name:'next', provider:'codex', kind:'USER', text:line, timestamp:new Date(Date.now()).toISOString(),
+              daemon_seq:5, optimistic_id:sends()[0].optimistic_id, raw:{returned_to_prompt:true, user_delivery_state:'returned_to_prompt'},
+            }}));
+            await tick(500);
+            expect(rows()).toMatchObject([{status:'failed', text:line}]);
+            expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+            expect(messages()).toMatchObject([{id:sends()[0].optimistic_id, replacesTextId:original, unsent:true}]);
+          }
+          await act(async () => staleTap());
+          await tick(500);
+          expect(sends()).toHaveLength(1);
+          expect(input().props.value).toBe(edit);
+        } finally { release(); storage.io.write = write; }
+        await tick(500);
+        expect(messages()).toHaveLength(stop ? 1 : 0);
+        const cold = new Store(storage.io);
+        const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+        await cold.setScope({serverIdentity, credentialId});
+        expect(cold.snapshot().entries).toHaveLength(stop ? 1 : 0);
+        expect(cold.snapshot().drafts[chatKey] ?? '').toBe(edit);
+      });
 
     test.each(['no answer', 'refused the second time'])('stays with its first agent when it may have arrived (%s)', async how => {
       await mountJourney('registered');
@@ -7972,7 +8280,7 @@ describe('ordinary desk thread reading and sending', () => {
       expect(screen.queryByTestId('composer-input')?.props.value ?? '').toBe('');
     });
 
-    test.each([false, true])('comes back once the next message has left the box (into the next agent\'s chat %s)', async chat => {
+    test.each([false, true])('stays separate when a later message leaves the box (into the next agent\'s chat %s)', async chat => {
       const next = { ...agentB, stream_id: 'hostc:next' };
       await mountJourney('registered');
       fireEvent.changeText(input(), line);
@@ -7993,12 +8301,12 @@ describe('ordinary desk thread reading and sending', () => {
       fireEvent.press(sendButton());
       await tick(200);
       await refuse('service', frame);
-      expect(input().props.value).toBe('Second message');
+      expect(input().props.value).toBe('');
       await act(async () => release());
       await tick(2000);
       expect([...frames('send'), ...frames(append)].filter(sent => (sent.text ?? sent.input) === 'Second message')).toHaveLength(1);
-      expect(input().props.value).toBe(line);
-      expect(messages().map(entry => entry.frame.text)).not.toContain(line);
+      expect(input().props.value).toBe('');
+      expect(messages().map(entry => entry.frame.text)).toContain(line);
     });
 
     test('stays a not-sent row with its agent while that one leads the thread', async () => {
@@ -8025,7 +8333,7 @@ describe('ordinary desk thread reading and sending', () => {
         await act(async () => socket.message({ type: 'session.inventory', sessions: [{ ...session(), title: planner + i }] }));
         await tick(2000);
       }
-      expect(input().props.value).toBe(line);
+      expect(input().props.value).toBe('');
       expect(messages()).toHaveLength(1);
       storage.io.write = write;
       if (again) {
@@ -8037,11 +8345,11 @@ describe('ordinary desk thread reading and sending', () => {
       }
       await act(async () => socket.message({ type: 'session.inventory', sessions: [session()] }));
       await tick(2000);
-      expect(messages()).toEqual([]);
-      expect(rows()).toEqual([]);
-      expect(input().props.value).toBe(again ? '' : line);
+      expect(messages()).toMatchObject([{frame:expect.objectContaining({text:line}), unsent:true}]);
+      expect(rows().every(row => row.status === 'failed')).toBe(true);
+      expect(input().props.value).toBe('');
       expect(frames(append).map(sent => sent.input)).toEqual(again ? [line + ' now'] : []);
-      if (!again) expect(mockStore.snapshot().threadDrafts[thread_id]).toBe(line);
+      expect(mockStore.snapshot().threadDrafts[thread_id] ?? '').toBe('');
     });
 
     test('brings its photo back with the words', async () => {
@@ -8136,7 +8444,8 @@ describe('ordinary desk thread reading and sending', () => {
       const label = `${route} at ${op}: ${JSON.stringify(view)}`;
       expect([label, view.outgoing.filter(text => text !== line)]).toEqual([label, []]);
       if (route.startsWith('addressed')) expect([label, view.unrelated]).toEqual([label, true]);
-      if (!view.outgoing.length) expect([[line], [line + '\n\n' + edit]].map(c => JSON.stringify(c))).toContain(JSON.stringify(view.composer));
+      // Until the first durable outgoing save, only the latest completed draft is recoverable.
+      if (!view.outgoing.length) expect([[line], [edit]].map(c => JSON.stringify(c))).toContain(JSON.stringify(view.composer));
       else {
         expect([label, view.outgoing]).toEqual([label, [line]]);
         expect([[], [edit]].map(c => JSON.stringify(c))).toContain(JSON.stringify(view.composer));
@@ -8164,6 +8473,126 @@ describe('ordinary desk thread reading and sending', () => {
       };
       return {cuts, release: () => release(), held: () => held, dropFailed: () => dropFailed, restore: () => { storage.io.write = write; release(); }};
     }
+    test.each(['home','agent','registered','ledger','addressedRegistered','addressedSaved'])(
+      '%s cannot commit a send over an unfinished final edit', async route => {
+        await mountRoute(route);
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        const write = storage.io.write;
+        let release!: () => void, held = false;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        let cut: Cut | undefined;
+        storage.io.write = async (path, contents) => {
+          const row = JSON.parse(contents);
+          if (!held && row.text === line + ' ' && path.endsWith('/manifest.tmp.json')) {
+            held = true;
+            await gate;
+          }
+          await write(path, contents);
+          if (!cut && row.kind === outgoingKind(route) && path.endsWith('/manifest.json'))
+            cut = {op:'admitted', files:new Map(storage.files), dirs:new Set(storage.dirs)};
+        };
+        try {
+          fireEvent.changeText(input(), line + ' ');
+          await tick(100);
+          expect(held).toBe(true);
+          fireEvent.press(sendButton());
+          await tick(250);
+          expect(['', ...(route.startsWith('addressed') ? [unrelated] : [])]).toContain(input().props.value);
+          if (cut) expect((await coldRead(cut)).composer).toEqual([]);
+          await act(async () => release());
+          await tick(500);
+          expect(cut).toBeDefined();
+          expect((await coldRead(cut!)).composer).toEqual([]);
+          expect(sent().map(text => String(text).trim())).toEqual([line]);
+        } finally { storage.io.write = write; release(); }
+      });
+
+    test.each([true, false])('mounted addressed Retry rechecks on the new socket (allowed %s)', async allowed => {
+      await mountRoute('addressedSaved');
+      const sessions = stream.getPentacleStreamState().sessions;
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      holdNextShow = true;
+      fireEvent.press(sendButton());
+      await tick(10500);
+      const original = mockStore.snapshot().threadIntents[0].intent.requestId;
+      expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+      expect(sent()).toEqual([]);
+      await act(async () => socket.close());
+      await tick(5000);
+      socket = ThreadSocket.instances.at(-1)!;
+      await act(async () => { greet(socket); socket.message({type:'snapshot', sessions, events:[]}); });
+      await tick(800);
+      expect(sent()).toEqual([]);
+      if (!allowed) show = {type:detail + '.error', error_code:'thread_public_append_unauthorized'};
+      const checks = frames(detail).length;
+      fireEvent.press(screen.getByLabelText('Retry sending'));
+      await tick(500);
+      expect(frames(detail).length).toBeGreaterThan(checks);
+      expect(frames(append).map(f => f.request_id)).toEqual(allowed ? [original] : []);
+      if (!allowed) expect(screen.getByText('Thread changed. Choose the thread again.')).toBeTruthy();
+    });
+
+    test('an addressed reply closes Cancel before its approved claim waits', async () => {
+      await mountRoute('addressedSaved');
+      const begin = mockStore.beginThreadDispatch.bind(mockStore);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const claim = jest.spyOn(mockStore, 'beginThreadDispatch')
+        .mockImplementationOnce(async (...args) => { await gate; return begin(...args); });
+      try {
+        fireEvent.changeText(input(), line);
+        fireEvent.press(sendButton());
+        await tick(300);
+        expect(claim).toHaveBeenCalledTimes(1);
+        expect(screen.queryByLabelText('Cancel thread reply')).toBeNull();
+        expect(sent()).toEqual([]);
+        await act(async () => release());
+        await tick(300);
+        expect(sent()).toEqual([line]);
+      } finally { claim.mockRestore(); release(); }
+    });
+
+    const notSent = 'Message was not sent. Try again.';
+    test.each(['registered','addressedSaved','addressedRegistered'])(
+      '%s offers Retry on an expired destination check and rejects the late answer', async route => {
+        await mountRoute(route);
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        holdNextShow = true;
+        fireEvent.press(sendButton());
+        await tick(9900);
+        expect(screen.queryByText(notSent)).toBeNull();
+        await tick(300);
+        expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+        expect(screen.queryByText(notSent)).toBeNull();
+        if (route !== 'registered') expect(screen.getByText(line).props.numberOfLines).toBeUndefined();
+        expect(input().props.value).toBe('');
+        await act(async () => socket.message({...show, request_id:heldShowFrame!.request_id}));
+        await tick(300);
+        expect(sent()).toEqual([]);
+        fireEvent.press(screen.getByLabelText('Retry sending'));
+        await tick(600);
+        expect(sent()).toEqual([line]);
+        expect(screen.queryByText(notSent)).toBeNull();
+      });
+    test.each(['addressedSaved','addressedRegistered'])(
+      '%s does not show the expired reply notice in Home after Cancel', async route => {
+        await mountRoute(route);
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        holdNextShow = true;
+        fireEvent.press(sendButton());
+        await tick(150);
+        expect(heldShowFrame?.thread_id).toBe(thread_id);
+        fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+        await tick(11000);
+        expect(screen.queryByText(notSent)).toBeNull();
+        expect(input().props.value).toBe(unrelated);
+        expect(sent()).toEqual([]);
+      });
+
     test.each(['registered','addressedSaved','addressedRegistered'])(
       '%s retires an overtaken destination check and keeps the original for retry', async route => {
         await mountRoute(route);
@@ -8176,21 +8605,47 @@ describe('ordinary desk thread reading and sending', () => {
         fireEvent.changeText(input(), edit);
         fireEvent.press(sendButton());
         await tick(11300);
+        expect(screen.getByLabelText('Retry sending')).toBeTruthy();
         const early = sent();
         await act(async () => socket.message({...show, request_id:heldShowFrame!.request_id}));
         await tick(1200);
         const cold = await coldRead(storage);
         expect(early).toEqual([edit]);
         expect(sent()).toEqual([edit]);
-        expect(cold.composer).toEqual([line]);
-        if (route.startsWith('addressed') && !replyLabel()) await openReply();
-        expect(input().props.value).toBe(line);
-        fireEvent.press(sendButton());
+        expect(cold.composer).toEqual([]);
+        expect(cold.outgoing).toContain(line);
+        expect(input().props.value).toBe(route.startsWith('addressed') ? unrelated : '');
+        fireEvent.press(screen.getByLabelText('Retry sending'));
         await tick(600);
         expect(sent()).toEqual([edit, line]);
+        expect(screen.queryByText(notSent)).toBeNull();
+        if (route.startsWith('addressed')) expect(input().props.value).toBe(unrelated);
       });
 
     const sent = () => [...frames('send'), ...frames(append)].map(frame => frame.text ?? frame.message ?? frame.input);
+
+    test.each(['addressedRegistered','addressedSaved'])(
+      '%s keeps an earlier Retry when a later reply goes through', async route => {
+        await mountRoute(route);
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        holdNextShow = true;
+        fireEvent.press(sendButton());
+        await tick(200);
+        expect(screen.getByText(line)).toBeTruthy();
+        expect(screen.getByText('Sending')).toBeTruthy();
+        await tick(10500);
+        expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+        fireEvent.changeText(input(), edit);
+        fireEvent.press(sendButton());
+        await tick(600);
+        expect(sent()).toEqual([edit]);
+        expect(screen.getByText(line)).toBeTruthy();
+        fireEvent.press(screen.getByLabelText('Retry sending'));
+        await tick(600);
+        expect(sent()).toEqual([edit, line]);
+        expect(input().props.value).toBe(unrelated);
+      });
 
     test.each(['ledger', 'addressedSaved'])('%s saves the next message while the first transport claim waits', async route => {
       await mountRoute(route);
@@ -8216,7 +8671,7 @@ describe('ordinary desk thread reading and sending', () => {
       } finally { release(); claim.mockRestore(); }
     });
 
-    test.each(['agent', 'registered'])('%s leaves a refused unchanged draft in one place for another Send', async route => {
+    test.each(['agent', 'registered'])('%s offers one explicit Retry after storage fails', async route => {
       await mountRoute(route);
       fireEvent.changeText(input(), line);
       await tick(300);
@@ -8229,9 +8684,8 @@ describe('ordinary desk thread reading and sending', () => {
         await act(async () => writes.release());
         await tick(300);
         expect(sent()).toEqual([]);
-        expect(input().props.value).toBe(line);
-        expect(screen.queryByLabelText('Retry sending')).toBeNull();
-        const button = sendButton();
+        expect(input().props.value).toBe('');
+        const button = screen.getByLabelText('Retry sending');
         fireEvent.press(button);
         fireEvent.press(button);
         await tick(400);
@@ -8274,7 +8728,7 @@ describe('ordinary desk thread reading and sending', () => {
           fireEvent.press(sendButton());
           await tick(250);
           expect(writes.held()).toBe(true);
-          expect(input().props.value).toBe(line);
+          expect(input().props.value).toBe('');
           fireEvent.changeText(input(), edit);
           const send = sendButton();
           fireEvent.press(send);
@@ -8290,7 +8744,7 @@ describe('ordinary desk thread reading and sending', () => {
       });
 
     test.each(['registered', 'agent', 'home', 'ledger', 'addressedRegistered', 'addressedSaved'])(
-      '%s keeps the sent words and the newer edit at every cut', async route => {
+      '%s recovers the outgoing row from its first durable write and preserves newer edits', async route => {
         await mountRoute(route);
         fireEvent.changeText(input(), line);
         await tick(300);
@@ -8335,8 +8789,8 @@ describe('ordinary desk thread reading and sending', () => {
           expect(input().props.value).toBe(edit);
           expect(screen.getByLabelText('Retry sending')).toBeTruthy();
           for (const cut of writes.cuts) expectRecoverable(route, await coldRead(cut), cut.op);
-          // After a kill the row is gone, so the cold start returns the words ahead of the edit.
-          expect(await coldRead(storage)).toMatchObject({composer: [line + '\n\n' + edit], outgoing: []});
+          // An unsuccessful first save has no durable row. The newer edit remains independent.
+          expect(await coldRead(storage)).toMatchObject({composer: [edit], outgoing: []});
           if (then === 'retry') {
             fireEvent.press(screen.getByLabelText('Retry sending'));
             await tick(400);
@@ -8347,15 +8801,16 @@ describe('ordinary desk thread reading and sending', () => {
             await tick(400);
             expect(sent()).toEqual([]);
             expect(await coldRead(storage)).toMatchObject({composer: [edit], outgoing: []});
+            expect(mockStore.snapshot().entries.some(entry => entry.kind === 'text')).toBe(false);
           }
           expect(input().props.value).toBe(edit);
           fireEvent.changeText(input(), 'Later words');
           await tick(300);
-          expect((await coldRead(storage)).composer).toEqual([then === 'kill' ? line + '\n\nLater words' : 'Later words']);
+          expect((await coldRead(storage)).composer).toEqual(['Later words']);
         } finally { writes.restore(); alert.mockRestore(); }
       }, 180_000);
 
-    test.each(['ledger', 'addressedSaved'])('%s returns the words of a failed outgoing write ahead of the edit', async route => {
+    test.each(['ledger', 'addressedSaved'])('%s keeps a failed outgoing write separate from a newer edit', async route => {
       await mountRoute(route);
       fireEvent.changeText(input(), line);
       await tick(300);
@@ -8369,16 +8824,20 @@ describe('ordinary desk thread reading and sending', () => {
         await act(async () => writes.release());
         await tick(400);
         expect(sent()).toEqual([]);
-        expect(input().props.value).toBe(line + '\n\n' + edit);
+        expect(input().props.value).toBe(edit);
         for (const cut of writes.cuts) expectRecoverable(route, await coldRead(cut), cut.op);
-        expect((await coldRead(storage)).composer).toEqual([line + '\n\n' + edit]);
+        expect((await coldRead(storage)).composer).toEqual([edit]);
+        fireEvent.press(screen.getByLabelText(route === 'ledger' ? /Retry message/ : 'Retry sending'));
+        await tick(300);
+        expect(sent()).toEqual([line]);
+        expect(input().props.value).toBe(edit);
         // A later save and a later send both work.
         fireEvent.changeText(input(), 'Later words');
         await tick(300);
         expect((await coldRead(storage)).composer).toEqual(['Later words']);
         fireEvent.press(sendButton());
         await tick(400);
-        expect(sent()).toEqual(['Later words']);
+        expect(sent()).toEqual([line, 'Later words']);
       } finally { writes.restore(); alert.mockRestore(); }
     }, 180_000);
 
@@ -8391,15 +8850,20 @@ describe('ordinary desk thread reading and sending', () => {
       try {
         fireEvent.press(sendButton());
         await tick(250);
-        fireEvent.changeText(input(), edit);
-        await tick(250);
         await act(async () => writes.release());
         await tick(400);
         expect(writes.dropFailed()).toBe(true);
         // A thread intent dispatches only after its drop is saved. It stays unsent until then.
         const dispatched = route === 'ledger' ? [] : [line];
         expect(sent()).toEqual(dispatched);
+        if (route === 'ledger') {
+          expect(screen.getByLabelText('Retry message “' + line + '”')).toBeTruthy();
+          expect(screen.queryByText('Sending')).toBeNull();
+        }
         for (const cut of writes.cuts) expectRecoverable(route, await coldRead(cut), cut.op);
+        expect((await coldRead(storage)).composer).toEqual([]);
+        fireEvent.changeText(input(), edit);
+        await tick(250);
         expect((await coldRead(storage)).composer).toEqual([edit]);
         fireEvent.changeText(input(), 'Later words');
         await tick(300);
@@ -8429,20 +8893,12 @@ describe('ordinary desk thread reading and sending', () => {
         expect(held).toHaveLength(1);
         fireEvent.changeText(input(), edit);
         await tick(300);
-        // The tap already saved the submitted words beside the edit.
-        expect((await coldRead(storage)).composer).toEqual([line + '\n\n' + edit]);
+        expect(await coldRead(storage)).toMatchObject({composer:[edit], outgoing:[line]});
         await act(async () => socket.message({...show, request_id: held[0]}));
         await tick(400);
-        if (route !== 'addressedSaved') {
-          // The shared composer still treats an edit during the check as a new draft.
-          expect(sent()).toEqual([]);
-          expect(input().props.value).toBe(line + '\n\n' + edit);
-          expect((await coldRead(storage)).composer).toEqual([line + '\n\n' + edit]);
-        } else {
-          expect(sent()).toEqual([line]);
-          expect(input().props.value).toBe(edit);
-          expect((await coldRead(storage)).composer).toEqual([edit]);
-        }
+        expect(sent()).toEqual([line]);
+        expect(input().props.value).toBe(edit);
+        expect((await coldRead(storage)).composer).toEqual([edit]);
       } finally { alert.mockRestore(); }
     }, 180_000);
 
@@ -8466,10 +8922,10 @@ describe('ordinary desk thread reading and sending', () => {
       await act(async () => socket.message({...show, request_id: held[0]}));
       await tick(400);
       expect(sent()).toEqual([]);
-      expect((await coldRead(storage)).composer).toEqual([line]);
+      expect(await coldRead(storage)).toMatchObject({composer:[], outgoing:[line]});
       fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
       await screen.findByText('Reply in ' + planner);
-      expect(input().props.value).toBe(line);
+      expect(input().props.value).toBe('');
     }, 180_000);
 
     test('an ordinary send never stores its words under a replacement account while the scope loads', async () => {
@@ -8536,7 +8992,7 @@ describe('ordinary desk thread reading and sending', () => {
       } finally { release(); storage.io.write=original; await tick(250); }
     }, 180_000);
 
-    test('a same-account reconnect before an addressed saved intent returns the words to the live draft', async () => {
+    test('a same-account reconnect keeps an addressed send separate from the live draft', async () => {
       await mountLinkedHome('saved');
       fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
       await screen.findByText('Reply in ' + planner);
@@ -8557,14 +9013,14 @@ describe('ordinary desk thread reading and sending', () => {
         await act(async()=>oldSocket.close());await tick(250);
         expect(oldSocket.sent.filter(frame=>[append,'send'].includes(String(frame.type)))).toEqual([]);
         expect(mockStore.scopeHash()).toBe(oldScope);
-        expect(mockStore.snapshot().threadIntents).toEqual([]);
+        expect(mockStore.snapshot().threadIntents.map(entry => entry.intent.input)).toEqual([line]);
         await cleanupAsync();
         await tick(5000);await act(async()=>welcome());
         expect(mockStore.scopeHash()).toBe(oldScope);
         await mountLinkedHome('saved');
         fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
         await screen.findByText('Reply in ' + planner);
-        expect(input().props.value).toBe('Original words\n\nNew words');
+        expect(input().props.value).toBe('New words');
       } finally {spy.mockRestore();}
     }, 180_000);
 
@@ -8607,7 +9063,7 @@ describe('ordinary desk thread reading and sending', () => {
       } finally { storage.io.write = write; }
     }, 180_000);
 
-    test('a lead-bound reply cancelled at its claim restores on the first Resume tap after storage recovers', async () => {
+    test('a lead-bound reply cancelled at its claim sends on the first Retry tap after storage recovers', async () => {
       show = wire.show;
       await open();
       fireEvent.changeText(composer(), line);
@@ -8635,20 +9091,100 @@ describe('ordinary desk thread reading and sending', () => {
         expect(saved).toMatchObject({intent: {input: line}});
         expect(mockStore.hasCancelledClaim(saved.intent.requestId)).toBe(true);
         expect(frames(legacy)).toEqual([]);
-        // Storage works again; the first tap restores before any refresh or other write.
+        // Storage works again; the first Retry works before any refresh or other write.
         failing = false;
-        fireEvent.press(await screen.findByLabelText(`Resume message “${line}”`));
+        fireEvent.press(await screen.findByLabelText(`Retry message “${line}”`));
         await tick(300);
         expect(screen.queryByText('A newer draft is already in the composer')).toBeNull();
         expect(mockStore.hasCancelledClaim(saved.intent.requestId)).toBe(false);
-        expect(composer().props.value).toBe(line);
-        fireEvent.press(screen.getByLabelText('Send message'));
+        expect(composer().props.value).toBe('');
         await tick(300);
         expect(frames(legacy).map(frame => frame.input)).toEqual([line]);
       } finally { storage.io.write = write; }
     }, 180_000);
 
-    test('a refused registration returns the words ahead of an edit made during the check', async () => {
+    test.each(['home','agent','registered','ledger','addressedRegistered','addressedSaved'])(
+      '%s retires only the tapped input before saving and keeps identical new typing', async route => {
+        await mountRoute(route);
+        const original = 'It was a typed messafe';
+        fireEvent(input(), 'focus');
+        fireEvent.changeText(input(), original);
+        await tick(300);
+        const oldChange = input().props.onChangeText;
+        const writes = instrument(route);
+        try {
+          fireEvent.press(sendButton());
+          act(() => oldChange('It was a typed message'));
+          expect(input().props.value).toBe('');
+          await tick(100);
+          expect(writes.held()).toBe(true);
+          expect(sent()).toEqual([]);
+          if (!route.startsWith('addressed')) expect(rows().filter(row => row.text === original)).toHaveLength(1);
+          else expect(screen.getByText(original)).toBeTruthy();
+          expect(screen.getByText('Sending')).toBeTruthy();
+          fireEvent.changeText(input(), original);
+          act(() => oldChange('It was a typed message'));
+          await tick(100);
+          await act(async () => writes.release());
+          await tick(500);
+          expect(sent()).toEqual([original]);
+          expect(input().props.value).toBe(original);
+          expect((await coldRead(storage)).composer).toEqual([original]);
+          if (route === 'home' || route === 'agent') {
+            const {request_id} = frames('send')[0];
+            await act(async () => socket.message({type:'send.result', request_id, delivery:'landed',
+              to_stream_id:route === 'agent' ? lead.stream_id : require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID}));
+            await tick(300);
+            act(() => oldChange('It was a typed message'));
+            expect(input().props.value).toBe(original);
+            expect(sent()).toEqual([original]);
+          }
+        } finally { writes.restore(); }
+      });
+    test.each(['accepted', 'refused', 'expired', 'reconnected'])(
+      'a keyboard correction during a working registered send stays one message (%s)', async outcome => {
+        storage.io.now = () => Date.now();
+        const {session} = await mountJourney('registered');
+        const active = {...session, working: true, working_turn_started_ms: Date.now() - 46000};
+        await act(async () => socket.message({type: 'session.inventory', sessions: [active]}));
+        await tick(1200);
+        expect(screen.getByTestId('working-indicator-timer')).toBeTruthy();
+        const original = 'Please check the plan for april';
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        try {
+          fireEvent(input(), 'focus');
+          fireEvent.changeText(input(), original);
+          await tick(300);
+          const oldChange = input().props.onChangeText;
+          holdNextShow = true;
+          fireEvent.press(sendButton());
+          act(() => oldChange('Please check the plan for April'));
+          expect(input().props.value).toBe('');
+          await tick(100);
+          expect(heldShowFrame?.thread_id).toBe(thread_id);
+          expect(rows().filter(row => row.text === original)).toHaveLength(1);
+          expect(await coldRead(storage)).toMatchObject({composer:[], outgoing:[original]});
+          fireEvent.changeText(input(), edit);
+          const request_id = heldShowFrame!.request_id;
+          if (outcome === 'reconnected') {
+            await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+            socket = ThreadSocket.instances.at(-1)!;
+            greet(socket);
+            await act(async () => socket.message({type:'snapshot', sessions:[active], events:[]}));
+          } else {
+            if (outcome === 'expired') await tick(10500);
+            const successor = {...lead, generation: 'successor'};
+            await act(async () => socket.message({...show, request_id,
+              ...(outcome === 'refused' && {lead: successor, chat: successor})}));
+          }
+          await tick(600);
+          expect(input().props.value).toBe(edit);
+          expect(sent()).toEqual(outcome === 'accepted' ? [original] : []);
+          expect(await coldRead(storage)).toMatchObject({composer:[edit], outgoing:[original]});
+          if (outcome !== 'accepted') expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+        } finally { alert.mockRestore(); }
+      });
+    test('a refused registration leaves the edit alone and retains the outgoing row', async () => {
       await mountRoute('registered');
       fireEvent.changeText(input(), line);
       await tick(300);
@@ -8670,13 +9206,13 @@ describe('ordinary desk thread reading and sending', () => {
         await act(async () => socket.message({...show, lead: successor, chat: successor, request_id: held[0]}));
         await tick(400);
         expect(sent()).toEqual([]);
-        expect(input().props.value).toBe(line + '\n\n' + edit);
-        expect((await coldRead(storage)).composer).toEqual([line + '\n\n' + edit]);
+        expect(input().props.value).toBe(edit);
+        expect(await coldRead(storage)).toMatchObject({composer:[edit], outgoing:[line]});
       } finally { alert.mockRestore(); }
     }, 180_000);
   });
 
-  test.each(['changed', 'unknown', 'resumed'] as const)('registered send stops on %s registration without losing the draft', async reason => {
+  test.each(['changed', 'unknown', 'resumed'] as const)('registered send stops on %s registration with the original text on Retry', async reason => {
     storage.io.now = () => Date.now();
     const {session} = await mountJourney('registered');
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
@@ -8692,18 +9228,19 @@ describe('ordinary desk thread reading and sending', () => {
       expect(frames('send')).toHaveLength(0);
       expect(frames(append)).toHaveLength(0);
       expect(frames(legacy)).toHaveLength(0);
-      expect(input().props.value).toBe('Do not forward');
-      expect(alert).toHaveBeenCalledWith('Pentacle', reason === 'unknown'
-        ? 'Couldn’t verify the thread’s agent. Your draft is saved.' : 'The thread’s agent changed.');
+      expect(input().props.value).toBe('');
+      expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+      expect(mockStore.snapshot().entries[0]).toMatchObject({error:reason === 'unknown'
+        ? 'Couldn’t verify the thread’s agent.' : 'The thread’s agent changed.'});
       if (reason !== 'unknown') {
         await back();
         await act(async () => socket.message({type:'snapshot', sessions:[{...session, session_generation:successor.generation}], events:[]}));
         fireEvent.press(await screen.findByLabelText('Open ' + planner));
-        expect((await screen.findByTestId('composer-input')).props.value).toBe('Do not forward');
+        expect((await screen.findByTestId('composer-input')).props.value).toBe('');
         expect(frames('send')).toHaveLength(0);
-        fireEvent.press(sendButton());
+        expect(screen.queryByTestId('composer-send-button')).toBeNull();
         await tick(250);
-        expect(frames('send')).toEqual([expect.objectContaining({text:'Do not forward'})]);
+        expect(frames('send')).toEqual([]);
       }
     } finally { alert.mockRestore(); }
   });

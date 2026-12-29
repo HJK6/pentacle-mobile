@@ -376,7 +376,7 @@ test('Case C: a stop with no pane to receive the Escape reports that it did not 
   expect(mockActions.interruptSend).toHaveBeenCalledTimes(2);
 });
 
-test('Case B: returned-to-prompt retraction restores an empty composer and leaves no sent bubble', async () => {
+test('Case B: returned-to-prompt retraction never refills the composer', async () => {
   const core = require('pentacle-chat-core');
   mockState = core.sendOptimisticMessage(mockState, {
     streamId: STREAM_ID,
@@ -409,7 +409,7 @@ test('Case B: returned-to-prompt retraction restores an empty composer and leave
     rendered.rerender(<SessionScreen />);
   });
 
-  expect(screen.getByTestId('composer-input').props.value).toBe('edit before resending');
+  expect(screen.getByTestId('composer-input').props.value).toBe('');
   expect(core.selectSessionDetail(mockState, STREAM_ID, { visibleCount: 'all' })?.transcriptItems).toHaveLength(0);
 
   fireEvent.changeText(screen.getByTestId('composer-input'), 'do not overwrite me');

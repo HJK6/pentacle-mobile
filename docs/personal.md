@@ -12,9 +12,6 @@ that service the screens show only an unavailable notice.
 | Screen | Data |
 | --- | --- |
 | Lists › To-do, Grocery, Meals, Chores, Study plan | the service's lists `tasks`, `grocery`, `meals`, `chores`, `study` |
-| Personal TO-DO | open items from those lists that are priority `hi` or due today, tomorrow or earlier |
-| Personal TODAY | events dated today (all-day first, then by time) |
-| Personal UPCOMING | the next four events after today up to today + 7, by date then time |
 | Calendar | events, dated open list items and known routine next dates of the shown month |
 
 The app talks only to the Pentacle daemon, through `sendHouseholdCommand` in
@@ -31,7 +28,7 @@ The daemon accepts only the operator's own connection. The app never sends a `pr
   `DUE TOMORROW`/`DUE <MMM D>`/`HIGH` amber, `LOW` muted), time format, route-date parsing.
 - `src/services/household/householdClient.ts` — one function per verb.
 - `src/services/household/householdStore.ts` — last snapshot plus UI state; no persistence.
-- `src/components/personal/*` — `PersonalHome`, `ListsIndex`, `ListDetail`, `CalendarView`,
+- `src/components/personal/*` — `ListsIndex`, `ListDetail`, `CalendarView`,
   `AddEventSheet`, shared atoms in `parts.tsx`.
 - Routes: `app/(tabs)/personal.tsx`, `app/pentacle/personal/{lists,list/[id],calendar}.tsx`.
 
@@ -41,8 +38,8 @@ The daemon accepts only the operator's own connection. The app never sends a `pr
   `YYYY-MM-DD` strings. The phone's clock or time zone never decides a day. The calendar's
   `date` route parameter outside 2000-01-01 … 2100-12-31, or malformed, falls back to today.
 - **Assistant attribution** follows `created_by: assistant` only. Those rows show the
-  assistant's lamp, its machine sigil from `useAssistantIdentity().sigilKind`, on Personal
-  to-do and event rows, list rows and calendar agenda rows. Calendar agenda rows also read
+  assistant's lamp, its machine sigil from `useAssistantIdentity().sigilKind`, on list rows
+  and calendar agenda rows. Calendar agenda rows also read
   `ADDED BY <assistant name>` (the name from `useAssistantIdentity().name`, in capitals), and
   the month grid draws their day dots green instead of dim. A due date or priority alone never
   counts as attribution.
@@ -69,8 +66,8 @@ The daemon accepts only the operator's own connection. The app never sends a `pr
 - **New-event keyboard.** On iOS, the sheet stays above the software keyboard. The action header stays reachable while the form scrolls, including an expanded date picker. Safe-area bounds and one keyboard inset owner keep the resting sheet from retaining a keyboard-sized gap. Title, Time, date and WHO values survive focus and keyboard changes.
 - **Loading.** Until the first snapshot arrives each screen shows the shared `Spinner` atom; a
   failed first read shows `Household store unavailable` instead.
-- **Freshness.** The app refetches on screen focus, on returning to the foreground, on
-  pull-to-refresh (Personal) and after each change; there is no live push yet.
+- **Freshness.** The app refetches on screen focus, on returning to the foreground and
+  after each change.
 
 ## Tests
 

@@ -9,7 +9,6 @@ beforeEach(() => {
 });
 
 const SCREENS: Array<[PersonalComponent, Record<string, unknown>]> = [
-  ['PersonalHome', {}],
   ['ListsIndex', {}],
   ['ListDetail', { listId: 'tasks' }],
   ['CalendarView', {}],

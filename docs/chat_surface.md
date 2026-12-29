@@ -74,6 +74,11 @@ changed lead and a closed or merged thread remove the answer and take an
 unconfirmed chat off the screen. When the account cannot be established, the
 chat waits for the service.
 
+After a merge, the live chat includes the other chat’s earlier messages in
+time order. Use **Load earlier messages** to read older turns. The phone shows
+these read-only rows only while the service supplies their full text for the
+current thread. Sending still targets the live chat.
+
 ## Thread links in assistant chat
 
 Home accepts a live publication name only on its authenticated primary stream
@@ -207,23 +212,31 @@ the turn-phase and connection gates. The attachment menu collapses when the
 user types, focuses the field, taps Send, or chooses an attachment.
 
 Chat shares input, attachments and recording controls across sessions and
-threads. Send claims the current words and files until the outbox saves the
-message. A second tap on the same draft does nothing. An edit or another
-selection can go next. Each save clears only its own revision and files,
-even if the user retypes the same words. A failed save leaves unchanged
-words in the box. Once saved, the message owns its delivery and retry status.
+threads. For text alone, Send takes the words at the tap, clears the box
+and shows a Sending row. A second tap on an empty box does nothing. A late
+keyboard correction cannot refill it. New typing stays editable, even when
+it repeats the same words. A successful send becomes Sent. A refusal, a
+failed save or a message returned by Stop stays on its row with Retry.
+Recovery after closing the app starts at the first successful save.
+
+If another agent takes over, the thread still shows the unresolved text.
+For a confirmed failure, tapping Retry saves a new message for the current
+destination before removing the previous one. If delivery is uncertain,
+Retry only looks up the original request. If the service confirms it did
+not arrive, a second tap sends it. A handoff alone sends nothing.
+Photos and captions keep their separate save and recovery behavior.
 
 Messages for one destination take turns writing to the connection. A later
 message can save while an earlier one is uploading. The next turn starts at
 the socket write, without waiting for a receipt. The existing ten-second
 limit lets later messages proceed if a write stalls. An expired destination
-check returns its words for another tap and ignores its late result. A saved
-thread uses the same ordering for its initial transport claims.
+check leaves a failed text row and ignores its late result. A saved thread
+uses the same ordering for its initial transport claims.
 
 Reply on a thread's line in the assistant chat opens a label above the
 composer. The label closes once the reply is taken over: the outbox entry or
-the thread record is saved, or a recording has its Send. A refusal before that
-keeps the label and the words, and so do newer words or photos. The assistant's
+the thread record is saved, or a recording has its Send. A failed text reply
+stays on its own row. Newer words and photos stay in the composer. The assistant's
 own composer drops Send and the microphone for half a second after the label
 closed, because the second half of a double tap belongs to the reply. "Check
 delivery in the thread." follows the sent reply itself: it shows while the
@@ -860,8 +873,9 @@ absent when no thread is open.
 `src/services/savedThreads.ts` keeps one file, `saved-threads-v1/threads.json` in Library/Caches: the
 thread list (200 rows), the front desk chat and the 20 threads opened last, 50 messages each, 1 MiB in
 all with the oldest going first. After a restart or without a connection the list paints from it, and
-`SavedCover` lays the saved text over a chat until its live rows are there. It has no composer, link or
-action, and nothing of it enters the stream.
+`SavedCover` lays the saved text over a chat until its live rows are there. `AssistantWords` draws an agent's
+words in both, so the formatting is there from the first frame. The cover has no composer, no link in it
+opens, it has no action, and nothing of it enters the stream.
 
 - **Protection:** `ProtectedFile.swift` writes only into a file that iOS keeps encrypted while the phone is
   locked (`NSFileProtectionComplete`), in a folder that no backup takes. When that cannot be proved, nothing
