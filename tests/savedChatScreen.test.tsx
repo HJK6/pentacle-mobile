@@ -47,6 +47,8 @@ const show = async (path: 'threads' | 'assistant') => {
   render(<Screen />);
   await act(flush);
 };
+/** Saved messages carry no line about their age or the connection. */
+const STATE_LINE = /^Saved .*\d:\d\d|Loading newer messages|Not connected/;
 /** The words of the saved messages: an agent's as iOS draws them, the person's own as text. */
 const savedWords = () => { const view = screen.queryByTestId('saved-chat'); return view ? [
   ...within(view).UNSAFE_queryAllByType('MessageTextNativeBoundary' as any).flatMap(({ props }) => props.runs.map((run: { text: string }) => run.text)),
@@ -68,7 +70,7 @@ test('the list is there, a tap shows the saved messages of a thread, and nothing
   await show('threads');
   await step(() => fireEvent.press(screen.getByText('Record thread')));
   expect(savedWords()).toContain('Saved words of the record');
-  expect(screen.getByTestId('saved-chat-state').props.children).toMatch(/^Saved .+\. Not connected\.$/);
+  expect(screen.queryByText(STATE_LINE)).toBeNull();
   expect(screen.queryByLabelText('Opening thread')).toBeNull();
   expect(screen.queryByTestId('composer-input')).toBeNull();
   expect(app.stream.getPentacleStreamState().events).toEqual([]);
@@ -93,6 +95,33 @@ test('saved messages look like the live ones from the first frame, and nothing o
   expect(carriesText(screen.toJSON(), 'npm test')).toBe(true);
   // The live screen is behind it, and a tap on a saved word goes nowhere.
   expect(within(saved).getAllByTestId('saved-message').every(row => row.props.pointerEvents === 'none')).toBe(true);
+  // A screen reader takes the message as one text, so it reaches no link or button in it either.
+  const read = within(saved).getByLabelText(/^Plan The gate/);
+  expect(read.props.accessible).toBe(true);
+  expect(read.props.accessibilityLabel).toMatch(/The gate is open at .*(AM|PM)/);
+});
+
+test('a screen reader hears code as written and finds no button or link in a saved message', async () => {
+  app.end();
+  app = await open([homeSession()], [saidAtHome(1, 'Edited a.ts\nnew line'), saidAtHome(2, 'See [the page](https://example.com/page).\n\n```diff\n- old\n+ new\n```')]);
+  app.turn('background');
+  app.end();
+  phone.state = 'active';
+  app = await open();
+  await show('assistant');
+  const saved = within(screen.getByTestId('saved-chat'));
+  expect(saved.getByLabelText('Edited a.ts new line').props.accessible).toBe(true);
+  expect(saved.getByLabelText('See the page.\n- old\n+ new').props.accessible).toBe(true);
+  // Both are drawn, and neither the edit's button nor the words with the link is there for a screen reader.
+  expect(saved.getByTestId('file-action-header', { includeHiddenElements: true })).toBeTruthy();
+  expect(saved.queryByTestId('file-action-header', { includeHiddenElements: false })).toBeNull();
+  for (const row of saved.getAllByTestId('saved-message')) expect(within(row).queryByRole('button', { includeHiddenElements: false })).toBeNull();
+  const words = saved.UNSAFE_getAllByType('MessageTextNativeBoundary' as any);
+  expect(words.length).toBeGreaterThan(0);
+  for (let { parent: node } of words) {
+    while (node && !(node.props.accessibilityElementsHidden && node.props.importantForAccessibility === 'no-hide-descendants')) node = node.parent;
+    expect(node).toBeTruthy();
+  }
 });
 
 test('the live thread takes over in one step', async () => {
@@ -102,7 +131,7 @@ test('the live thread takes over in one step', async () => {
   await step(() => app.accept([homeSession(), agent()]));
   // Its access is confirmed, its messages are still on their way.
   expect(savedWords()).toContain('Saved words of the record');
-  expect(screen.getByTestId('saved-chat-state').props.children).toMatch(/Loading newer messages/);
+  expect(screen.queryByText(STATE_LINE)).toBeNull();
   const reads = app.socket.frames('thread_ledger.timeline');
   expect(reads.length).toBeGreaterThan(0);
   expect(screen.queryByLabelText('Opening thread')).toBeNull();
@@ -126,7 +155,7 @@ test('a refusal takes the saved messages off the screen and out of the phone', a
 test('the front desk chat shows its saved messages until its live rows are there', async () => {
   await show('assistant');
   expect(savedWords()).toContain('Hello from Home');
-  expect(screen.getByTestId('saved-chat-state').props.children).toMatch(/Not connected\.$/);
+  expect(screen.queryByText(STATE_LINE)).toBeNull();
   await step(() => app.accept([homeSession(), agent()], [saidAtHome(1, 'Hello from Home'), saidAtHome(3, 'News from Home')]));
   await act(async () => { jest.advanceTimersByTime(500); await flush(); });
   expect(screen.queryByTestId('saved-chat')).toBeNull();

@@ -451,7 +451,7 @@ test('history fetch is idempotent while connected and refetches after reconnect'
   expect(requestStreamEvents).toHaveBeenCalledTimes(2);
 });
 
-test('an empty chat that is behind says so at once, never that it has no messages', () => {
+test('an empty chat that is behind spins at once, never says that it has no messages', () => {
   const SessionScreen = require('../app/pentacle/session/[streamId]').default;
   mockState = {
     ...mockState,
@@ -465,12 +465,13 @@ test('an empty chat that is behind says so at once, never that it has no message
   act(() => {
     jest.advanceTimersByTime(250);
   });
-  expect(screen.getAllByText('Loading newer messages')).toHaveLength(1);
+  expect(screen.getAllByLabelText('Loading newer messages')).toHaveLength(1);
+  expect(screen.queryByText(/Loading newer messages|Reconnecting…/)).toBeNull();
   expect(screen.queryByText('No messages yet.')).toBeNull();
 
   mockState = { ...mockState, chatBehind: undefined };
   rendered.rerender(<SessionScreen />);
-  expect(screen.queryByText('Loading newer messages')).toBeNull();
+  expect(screen.queryByLabelText('Loading newer messages')).toBeNull();
   expect(screen.getByText('No messages yet.')).toBeTruthy();
 });
 

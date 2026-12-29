@@ -68,17 +68,16 @@ function keepPlaces(previous: Display, navigation: ThreadSourceNavigation, sourc
     const lines: ChatMarker[] = [];
     for (const slot of slots) {
       const { size } = slot;
-      if (slot.kind === 'removed') lines.push(slot);
-      else if (slot.kind === 'check' || slot.kind === 'updated') {
+      if (slot.kind === 'held') lines.push(slot);
+      else if (slot.kind === 'check') {
         const check = checks.get(slot.check_id);
-        if (!check) lines.push({ kind: 'removed', check_id: slot.check_id, sequence: slot.sequence, size });
-        else if (slot.kind === 'check' && check.text === slot.text && sourceIdentity(check.source) === sourceIdentity(slot.source)
+        if (check && check.text === slot.text && sourceIdentity(check.source) === sourceIdentity(slot.source)
           && sources.get(sourceIdentity(check.source)) === id) lines.push({ ...check, size });
-        else lines.push({ kind: 'updated', check_id: slot.check_id, sequence: slot.sequence, size });
+        else lines.push({ kind: 'held', check_id: slot.check_id, sequence: slot.sequence, size });
       } else {
         const event = bySequence.get(slot.sequence);
         if (event && event.kind === slot.kind && event.source && sources.get(sourceIdentity(event.source)) === id) lines.push({ ...event, size });
-        else lines.push({ kind: 'removed', sequence: slot.sequence, size });
+        else lines.push({ kind: 'held', sequence: slot.sequence, size });
       }
     }
     if (lines.length) markers.set(id, lines);

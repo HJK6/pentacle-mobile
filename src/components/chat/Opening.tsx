@@ -160,9 +160,8 @@ export function ChatOpening({ enabled, mediaEnabled = false, accountScope, onSav
       onFocus={() => {}}
       onError={setError} /> : null}
     {takes.map(take => <VoiceMessageStatus key={take.recordingId} take={take} accent={palette.green} answerCount={0} />)}
-    {pending || busy ? <Text style={{ color: palette.dim }}>{pending?.state === 'failed' ? 'Failed' : 'Sending'}</Text> : null}
-    {pending ? button(pending.state === 'failed' ? 'Retry' : 'Check status',
-      () => { void submit(); }, busy || resuming || (pending.state === 'failed' && !enabled)) : null}
+    {busy ? <Text style={{ color: palette.dim }}>Sending</Text>
+      : pending ? button('Retry', () => { void submit(); }, resuming || (pending.state === 'failed' && !enabled)) : null}
     {refused.map(item => <View key={item.request_id}>
       <Text selectable style={{ color: palette.text }}>{'Draft · ' + (item.input || 'Photo')}</Text>
       {button('Resume', () => resume(item.request_id), busy || resuming || !enabled || !!pending || !!text || !!source || !!media)}

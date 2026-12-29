@@ -1,11 +1,11 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { placeThreadFilings, threadFilingLabel, threadFilingTarget, type ThreadFilingCard } from 'pentacle-chat-core';
 import { useActiveTheme } from '../../../constants/themes';
 import { Fonts } from '../../../constants/Colors';
 
 export type FilingTarget = NonNullable<ReturnType<typeof threadFilingTarget>>;
-type PlacedCard = ThreadFilingCard & { size?: { height?: number; rows: Map<string, number> } };
+type PlacedCard = ThreadFilingCard & { size?: { height?: number } };
 export type RowFilings = { above?: PlacedCard[]; below?: PlacedCard[] };
 export const NO_ROW_FILINGS: ReadonlyMap<string, RowFilings> = new Map();
 
@@ -26,7 +26,7 @@ export function filingRows(cards: readonly ThreadFilingCard[] | ReadonlyMap<stri
     const placed = group.map(card => {
       const key = filingKey(card);
       const slot = prior?.find(old => filingKey(old) === key);
-      return { ...card, size: slot?.size ?? { rows: new Map<string, number>() } };
+      return { ...card, size: slot?.size ?? {} };
     });
     result.set(id, { ...result.get(id), [side]: placed });
   }
@@ -34,11 +34,11 @@ export function filingRows(cards: readonly ThreadFilingCard[] | ReadonlyMap<stri
 }
 
 /** One card per status call: one mark, and a line for each spec, goal or lane it saved. */
-export function ThreadFilingCards({ cards, stale, onOpen }: { cards: readonly PlacedCard[]; stale?: boolean; onOpen: (target: FilingTarget) => void }) {
-  return <>{cards.map(card => <FilingCard key={filingKey(card)} card={card} stale={stale} onOpen={onOpen} />)}</>;
+export function ThreadFilingCards({ cards, onOpen }: { cards: readonly PlacedCard[]; onOpen: (target: FilingTarget) => void }) {
+  return <>{cards.map(card => <FilingCard key={filingKey(card)} card={card} onOpen={onOpen} />)}</>;
 }
 
-function FilingCard({ card, stale, onOpen }: { card: PlacedCard; stale?: boolean; onOpen: (target: FilingTarget) => void }) {
+function FilingCard({ card, onOpen }: { card: PlacedCard; onOpen: (target: FilingTarget) => void }) {
   const { palette: p } = useActiveTheme();
   const { size } = card;
   if (!card.items.length) return <View style={{ height: size?.height }} />;
@@ -46,19 +46,17 @@ function FilingCard({ card, stale, onOpen }: { card: PlacedCard; stale?: boolean
     <View style={styles.mark} accessible={false} testID="thread-filing-mark"><View style={[styles.dot, { backgroundColor: p.muted }]} /></View>
     <View style={styles.rows}>
       {card.items.map(item => {
-        const label = stale ? `${threadFilingLabel(item)} · not current` : threadFilingLabel(item), target = threadFilingTarget(item);
+        const label = threadFilingLabel(item), target = threadFilingTarget(item);
         const key = item.kind + ' ' + item.id;
-        const measure = ({ nativeEvent }: LayoutChangeEvent) => { if (!stale) size?.rows.set(key, nativeEvent.layout.height); };
         const copy = <>
-          <Text adjustsFontSizeToFit={stale} numberOfLines={stale ? 2 : undefined}
-            style={[styles.label, { color: p.muted }, stale && { maxHeight: size?.rows.get(key) }]}>{label}</Text>
+          <Text style={[styles.label, { color: p.muted }]}>{label}</Text>
           <Text style={[styles.name, { color: p.text }]}>{item.name}</Text>
           {!!target && <Text style={[styles.arrow, { color: p.muted }]} accessible={false}>›</Text>}
         </>;
-        return target ? <Pressable key={key} onLayout={measure} testID={`thread-filing-${item.kind}-${item.id}`}
+        return target ? <Pressable key={key} testID={`thread-filing-${item.kind}-${item.id}`}
           accessibilityRole="button" accessibilityLabel={`${label}: ${item.name}`} onPress={() => onOpen(target)}
           hitSlop={ROW_SLOP} style={styles.row}>{copy}</Pressable>
-          : <View key={key} onLayout={measure} testID={`thread-filing-${item.kind}-${item.id}`} accessible
+          : <View key={key} testID={`thread-filing-${item.kind}-${item.id}`} accessible
             accessibilityLabel={`${label}: ${item.name}`} style={styles.row}>{copy}</View>;
       })}
     </View>

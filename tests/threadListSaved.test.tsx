@@ -3,6 +3,7 @@ jest.mock('../src/components/chat/Chat', () => ({ ThreadPosition: require('react
 jest.mock('../src/components/chat/Opening', () => ({ ChatOpening: () => null }));
 import React from 'react';
 import { act, render, screen } from '@testing-library/react-native';
+import { Text } from 'react-native';
 import { withDeviceZone } from './helpers/deviceZone';
 
 // The Threads tab paints the last confirmed list at once from memory and refreshes behind it. The
@@ -221,14 +222,15 @@ test('a short or lasting disconnect keeps the saved list without a waiting line'
   expect(rows()).toBe('Existing,Prior');
 });
 
-test('without a saved list a disconnect shows no waiting line', async () => {
+test('without a saved list a disconnect shows a spinner without words', async () => {
   setTransport(account('first', false));
   render(<Screen />);
   await flush();
+  expect(screen.getByLabelText('Loading threads')).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
   await act(async () => { setTransport({ ...account('first', false), hold: 'waiting' }); });
-  expect(screen.queryByText(WAITING)).toBeNull();
-  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByLabelText('Loading threads')).toBeTruthy();
+  expect(screen.UNSAFE_queryAllByType(Text)).toHaveLength(0);
   expect(rows()).toBeNull();
 });
 
@@ -239,6 +241,7 @@ test('refused access says so instead of the list, and a phone that is only not s
   expect(rows()).toBeNull();
   await act(async () => { setTransport({ ...account('first', false), credentialId: null, authNeeded: true }); });
   expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByLabelText('Loading threads')).toBeNull();
   expect(rows()).toBeNull();
 });
 

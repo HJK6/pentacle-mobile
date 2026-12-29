@@ -132,7 +132,7 @@ export function ThreadStatusDetail({ status, compactSources, nativeStream, waiti
   const navigation = useMemo<ThreadSourceNavigation | undefined>(() => status.scope.threadId
     ? { scope: status.scope, records: sourceRecords, checks: status.current?.current.checks,
       pending: !!status.scope.reader && !status.current && !status.unavailable, messagesReadyAt: status.messagesReadyAt,
-      refused: status.refused, stale: !!status.unavailable && !!status.current, color: laneColor,
+      refused: status.refused, color: laneColor,
       cards: status.current?.filings, navigator, exact: source?.row } : undefined,
     [status.scope, status.current, status.messagesReadyAt, status.unavailable, status.refused, sourceRecords, laneColor, source?.row]);
 

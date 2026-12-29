@@ -695,7 +695,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const alert = notice || error || (listFailed && !selected ? 'Threads unavailable' : '');
   const alertLine = alert ? <Text accessibilityRole="alert" style={{ paddingHorizontal: 14, paddingVertical: 6, color: palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 14 }}>{alert}</Text> : null;
   if (!focused || transport.authNeeded || (!transport.ready && !(appliedScope.current === viewScope && selected) && !savedRows?.length))
-    return <View style={{ flex: 1 }}>{focused && notice ? alertLine : null}</View>;
+    return <View style={{ flex: 1 }}>{!focused ? null : notice ? alertLine
+      : !transport.authNeeded ? <ActivityIndicator accessibilityLabel="Loading threads" style={{ flex: 1 }} /> : null}</View>;
   if (!error && !listFailed && launch && launch.id === entryId && selected !== launch.id && !listCurrent)
     return <ActivityIndicator accessibilityLabel="Opening thread" style={{flex: 1}} />;
   const recoverable = binding?.isCurrent() ? intents.filter(entry => !isThreadVoiceRequestId(entry.intent.requestId) && active.has(entry) && !threadTurnAccepted(entry)

@@ -97,6 +97,15 @@ test('refresh reconciles each unfinished turn and exposes per-request state', as
   expect(typeof mockChildProps.onRefresh).toBe('function');
   await mockChildProps.onRefresh(mockId);
   await waitFor(() => expect(mockStatus).toHaveBeenCalledTimes(2));
+  // The one still open can be looked up, the delivered one is sent. Neither says more.
+  expect(screen.queryByText(/Pending|Delivered|Check status|Waiting for/)).toBeNull();
+  expect(screen.getByText('Sent')).toBeTruthy();
+  expect(screen.queryByLabelText('Retry message “Second message”')).toBeNull();
+  mockStatus.mockClear();
+  await act(async () => { fireEvent.press(screen.getByLabelText('Retry message “First message”')); });
+  await waitFor(() => expect(mockStatus).toHaveBeenCalledTimes(1));
+  expect(mockStatus.mock.calls[0][0]).toMatchObject({ requestId: 'original' });
+  expect(mockSend).not.toHaveBeenCalled();
 });
 
 test('an identical newer draft remains after the original turn is reconciled', async () => {
@@ -115,7 +124,8 @@ test('an uncertain submitted turn stays visible while a new draft can be sent in
   mockStatus.mockResolvedValue({ state: 'unknown', threadId: mockId, originalRequestId: 'original', readRequestId: 'lookup', dispatchId: null });
   await open();
   await waitFor(() => expect(mockStatus).toHaveBeenCalled());
-  expect(screen.getByText('Pending')).toBeTruthy();
+  expect(screen.getByText('Retry')).toBeTruthy();
+  expect(screen.queryByText(/Pending|Check status/)).toBeNull();
   await act(async () => { fireEvent.press(screen.getByLabelText('edit')); await Promise.resolve(); });
   await waitFor(() => expect(screen.getByLabelText('send').props.accessibilityState.disabled).toBe(false));
   expect(mockSend).not.toHaveBeenCalled();
@@ -232,7 +242,6 @@ test('a retry predecessor has no recovery actions or routine polls once its succ
   await act(async () => { mockChildProps.onRefresh(mockId); await Promise.resolve(); });
   expect(mockStatus).not.toHaveBeenCalled();
   expect(screen.queryByLabelText('Retry message “First message”')).toBeNull();
-  expect(screen.queryByLabelText('Check delivery status for message “First message”')).toBeNull();
 });
 
 test('only the active end of a multi-step retry chain is reconciled', async () => {
@@ -244,8 +253,7 @@ test('only the active end of a multi-step retry chain is reconciled', async () =
   await open();
   await waitFor(() => expect(mockStatus).toHaveBeenCalledTimes(1));
   expect(mockStatus).toHaveBeenCalledWith(third.intent);
-  expect(screen.queryAllByLabelText(/^Retry message/)).toHaveLength(0);
-  expect(screen.getByLabelText('Check delivery status for message “First message”')).toBeTruthy();
+  expect(screen.getAllByLabelText('Retry message “First message”')).toHaveLength(1);
 });
 
 test('recovery distinguishes sends that share a long opening and retries the selected original', async () => {

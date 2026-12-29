@@ -1679,9 +1679,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     };
   const detailIsHydrating = chatOpenLoadState.spinner;
   const isLoadedEmpty = chatOpenLoadState.status === 'empty';
-  // An empty chat says so at once: until its answer nobody knows that it has no messages.
-  const newerLabel = !chatBehind || !(chatBehind.slow || isLoadedEmpty) ? undefined
-    : connectionSlice.connected ? 'Loading newer messages' : 'Reconnecting…';
+  // An empty chat spins at once: until its answer nobody knows that it has no messages.
+  const loadingNewer = !!chatBehind && (chatBehind.slow || isLoadedEmpty);
   const emptyStateVisible = isFocused && transcriptReady && isLoadedEmpty;
   const shouldRenderTranscript = isFocused &&
     (transcriptReady || !shellSelectorAvailable || hasPendingVoice) &&
@@ -1709,7 +1708,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   // FEAT-LOAD-RECONNECTING-HINT: while genuinely loading, surface "Reconnecting…"
   // when the socket is down/connecting or the load has been running long (the
   // history fetch keeps retrying with backoff underneath — we never blank out).
-  const reconnectingHintVisible = detailIsHydrating && !newerLabel &&
+  const reconnectingHintVisible = detailIsHydrating && !loadingNewer &&
     (loadingRunningLong || connectionSlice.connecting || !connectionSlice.connected);
   const chrome = useMemo(() => hostChrome(session?.host || '', session?.session_kind ?? null), [session?.host, session?.session_kind]);
   const activeQuestionRenderKey = session?.question ? buildQuestionKey(session.question) : '';
@@ -3757,7 +3756,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         native={{ actions, quoteTarget: quoteTarget ?? linkTarget, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
           directChildForTranscript, ...(confirmed && { retryFromChat, discardFromChat }), onTranscriptViewableItemsChanged, threadBinding,
           openChild: child => setAgentThreadTarget({parentStreamId: streamId, parentGeneration: session?.session_generation ?? null, child}) }}
-        newerLabel={newerLabel} waitingCount={waitingCount}
+        loadingNewer={loadingNewer} waitingCount={waitingCount}
         emptyStateVisible={emptyStateVisible && !hasAddedRows} loadedEarlierRemaining={loadedEarlierRemaining}
         loadEarlier={paging.loadEarlier} dragEarlier={paging.dragEarlier}
         loadingEarlier={loadingEarlier || !!linked.loading}
@@ -3834,7 +3833,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
               style={styles.transcriptLoading}
               testID={`session-shell-${chatOpenLoadState.status}`}
             >
-              {isLoadedEmpty && newerLabel ? null : <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>
+              {isLoadedEmpty && loadingNewer ? null : <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>
                 {chatOpenLoadState.status === 'offline'
                   ? 'Offline. Reconnect to load this chat.'
                   : chatOpenLoadState.status === 'error'
@@ -4480,8 +4479,7 @@ export const TranscriptRow = memo(function TranscriptRow({
           />
         ) : null}
         {sendAffordance === 'none' && photoDiscardAllowed ? <PhotoDiscardControl optimisticId={item.optimisticId as string} ownLine={styles.userSendStatusRow} /> : null}
-        {inputResult === 'failed' ? <SendFailedRow testID="user-input-failed" label="Could not get a reply" />
-          : inputResult === 'uncertain' ? <SendFailedRow testID="user-input-uncertain" label="Delivery unconfirmed" /> : null}
+        {inputResult === 'failed' ? <SendFailedRow testID="user-input-failed" label="Could not get a reply" /> : null}
         {isSentAffordance && inputResult !== 'failed' ? (
           <View style={styles.userSendStatusRow} testID="user-send-sent">
             <FontAwesome name="check" size={10} color={P.muted} />
@@ -5452,7 +5450,7 @@ function ledgerEvent(entry: ThreadTimelineEntry, inline: Set<string>, seen: Set<
     kind:kind === 'activity' ? 'event' : kind, text:body, author:entry.author, requestId:entry.request_id,
     timestamp:entry.happened_at, ledgerKey:timelineEntryKey(entry), source:entry.pointer,
     sourceKey: accessible ? sourceIdentity(entry) : undefined,
-    label:sourceMissing ? 'Source unavailable' : !full && kind !== 'activity' ? 'Preview' : undefined,
+    label:sourceMissing ? 'Source unavailable' : undefined,
     ...(dashboardLink && {dashboardLink}),
     ...((dashboardLink || (accessible && kind === 'input' && (!readOnly || exact))) && visibleMedia(entry)),
     ...(!dashboardLink && accessible && kind === 'reply' && threadFilmMedia(entry)),
@@ -5579,7 +5577,7 @@ type ChatSurfaceProps = HistoryProps & {
   promises?: PromiseOwner;
   bottomContent?: React.ReactElement | null;
   /** Said below the newest message while newer ones may be missing, and how many of them wait. */
-  newerLabel?: string;
+  loadingNewer?: boolean;
   waitingCount?: number;
   homeQuestions?: boolean;
   inlineSecretViews?: InlineSecretView[];
@@ -5670,7 +5668,7 @@ function useChatHistory(streamId: string) {
 
 function ChatViewport({
   history, streamId, native, chrome, newestEntry, transcriptData, promises, sourceNavigation, sourceRows, ready = true, visibleRows = transcriptData.length,
-  newerLabel, waitingCount = 0, emptyStateVisible, loadedEarlierRemaining, loadEarlier, dragEarlier, bottomContent, renderPlaceholder, children,
+  loadingNewer = false, waitingCount = 0, emptyStateVisible, loadedEarlierRemaining, loadEarlier, dragEarlier, bottomContent, renderPlaceholder, children,
   questions, homeQuestions, inlineSecretViews, secretViewChatTitle, secretViewsActive = false, working, composer, loadingEarlier, onTouch, onDrag, onOffset, onLatest,
 }: ChatSurfaceProps) {
   const threadDeck = React.useContext(ThreadQuestions);
@@ -5823,7 +5821,6 @@ function ChatViewport({
     <ChatMessageRow readOnly={readOnly || !!item.linkedHome} expanded={harnessExpandedRowId === item.id}
       item={item} notice={isOverdue(item) ? OVERDUE : item.notice}
       statusMarkers={sourceAdapter.markers.get(item.id)}
-      staleFacts={sourceAdapter.stale}
       laneColor={sourceAdapter.color}
       filings={rowFilings.get(item.id)}
       onOpenFiling={openFiling}
@@ -5849,7 +5846,7 @@ function ChatViewport({
       selectionRowPosition={transcriptData.length - 1 - index}
       onOpenDirectChildThread={openChild}
     />
-	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.stale, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, openFiling, isOverdue, readOnly, confirmed]);
+	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, openFiling, isOverdue, readOnly, confirmed]);
   // The inverted list ends just below the fixed header. Native accessibility
   // can still find a clipped button behind it. Keep its space while it is out
   // of reach so exposing the button cannot itself change the scroll offset.
@@ -5878,7 +5875,7 @@ function ChatViewport({
   // whenever its props change. Keep the element mounted through refreshes.
   const transcriptFooter = useMemo(() => (
     <>
-      {emptyStateVisible && !secretCards && !loadEarlier && !newerLabel ? (
+      {emptyStateVisible && !secretCards && !loadEarlier && !loadingNewer ? (
         <View style={styles.emptyWrap}>
           <Text {...NON_SELECTABLE_TEXT} style={styles.emptyText}>No messages yet.</Text>
         </View>
@@ -5897,11 +5894,11 @@ function ChatViewport({
         </View>
       ) : null}
     </>
-  ), [emptyStateVisible, secretCards, loadEarlier, loadedEarlierRemaining, loadingEarlier, earlierClipped, earlierPadding, newerLabel, chrome]);
+  ), [emptyStateVisible, secretCards, loadEarlier, loadedEarlierRemaining, loadingEarlier, earlierClipped, earlierPadding, loadingNewer, chrome]);
 
   // Below the newest message, where the rows it speaks of will come. It takes no tap.
-  const newerLine = newerLabel
-    ? <LoadEarlierButton chrome={chrome} loading label={newerLabel} /> : null;
+  const newerSpinner = loadingNewer
+    ? <ActivityIndicator accessibilityLabel="Loading newer messages" color={chrome.accent} size="small" style={styles.newerSpinner} /> : null;
   const newCount = unreadCount + waitingCount;
 
   useEffect(() => {
@@ -6092,7 +6089,7 @@ function ChatViewport({
         {placeholderShown ? (
           <View style={[styles.transcript, {marginBottom: composerHeight + keyboardHeight}]}>
             {renderPlaceholder!()}
-            {newerLine}
+            {newerSpinner}
             {threadDeck && cards}
           </View>
         ) : (
@@ -6119,7 +6116,7 @@ function ChatViewport({
             // The room above the oldest row lets a short chat hold an opened bubble's top.
             // The exact source reader holds a bubble's top too, without the ordinary footer.
             ListFooterComponent={<>{inspecting ? null : transcriptFooter}<View testID="summary-spacer" style={{ height: summarySpacer }} /></>}
-            ListHeaderComponent={inspecting ? null : cards || newerLine ? <>{newerLine}{bottomContent}{cards}</> : bottomContent}
+            ListHeaderComponent={inspecting ? null : cards || newerSpinner ? <>{newerSpinner}{bottomContent}{cards}</> : bottomContent}
             inverted
             keyboardShouldPersistTaps="always"
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
@@ -6344,16 +6341,16 @@ function ChatViewport({
   );
 }
 
-export function ChatMessageRow({ expanded, notice, statusMarkers, staleFacts, laneColor, filings, onOpenFiling, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; staleFacts?: boolean; statusMarkers?: readonly ChatMarker[]; laneColor?: string; filings?: RowFilings; onOpenFiling?: (target: FilingTarget) => void; sourceHighlighted?: boolean }) {
+export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, filings, onOpenFiling, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; statusMarkers?: readonly ChatMarker[]; laneColor?: string; filings?: RowFilings; onOpenFiling?: (target: FilingTarget) => void; sourceHighlighted?: boolean }) {
   // Saved facts read as lines after their source message.
-  const lines = statusMarkers?.filter(entry => entry.kind === 'check' || entry.kind === 'updated' || entry.kind === 'removed' || threadFactLabel(entry));
+  const lines = statusMarkers?.filter(entry => entry.kind === 'check' || entry.kind === 'held' || threadFactLabel(entry));
   const content = <TranscriptRowWithFetchedAttachments {...props} />;
   const waiting = React.useContext(WaitingForAgent);
   return (
     <View style={[styles.machineGroup, expanded && styles.harnessExpandedRow,
       sourceHighlighted && { borderColor: props.chrome.accent, borderWidth: 1, borderRadius: 5 }]}
       testID={sourceHighlighted ? 'thread-status-source-highlight' : `transcript-row-${props.item.id}`}>
-      {!!filings?.above && !!onOpenFiling && <ThreadFilingCards cards={filings.above} stale={staleFacts} onOpen={onOpenFiling} />}
+      {!!filings?.above && !!onOpenFiling && <ThreadFilingCards cards={filings.above} onOpen={onOpenFiling} />}
       {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
       {notice ? <Text {...NON_SELECTABLE_TEXT} testID={notice === OVERDUE ? `check-in-${props.item.id}` : undefined}
         style={styles.machineTimestamp}>{notice}</Text> : null}
@@ -6361,23 +6358,21 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, staleFacts, la
       {waiting && props.item.isUser && waiting.requests.has((props.item as ThreadRow).threadRequestId ?? '')
         ? <Text {...NON_SELECTABLE_TEXT} style={[styles.machineTimestamp, styles.waitingForAgent]}>Waiting for {waiting.name}</Text> : null}
       {lines?.map(entry => <ThreadEventLine key={markerKey(entry)}
-        entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} stale={staleFacts} />)}
-      {!!filings?.below && !!onOpenFiling && <ThreadFilingCards cards={filings.below} stale={staleFacts} onOpen={onOpenFiling} />}
+        entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} />)}
+      {!!filings?.below && !!onOpenFiling && <ThreadFilingCards cards={filings.below} onOpen={onOpenFiling} />}
     </View>
   );
 }
 
-function ThreadEventLine({ entry, color, words, stale }: { entry: ChatMarker; color: string; words: string; stale?: boolean }) {
+function ThreadEventLine({ entry, color, words }: { entry: ChatMarker; color: string; words: string }) {
   const { row, hold, settle } = useHeldTop();
-  const held = entry.kind === 'updated' || entry.kind === 'removed';
+  const held = entry.kind === 'held';
   return <View ref={row} onLayout={event => {
     if (!held) entry.size.height = event.nativeEvent.layout.height;
     settle();
   }} collapsable={false} style={[styles.eventLine, held && { height: entry.size.height }]}
-    testID={entry.kind === 'removed' ? 'thread-event-space' : entry.kind === 'updated' ? 'thread-check-updated' : `thread-event-line-${entry.sequence}`}>
-    {entry.kind === 'removed' ? null : entry.kind === 'updated'
-      ? <Text style={[styles.updatedCheck, { color: P.muted }]}>{stale ? 'Check updated · not current' : 'Check updated'}</Text>
-      : <RecordRow entry={entry} color={color} line={{ words, hold, stale }} />}
+    testID={held ? 'thread-event-space' : `thread-event-line-${entry.sequence}`}>
+    {entry.kind === 'held' ? null : <RecordRow entry={entry} color={color} line={{ words, hold }} />}
   </View>;
 }
 
@@ -8150,6 +8145,7 @@ const styles = themedStyles(() => ({
     overflow: 'hidden',
     position: 'relative',
   },
+  newerSpinner: { marginTop: 4, marginBottom: 8 },
   emptyWrap: {
     paddingTop: 16,
   },
@@ -8648,7 +8644,6 @@ const styles = themedStyles(() => ({
     maxWidth: '100%',
   },
   // Clears the log row's marker overhang.
-  updatedCheck: { fontFamily: Fonts.rajdhani.semiBold, fontSize: 13, lineHeight: 18, paddingTop: 5, marginLeft: 15 },
   eventLine: {
     marginLeft: 10,
   },

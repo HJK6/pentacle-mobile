@@ -680,7 +680,16 @@ test('a valid expected wait moves its item to Waiting beside the raw reason; a r
   expect(due.getByTestId('spec-bar-hatch')).toBeTruthy();
 });
 
-test('lane detail keeps its owning thread when the assigned agent changes', async () => {
+test('Atlas says nothing about the age of its data', async () => {
+  const fixture = readableLanesFixture('full');
+  Object.assign(fixture.inventory, { work_index: { available: false, snapshot_at: '2026-01-02T00:00:00.000Z' } });
+  const view = setup('full', fixture);
+  await act(async () => {});
+  expect(view.getByTestId('lane-row-sample-lane-4')).toBeTruthy();
+  expect(view.queryByText(/DATA AS OF|2026-01-02/)).toBeNull();
+});
+
+test('lane detail shows no thread or agent id', async () => {
   const owner = 'thr-' + 'b'.repeat(32);
   for (const executor of [null, { stream_id: 'hosta:replacement', generation: 'g2' }]) {
     const fixture = readableLanesFixture('full');
@@ -688,8 +697,8 @@ test('lane detail keeps its owning thread when the assigned agent changes', asyn
     const view = setup('full', fixture);
     openLaneRow(view, 'sample-lane-4');
     await act(async () => {});
-    const row = view.getByTestId('lane-ownership');
-    expect(row).toHaveTextContent(`Thread ${owner} · ${executor?.stream_id ?? 'Unassigned'}`);
+    expect(view.getByTestId('lane-lead')).toBeTruthy();
+    expect(view.queryByText(/thr-|hosta:replacement|Unassigned/)).toBeNull();
     view.unmount();
   }
 });

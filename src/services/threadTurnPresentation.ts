@@ -52,14 +52,8 @@ export function threadIntentStatus(entry: ThreadTurn): string {
   if (record) return { sent: 'Sent', draft: 'Draft', sending: 'Sending', failed: 'Failed' }[record.state];
   if (entry.refusalCode) return 'Refused';
   if (!entry.transportStarted) return 'Unsent draft';
-  switch (entry.state) {
-    case 'admitted': return 'Pending';
-    case 'delivered': return 'Delivered';
-    case 'answered': return 'Settled';
-    case 'failed_after_delivery': return 'Failed after delivery';
-    case 'not_delivered': return 'Not delivered';
-    default: return 'Pending';
-  }
+  // An open request shows Retry or Sent without any of these words.
+  return entry.state === 'failed_after_delivery' ? 'Failed after delivery' : entry.state === 'not_delivered' ? 'Not delivered' : '';
 }
 export function threadIntentDetail(entry: ThreadTurn, title: string): string {
   if (entry.kind === 'remote') return entry.working ? 'Working' : '';
@@ -71,12 +65,5 @@ export function threadIntentDetail(entry: ThreadTurn, title: string): string {
   }
   if (entry.refusalCode) return 'Request declined';
   if (!entry.transportStarted) return 'Saved on this device';
-  switch (entry.state) {
-    case 'admitted': return 'Waiting for delivery';
-    case 'delivered': return 'Waiting for a reply';
-    case 'answered': return 'Reply received';
-    case 'failed_after_delivery': return 'No reply received';
-    case 'not_delivered': return `Original message · ${title}`;
-    default: return 'Delivery unknown';
-  }
+  return entry.state === 'failed_after_delivery' ? 'No reply received' : entry.state === 'not_delivered' ? `Original message · ${title}` : '';
 }

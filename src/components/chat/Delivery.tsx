@@ -66,8 +66,11 @@ export function DeliveryControls({source, actions, navigate}: Delivery & {naviga
       : (counts.get(prefix) ?? 0) > 1 ? entry.intent.input : prefix;
     const legacyDraft = restored && entry.kind === 'thread_intent' && entry.intent.protocol !== 'composite_v2';
     const failedText = canRetry && !entry.state && !entry.intent.voice && !entry.intent.attachments && !!entry.intent.draftRevision;
-    const title = failedText ? '' : legacyDraft ? 'Draft restored' : threadIntentStatus(entry);
-    const detail = failedText ? '' : legacyDraft ? 'Unsent' : threadIntentDetail(entry, threadTitle);
+    // Nobody knows yet whether it got through. Retry looks that up first and says nothing before.
+    const delivered = canCheck && entry.state === 'delivered';
+    const wordless = failedText || canCheck;
+    const title = delivered ? 'Sent' : wordless ? '' : legacyDraft ? 'Draft restored' : threadIntentStatus(entry);
+    const detail = wordless ? '' : legacyDraft ? 'Unsent' : threadIntentDetail(entry, threadTitle);
     const description = <View style={styles.recoveryText}>
       {!!title && <Text accessibilityRole="text" style={[styles.recoveryTitle, { color: palette.text }]}>{title}</Text>}
       {detail || (pending.length > 1 && excerpt) ? <Text style={[styles.recoveryDetail, { color: palette.dim }]}>{[detail, pending.length > 1 ? excerpt : ''].filter(Boolean).join(' · ')}</Text> : null}
@@ -75,7 +78,7 @@ export function DeliveryControls({source, actions, navigate}: Delivery & {naviga
     return <View key={entry.intent.requestId} style={[styles.recovery, { borderColor: palette.line }]}>
       {description}
       {canResume && button(`Resume message “${excerpt}”`, 'Resume', () => resume(entry))}
-      {canCheck && button(`Check delivery status for message “${excerpt}”`, 'Check status', () => checkStatus(entry))}
+      {canCheck && !delivered && button(`Retry message “${excerpt}”`, 'Retry', () => checkStatus(entry))}
       {canRetry && button(`Retry message “${excerpt}”`, 'Retry', () => retry(entry), !matches)}
     </View>;
   });

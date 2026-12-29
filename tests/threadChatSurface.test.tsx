@@ -319,6 +319,22 @@ test('opening consumes its durable revision before a delayed reply and keeps ide
   expect(saved).not.toHaveBeenCalled();
 });
 
+// One on its way is looked up, a failed one is sent again under its own id.
+test.each([['sending', 'check'], ['failed', 'submit']] as const)('a saved opening that is %s shows Retry alone and uses %s', async (state, call) => {
+  const pending = {request_id: 'r', input: 'Same text', state};
+  const answer = async () => ({ saved: { draft: '', pending } });
+  const service = { load: async () => ({ draft: '', pending }), edit: async () => ({}), check: jest.fn(answer), submit: jest.fn(answer) };
+  mockBindOpening.mockResolvedValueOnce(service);
+  const { ChatOpening } = require('../src/components/chat/Opening');
+  render(<ChatOpening enabled onSaved={jest.fn()} />);
+  const retry = await screen.findByText('Retry');
+  expect(screen.queryByText(/Check status|Failed|Sending/)).toBeNull();
+  await act(async () => { fireEvent.press(retry); });
+  await waitFor(() => expect(service[call]).toHaveBeenCalled());
+  expect(service[call].mock.calls[0]).toEqual(expect.arrayContaining(['r']));
+  expect(service[call === 'check' ? 'submit' : 'check']).not.toHaveBeenCalled();
+});
+
 test('opening local write failure keeps the draft and native input', async () => {
   const service = { load: async () => ({draft: 'Previous opening'}), edit: async () => ({}), submit: jest.fn(async () => { throw Error('disk'); }) };
   mockBindOpening.mockResolvedValueOnce(service);
@@ -547,7 +563,7 @@ test.each([
   [emptyStatusWire, 'No status yet'],
   [unknownStatusWire, /^Updated .+\d:\d\d( [AP]M)?$/],
   [{ ...statusWire, freshness: { ...statusWire.freshness, operator_messages_since_save: 0 } }, /0 messages from you since this update/],
-  [{ ...statusWire, freshness: { ...statusWire.freshness, operator_messages_since_save: 3 } }, /May be behind/],
+  [{ ...statusWire, freshness: { ...statusWire.freshness, operator_messages_since_save: 3 } }, /3 messages from you since this update$/],
 ])('status distinguishes empty, unknown, zero and stale readings', async (value, expected) => {
   await openStatus(value);
   fireEvent.press(statusChip(false));
@@ -587,7 +603,7 @@ for (const loaded of [true, false]) {
 
     if (loaded) {
       expect(screen.getByText('Only the opening')).toBeTruthy();
-      expect(screen.getByText('Preview')).toBeTruthy();
+      expect(screen.queryByText('Preview')).toBeNull();
       expect(screen.queryByTestId('thread-event-toggle-' + first.sequence)).toBeNull();
       const list = screen.UNSAFE_getByType(FlatList);
       const index = list.props.data.findIndex((item: any) => item.text === words);
@@ -1026,7 +1042,7 @@ test('a read-only chat words a rename the same way', async () => {
   expect(screen.queryByText('Threads design')).toBeNull();
 });
 
-test('after a failed status read the Chat lines stay, marked not current, and the chip claims no progress', async () => {
+test('after a failed status read the Chat lines stay as they were, and the chip claims no progress', async () => {
   await openStatus({ ...onScreenFacts(), filings: [filing(9, '2026-12-20T03:00:05+00:00')] });
   await waitFor(() => expect(lineNumbers()).toContain(29));
   expect(within(screen.getByTestId('thread-filing-card-9')).getByText('Lane updated')).toBeTruthy();
@@ -1042,10 +1058,11 @@ test('after a failed status read the Chat lines stay, marked not current, and th
   expect(screen.queryByLabelText(/success criteria met|^Criterion source/)).toBeNull();
   fireEvent.press(statusChip(true));
   expect(lineNumbers()).toContain(29);
-  expect(within(screen.getByTestId('thread-event-line-29')).getByText('Met · not current')).toBeTruthy();
+  expect(within(screen.getByTestId('thread-event-line-29')).getByText('Met')).toBeTruthy();
   const card = within(screen.getByTestId('thread-filing-card-9'));
-  expect(card.getByText('Lane updated · not current')).toBeTruthy();
-  expect(card.getByLabelText('Lane updated · not current: Card 9')).toBeTruthy();
+  expect(card.getByText('Lane updated')).toBeTruthy();
+  expect(card.getByLabelText('Lane updated: Card 9')).toBeTruthy();
+  expect(screen.queryByText(/not current/)).toBeNull();
   expect(statusChip(false).props.accessibilityValue.text).toBe('Progress unknown');
 });
 
@@ -1210,8 +1227,8 @@ describe('late thread facts', () => {
     fireEvent(line, 'layout', { nativeEvent: { layout: { width: 320, height: 178 } } });
     for (const revision of [check(5, 23), check(6, 22), check(7, 22, 'met')]) {
       await read.refresh(saved(revision));
-      expect(screen.getByText('Check updated')).toBeTruthy();
-      expect(StyleSheet.flatten(screen.getByTestId('thread-check-updated').props.style).height).toBe(178);
+      expect(screen.queryByText('Check updated')).toBeNull();
+      expect(StyleSheet.flatten(screen.getByTestId('thread-event-space').props.style).height).toBe(178);
       expect(screen.queryByLabelText(/^(Open|Met):/)).toBeNull();
       expect(screen.queryByTestId('thread-event-toggle-4')).toBeNull();
       expect(lineNumbers()).toEqual([2, 3]);
@@ -1233,16 +1250,16 @@ describe('late thread facts', () => {
     expect(visibleRows()[6].lines.map((entry: any) => entry.sequence)).toEqual([7]);
   });
 
-  test('same-source state changes in place, failure marks held facts and recovery clears the warning', async () => {
+  test('same-source state changes in place, a failure leaves the held facts without a mark', async () => {
     const read = await readingNotes();
     await read.refresh(saved(check(5, 24, 'met')));
     expect(within(screen.getByTestId('thread-event-line-5')).getByText('Met')).toBeTruthy();
     await read.refresh(new Error('offline'));
-    expect(screen.getByText('Met · not current')).toBeTruthy();
-    expect(screen.getByText('Lane updated · not current')).toBeTruthy();
+    expect(within(screen.getByTestId('thread-event-line-5')).getByText('Met')).toBeTruthy();
+    expect(screen.getByText('Lane updated')).toBeTruthy();
+    expect(screen.queryByText(/not current/)).toBeNull();
     expect(statusChip(false).props.accessibilityValue.text).toBe('Progress unknown');
     await read.refresh(saved(check(6)));
-    expect(screen.queryByText(/not current/)).toBeNull();
     expect(within(screen.getByTestId('thread-event-line-6')).getByText('Open')).toBeTruthy();
     expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
   });
@@ -1263,10 +1280,12 @@ describe('late thread facts', () => {
   test('an unloaded move never uses the old source, even at newest', async () => {
     const read = await readingNotes();
     await read.refresh(saved({ ...check(5), source: { ...at(24), subject_id: 'not-loaded' } }));
-    expect(screen.getByText('Check updated')).toBeTruthy();
+    expect(lineNumbers()).toEqual([2, 3]);
+    expect(screen.getAllByTestId('thread-event-space')).toHaveLength(1);
+    expect(screen.queryByText('Check updated')).toBeNull();
     fireEvent.press(screen.getByTestId('new-messages-pill'));
     expect(lineNumbers()).toEqual([2, 3]);
-    expect(screen.queryByText('Check updated')).toBeNull();
+    expect(screen.queryByTestId('thread-event-space')).toBeNull();
   });
 
   test('a refusal clears visible and pending facts and leaves no warm copy', async () => {
@@ -1341,8 +1360,7 @@ describe('late thread facts', () => {
       measure('thread-filing-card-1', 96);
       await read.refresh(saved(offPageCheck, false));
       const heights = () => [
-        StyleSheet.flatten(screen.getByTestId('thread-check-updated').props.style).height,
-        StyleSheet.flatten(screen.getAllByTestId('thread-event-space')[0].props.style).height,
+        ...screen.getAllByTestId('thread-event-space').slice(0, 2).map(row => StyleSheet.flatten(row.props.style).height),
         StyleSheet.flatten(screen.UNSAFE_getByType(ThreadFilingCards).findByType(View).props.style).height,
       ];
       expect(heights()).toEqual([178, 124, 96]);
@@ -1355,7 +1373,6 @@ describe('late thread facts', () => {
       await layOutNotes();
       expect(heights()).toEqual([178, 124, 96]);
       fireEvent.press(screen.getByTestId('new-messages-pill'));
-      expect(screen.queryByTestId('thread-check-updated')).toBeNull();
       expect(screen.queryAllByTestId('thread-event-space')).toHaveLength(0);
     });
 
@@ -1382,9 +1399,9 @@ describe('late thread facts', () => {
         scrollUp();
         await refresh(kind === 'moved' ? saved(check(sequence, 23), false) : emptyStatusWire);
         expect(lineNumbers()).toEqual([]);
-        expect(screen.queryAllByTestId('thread-check-updated')).toHaveLength(kind === 'moved' ? 1 : 0);
+        expect(screen.queryByText('Check updated')).toBeNull();
         expect(screen.queryByTestId('thread-filing-card-1')).toBeNull();
-        const lines = screen.getAllByTestId(/^thread-(check-updated|event-space)$/);
+        const lines = screen.getAllByTestId('thread-event-space');
         const card = screen.UNSAFE_getByType(ThreadFilingCards).findByType(View);
         return [...lines, card].map(view => StyleSheet.flatten(view.props.style).height);
       };
@@ -1403,14 +1420,14 @@ describe('late thread facts', () => {
     test('an unmatched momentum end does not release measured fact positions', async () => {
       const read = await readingNotes();
       await read.refresh(saved(check(5, 23)));
-      expect(screen.getByText('Check updated')).toBeTruthy();
+      expect(screen.getAllByTestId('thread-event-space')).toHaveLength(1);
       fireEvent.scroll(screen.getByTestId('transcript-list'), {
         nativeEvent: { contentOffset: { x: 0, y: 0 }, layoutMeasurement: { height: 540, width: 393 }, contentSize: { height: 1600, width: 393 } },
       });
       act(() => {
         screen.UNSAFE_getByType(FlatList).props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 0, y: 0 } } });
       });
-      expect(screen.getByText('Check updated')).toBeTruthy();
+      expect(screen.getAllByTestId('thread-event-space')).toHaveLength(1);
       fireEvent.press(screen.getByTestId('new-messages-pill'));
       expect(lineNumbers()).toEqual([2, 3, 5]);
     });
@@ -1428,10 +1445,10 @@ describe('late thread facts', () => {
         nativeEvent: { contentOffset: { x: 0, y: 0 }, layoutMeasurement: { height: 540, width: 393 }, contentSize: { height: 1600, width: 393 } },
       });
       expect(screen.queryByTestId('new-messages-pill')).toBeNull();
-      expect(screen.getByText('Check updated')).toBeTruthy();
+      expect(screen.getAllByTestId('thread-event-space')).toHaveLength(1);
       phase('onMomentumScrollEnd', 0);
       expect(lineNumbers()).toEqual([2, 3, 5]);
-      expect(screen.queryByText('Check updated')).toBeNull();
+      expect(screen.queryByTestId('thread-event-space')).toBeNull();
     });
   });
 });

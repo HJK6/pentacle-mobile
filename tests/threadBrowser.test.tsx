@@ -54,6 +54,17 @@ test('opens the selected existing thread and returns to the list', () => {
   expect(screen.queryByText('The plants are ready.')).toBeNull();
 });
 
+test('a message sent while the agent changes waits for the new agent, as in the approved picture', () => {
+  const messages = [{ id: 'mine', kind: 'input' as const, author: 'You', text: 'Is this on time?', requestId: 'request-1' }];
+  const op = { id: 'op', state: 'running' as const, name: 'Astra', start: performance.now() };
+  render(<ThreadBrowser threads={[{ ...threads[0], messages }]} selectedThreadId="thread-a"
+    remote={[{ kind: 'remote', intent: { requestId: 'request-1' }, dispatchId: 'dispatch-1', working: true }]}
+    manage={{} as any} replace={{ op, canStart: false } as any} />);
+  expect(screen.getByText('Is this on time?')).toBeTruthy();
+  expect(screen.getByTestId('thread-replace-row')).toHaveTextContent(/^Starting Astra/);
+  expect(screen.getByText('Waiting for Astra')).toBeTruthy();
+});
+
 test('stops displaying a thread removed by its caller, and a chosen lane without threads stays chosen', () => {
   const view = render(<ThreadBrowser threads={threads} />);
   fireEvent.press(screen.getByTestId('thread-list-lane'));
@@ -129,7 +140,7 @@ test('delivery remains activity and missing source takes precedence over preview
   expect(rendered('Publication activity')).toMatchObject({ kind: 'SYSTEM', label: 'Thread event' });
   expect(rendered('Input preview')).toMatchObject({ kind: 'USER', label: 'Fixture author' });
   expect(rendered('Publication preview')).toMatchObject({ kind: 'ASSIST', label: 'Fixture author' });
-  expect(screen.getAllByText('Preview')).toHaveLength(2);
+  expect(screen.queryByText('Preview')).toBeNull();
   expect(screen.getAllByText('Source unavailable')).toHaveLength(1);
 });
 

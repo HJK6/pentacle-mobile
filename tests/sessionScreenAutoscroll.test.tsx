@@ -1572,10 +1572,14 @@ describe('a cut waits for the reader', () => {
   });
 });
 
-// Between a drop and the answer that decides, newer rows may be missing. The chat says so and hides nothing else.
+// Between a drop and the answer that decides, newer rows may be missing. The chat shows a spinner and hides nothing else.
 describe('a chat that is behind', () => {
-  const LOADING = 'Loading newer messages', WAITING = 'Reconnecting…';
-  const lines = () => [LOADING, WAITING].filter((label) => screen.queryByLabelText(label));
+  const LOADING = 'Loading newer messages';
+  /** Whether the spinner stands there. It never has words. */
+  const spins = () => {
+    expect(screen.queryByText(/Loading newer messages|Reconnecting…/)).toBeNull();
+    return !!screen.queryByLabelText(LOADING);
+  };
   const live = (socket: MockWebSocket, ...rows: PentacleEvent[]) => act(async () => {
     for (const row of rows) socket.message({ type: 'chat.event', event: row });
   });
@@ -1586,62 +1590,61 @@ describe('a chat that is behind', () => {
       events: Array.from({ length: last }, (_, i) => event(1 + i, i < 3 ? ['seed one', 'seed two', 'seed three'][i] : `new row ${1 + i}`)) });
   });
 
-  test('says so below the newest message after three seconds, counted from the drop and through a second one', async () => {
+  test('spins below the newest message after three seconds, counted from the drop and through a second one', async () => {
     const first = await mountAtBottom();
     const second = await lost(first);
     await back(second);
-    expect(lines()).toEqual([]);
+    expect(spins()).toBe(false);
     const third = await lost(second);
-    for (let ms = 0; ms < 3000 && !lines().length; ms += 100) await wait(100);
-    expect(lines()).toEqual([WAITING]);
+    for (let ms = 0; ms < 3000 && !spins(); ms += 100) await wait(100);
+    expect(spins()).toBe(true);
     expect(Date.now() - Date.parse('2026-07-23T12:00:00.000Z')).toBeLessThan(4500);
     await back(third);
-    expect(lines()).toEqual([LOADING]);
-    // First in the inverted list: below the newest message. It takes no tap.
-    expect(screen.getByLabelText(LOADING).props.accessibilityState).toMatchObject({ busy: true, disabled: true });
+    expect(spins()).toBe(true);
+    // First in the inverted list: below the newest message.
     expect(JSON.stringify(screen.toJSON()).indexOf(LOADING)).toBeLessThan(JSON.stringify(screen.toJSON()).indexOf('seed three'));
     await join(third, newestReads(third)[0], 4);
     await settle();
-    expect(lines()).toEqual([]);
+    expect(spins()).toBe(false);
     expect(screen.getByText('new row 4')).toBeTruthy();
   });
 
-  test('is not said for a drop that is over within three seconds, nor later', async () => {
+  test('does not spin for a drop that is over within three seconds, nor later', async () => {
     const next = await lost(await mountAtBottom());
     await back(next);
     await join(next, newestReads(next)[0], 4);
     await wait(10_000);
-    expect(lines()).toEqual([]);
+    expect(spins()).toBe(false);
   });
 
-  test('a chat with no row to show says so in its loading place', async () => {
+  test('a chat with no row to show spins in its loading place', async () => {
     const next = await lost(await mountEmpty([event(40, '')]));
     await back(next);
     await live(next, event(51, ''));
-    expect(lines()).toEqual([]);
+    expect(spins()).toBe(false);
     await wait(3000);
-    expect(lines()).toEqual([LOADING]);
+    expect(spins()).toBe(true);
     expect(screen.queryByText('No messages yet.')).toBeNull();
     await act(async () => {
       next.message({ type: 'request_stream_events.ok', request_id: newestReads(next)[0].request_id, stream_id: STREAM_ID, complete: true,
         events: [event(40, ''), event(51, '')] });
     });
     await settle();
-    expect(lines()).toEqual([]);
+    expect(spins()).toBe(false);
   });
 
-  test('says so at once after a failed read', async () => {
+  test('spins at once after a failed read', async () => {
     const next = await lost(await mountAtBottom());
     await back(next);
-    expect(lines()).toEqual([]);
+    expect(spins()).toBe(false);
     await act(async () => {
       next.message({ type: 'request_stream_events.error', request_id: newestReads(next)[0].request_id, stream_id: STREAM_ID, error: 'made up' });
     });
-    expect(lines()).toEqual([LOADING]);
+    expect(spins()).toBe(true);
     await wait(0);
     await join(next, newestReads(next)[1], 4);
     await settle();
-    expect(lines()).toEqual([]);
+    expect(spins()).toBe(false);
   });
 
   test('the three seconds stand still while a reader is on older rows', async () => {
@@ -1649,12 +1652,12 @@ describe('a chat that is behind', () => {
     await scrollTo(SCROLLED_UP_OFFSET);
     await back(await lost(first));
     await wait(8000);
-    expect(lines()).toEqual([]);
+    expect(spins()).toBe(false);
     await scrollTo(0);
     await wait(2500);
-    expect(lines()).toEqual([]);
+    expect(spins()).toBe(false);
     await wait(1000);
-    expect(lines()).toEqual([LOADING]);
+    expect(spins()).toBe(true);
   });
 
   test('the arrow counts the rows that wait, as it counts new ones', async () => {
@@ -1697,7 +1700,7 @@ describe('a chat that is behind', () => {
     expect(screen.queryByText('a row that waits')).toBeNull();
     await answer(next, newestReads(next)[0]);
     await settle();
-    expect(lines()).toEqual([]);
+    expect(spins()).toBe(false);
     expect(screen.getByText('missed row 400')).toBeTruthy();
   });
 

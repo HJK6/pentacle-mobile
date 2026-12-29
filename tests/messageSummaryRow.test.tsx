@@ -164,7 +164,7 @@ test('a long chat scrolls at once and adds no room', () => {
   expect(result.current.spacer).toBe(0);
 });
 
-test.each(['Preview', 'Source unavailable', undefined])('a pending voice recording keeps the limits of the history row it stands in for (%s)', label => {
+test.each(['Source unavailable', undefined])('a pending voice recording keeps the limits of the history row it stands in for (%s)', label => {
   const recordingId = '123e4567-e89b-12d3-a456-426614174000';
   const rows = assembleChatRows({
     ledger: { intents: [], messages: [{ id: 'held', kind: 'input', text: 'Excerpt', label, requestId: 'thread-voice-' + recordingId,

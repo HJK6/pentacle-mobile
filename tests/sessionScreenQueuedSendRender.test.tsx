@@ -219,20 +219,22 @@ test('failed text row is the shared option-B row: retry symbol, X deletes, no Re
 const unconfirmed = 'Delivery unconfirmed. Try again.';
 const notSaved = 'Could not save the message. Free storage and retry.';
 test.each([
-  ['written, never answered', true, unconfirmed, 'Delivery unconfirmed'],
+  ['written, never answered', true, unconfirmed, ''],
   // After a restart nobody knows any more whether it was written.
-  ['waited too long', false, unconfirmed, 'Delivery unconfirmed'],
+  ['waited too long', false, unconfirmed, ''],
   ['not connected', false, 'Pentacle stream is not connected', 'Failed sending'],
   ['not saved', false, notSaved, notSaved],
   ['refused by the service', true, 'not_landed', 'Failed sending'],
-])('a failed text says why: %s', (_name, written, reason, label) => {
+])('a failed text says only what is known: %s', (_name, written, reason, label) => {
   const text = 'deploy the build to hostc';
   const optimisticId = written ? beginOptimisticQuestionAnswer({ streamId: 'hostc:chat', text }) : enqueueTurn('hostc:chat', text);
   markOptimisticFailed(optimisticId, reason);
   const renderer = render(
     <TranscriptRow item={userItem({ sendState: 'failed', optimisticId })} chrome={chrome} onRetry={jest.fn()} onDiscard={jest.fn()} />,
   );
-  expect(renderer.getByText(label)).toBeTruthy();
+  if (label) expect(renderer.getByText(label)).toBeTruthy();
+  expect(renderer.queryByText(/unconfirmed/)).toBeNull();
+  if (!label) expect(renderer.queryByText('Failed sending')).toBeNull();
   expect(has(renderer, 'user-send-retry')).toBe(true);
   expect(has(renderer, 'user-send-discard')).toBe(true);
   act(() => { renderer.unmount(); });

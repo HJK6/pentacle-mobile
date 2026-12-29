@@ -112,7 +112,7 @@ test('a message waiting at the desk stays Queued without actions until delivery,
   expect(shown('from elsewhere')).toEqual([]);
 });
 
-test('a failed message loses Sent and says so, an unconfirmed one keeps it, and neither offers a retry', () => {
+test('a failed message loses Sent and says so, an unconfirmed one keeps it without a word more, and neither offers a retry', () => {
   const { says, typed, shown, results } = start();
   says('from the Web', 'web1');
   const id = typed('from here');
@@ -121,7 +121,7 @@ test('a failed message loses Sent and says so, an unconfirmed one keeps it, and 
   expect(shown('from here')).toEqual(['Sent']);
   results({ web1: 'failed', [id]: 'uncertain' });
   expect(shown('from the Web')).toEqual(['Could not get a reply']);
-  expect(shown('from here')).toEqual(['Delivery unconfirmed', 'Sent']);
+  expect(shown('from here')).toEqual(['Sent']);
   results({ [id]: 'failed' });
   expect(shown('from the Web')).toEqual([]);
   expect(shown('from here')).toEqual(['Could not get a reply']);
@@ -168,7 +168,7 @@ test('a message of this phone gets its result before and after the service echoe
   results({ [id]: 'later_word' });
   expect(shown('from here')).toEqual(['Sending']);
   results({ [id]: 'uncertain' });
-  expect(shown('from here')).toEqual(['Delivery unconfirmed', 'Sent']);
+  expect(shown('from here')).toEqual(['Sent']);
   results({ [id]: 'failed' });
   expect(shown('from here')).toEqual(['Could not get a reply']);
   says('from here', id, { optimistic_id: id });
