@@ -1,4 +1,5 @@
 import React from 'react';
+import { answerIds } from './fixtures';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
 import { questionCardStore } from '../../src/components/questions/questionCardStore';
@@ -485,7 +486,7 @@ describe('a secret card this build cannot read (QA c2 A2-1)', () => {
     expect(screen.queryByText('Something else')).toBeNull();
     fireEvent(screen.UNSAFE_getByType(require('react-native').Modal), 'requestClose');
     await press('questions-submit');
-    expect(harness.actions.answerPrompt.mock.calls.map(([args]) => args)).toEqual([{ questionId: 'q-secret', selections: ['none'] }]);
+    expect(harness.actions.answerPrompt.mock.calls.map(([args]) => args)).toEqual([{ ...answerIds('secret'), selections: ['none'] }]);
     expect(JSON.stringify(questionCardStore.field('drafts', {}))).not.toContain('example-value');
   });
 });
@@ -495,7 +496,7 @@ describe('declining and skipping', () => {
     open('secret');
     type(VALUE);
     await press('questions-secret-decline');
-    expect(harness.actions.answerPrompt.mock.calls.map(([args]) => args)).toEqual([{ questionId: 'q-secret', selections: ['none'] }]);
+    expect(harness.actions.answerPrompt.mock.calls.map(([args]) => args)).toEqual([{ ...answerIds('secret'), selections: ['none'] }]);
     expect(JSON.stringify(harness.actions.answerPrompt.mock.calls)).not.toContain(VALUE);
     expect(harness.actions.secretPut).not.toHaveBeenCalled();
   });

@@ -205,7 +205,7 @@ describe('U1 the route', () => {
     await settle();
     expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
     await press('design-answer-approve');
-    expect(answers()).toEqual([{ questionId: 'q-n-one', selections: ['approve'] }]);
+    expect(answers()).toEqual([{ notificationId: 'n-one', optimisticId: 'optimistic', questionId: 'q-n-one', selections: ['approve'] }]);
   });
   it('keeps review actions available when the reader steps inside the exact pinned review set', async () => {
     openDesign();
@@ -219,7 +219,7 @@ describe('U1 the route', () => {
     fireEvent(viewer, 'navigationStateChange', { url, loading: false });
     expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
     await press('design-answer-approve');
-    expect(answers()).toEqual([{ questionId: 'q-n-one', selections: ['approve'] }]);
+    expect(answers()).toEqual([{ notificationId: 'n-one', optimisticId: 'optimistic', questionId: 'q-n-one', selections: ['approve'] }]);
   });
   it('withdraws review actions when the exact revision page returns 404', async () => {
     openDesign('n-one:0', { revisionId: fixtureCard('review').card.design.revision_id });
@@ -340,7 +340,7 @@ describe('review from a thread', () => {
       fireEvent.changeText(screen.getByTestId(dashboard ? 'design-answer-feedback-input' : 'questions-feedback-input'), ' Please enlarge this. ');
       await press(dashboard ? 'design-answer-send' : 'questions-feedback-send');
     } else await press(dashboard ? 'design-answer-approve' : 'questions-review-approve');
-    expect(answers()).toEqual([{questionId: 'q-n-one', thread: {...link(), viewId: SET.split(',')[dashboard ? 2 : 1]}, ...(feedback
+    expect(answers()).toEqual([{notificationId: 'n-one', optimisticId: 'optimistic', questionId: 'q-n-one', thread: {...link(), viewId: SET.split(',')[dashboard ? 2 : 1]}, ...(feedback
       ? {text:'Please enlarge this.'} : {selections: expect.any(Array)})}]);
     expect(harness.actions.sendMessage).not.toHaveBeenCalled();
   });
