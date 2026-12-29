@@ -453,7 +453,7 @@ function ItemScreen({ member, members, loading, crumb, onQuestion, onBack, onClo
   const [passedOpen, setPassedOpen] = useState(false);
   const kind = readableItemKind(member), yellow = yellowKind(kind), trouble = readableTrouble(member), seats = readableSeatCount(member);
   const checks = readableChecks(member, loading), hours = readableItemHours(member);
-  const meta = [member.worked?.active_h != null ? `${member.worked.active_h.toFixed(1)}h worked` : null, seats ?? readableUnassigned(member), checks?.total ? null : hours].filter(Boolean).join(' · ');
+  const meta = [member.worked?.active_h != null ? `${member.worked.active_h.toFixed(1)}h worked` : null, seats ?? readableUnassigned(member), checks?.bar ? null : hours].filter(Boolean).join(' · ');
   const stage = readableItemStage(member);
   const wait = readableWaitDetails(member);
   const sub = kind === 'done' ? [stage?.toLowerCase(), readableDay(member.progress_at)].filter(Boolean).join(' ') : ago(member.progress_at);
@@ -469,7 +469,7 @@ function ItemScreen({ member, members, loading, crumb, onQuestion, onBack, onClo
       <View testID="readable-spec">
         {member.summary_line ? <Text style={{ ...body, fontSize: 16, lineHeight: 21, color: p.text, marginTop: 14 }}>{member.summary_line}</Text> : null}
         <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center', marginTop: 14 }}>{stage ? <Text style={{ ...label, color: stageTone, borderWidth: 1, borderColor: stageTone, borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2 }}>{stage}</Text> : null}{meta ? <Text style={mono}>{meta}</Text> : null}</View>
-        {checks?.total ? <RoadBar testID="spec-bar" done={checks.done} total={checks.total} hatch={blocked} label={` checks resolved${hours ? ` · ${hours}` : ''}`} /> : null}
+        {checks?.bar ? <RoadBar testID="spec-bar" done={checks.bar.done} total={checks.bar.total} hatch={blocked} label={` checks resolved${hours ? ` · ${hours}` : ''}`} /> : null}
         {checks?.summary ? <Text testID="spec-results" style={{ ...mono, marginTop: 8 }}>{checks.summary}</Text> : null}
         {checks?.warning ? <Text testID="spec-unverified" style={{ ...body, color: p.yellow, marginTop: 8 }}>{checks.warning}</Text> : null}
         {trouble.length ? <Text style={{ ...body, color: p.yellow, marginTop: 8 }}>{trouble.join(' · ')}</Text> : null}

@@ -156,7 +156,7 @@ test('full fixture renders blocked facts and recent entries while ordinary specs
   expect(view.getByText('the review window')).toBeTruthy();
   fireEvent.press(row);
   expect(view.getByText('the review window')).toBeTruthy();
-  expect(view.getByText(/2 checks resolved/)).toBeTruthy();
+  expect(view.getByText(/Checklist updated/)).toBeTruthy();
   fireEvent.press(view.getByLabelText('Back'));
   fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_4'));
   expect(view.queryByText(/review rounds/)).toBeNull();
@@ -263,7 +263,7 @@ test('a working Dot entry counts as one more agent on the item and its row is dr
   await act(async () => {});
   expect(view.getByTestId('item-mark-spec_sample__flow_1-working')).toBeTruthy();
   fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_1'));
-  expect(within(view.getByTestId('readable-spec')).getByText(/(^| · )1 on it now$/)).toBeTruthy();
+  expect(within(view.getByTestId('readable-spec')).getByText(/(^| · )1 on it now( · |$)/)).toBeTruthy();
   for (const id of ['spec_sample__flow_2', 'spec_sample__flow_9']) {
     const other = setup('dot');
     await openDotItem(other, id);
@@ -310,7 +310,7 @@ test('an already open item keeps its working Dot count through preview refresh, 
   expect(within(view.getByTestId('readable-spec')).queryByText('Latest')).toBeNull();
   lane.members![0] = { ...lane.members![0], seats: [{ stream_id: 'sample', role: null, host: null, visibility: null, activity: 'idle', last_activity: null }] };
   view.rerender(<LanesOverlay {...props} {...projected()} />);
-  expect(within(view.getByTestId('readable-spec')).getByText(/(^| · )1 on it now$/)).toBeTruthy();
+  expect(within(view.getByTestId('readable-spec')).getByText(/(^| · )1 on it now( · |$)/)).toBeTruthy();
   const updated = { ...initial, detail_revision: 'b'.repeat(64), projection: { ...lane, detail_revision: 'b'.repeat(64) }, members: initial.members.map(m => m.spec_id === member.spec_id ? { ...m, latest_event: { kind: 'review_passed' as const, at: new Date().toISOString() } } : m) };
   readShow.mockImplementation(async () => updated);
   lane.detail_revision = updated.detail_revision;
@@ -531,28 +531,33 @@ test('hours left go when an open item screen sees the item finish, and a reopene
   await set({ status: 'completed', terminal: 'completed', ...at(3) });
   expect(text()).not.toMatch(/h left/);
   expect(text()).toMatch(/4\.0h worked/);
-  // An older row does not bring the hours back.
+  // The item is open again, so its hours are back.
   await set({ ...at(0) });
   expect(text()).toMatch(/<1h left/);
   await set({ estimate: { p25: 1, p75: 4, median: 2, as_of: null, provisional: false }, ...at(4) });
   expect(text()).toMatch(/~2h left/);
 });
 
-test.each(itemCheckCases)('checks, $name: the bar, the results and the list agree', async ({ member, shown }) => {
+test.each(itemCheckCases)('checks, $name: only checks that agree with their list are shown as resolved', async ({ member, shown }) => {
   const { view } = await itemScreen({ recent: [], estimate: null, ...member });
   fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_1'));
   const detail = within(view.getByTestId('readable-spec'));
   const text = (id: string) => { const node = detail.queryByTestId(id); return node ? texts(node) : null; };
   if (shown.passed.length) fireEvent.press(detail.getByText(`Show ${shown.passed.length} passed`));
-  const groups: Array<[string, number | null, string[]]> = [], passed: string[] = [];
+  const groups: Array<[string, number | null, string[]]> = [], passed: string[] = [], recent: string[] = [];
+  let inRecent = false;
   for (const node of detail.getAllByText(/./)) {
     const line = texts(node);
-    if (String(node.props.testID ?? '').startsWith('readable-section-')) { const [name, count] = line.split(' · '); groups.push([name, count === undefined ? null : Number(count), []]); }
+    if (node.props.testID === 'readable-section-recent') inRecent = true;
+    else if (inRecent) recent.push(line.replace(/ · \d+[mhd]$/, ''));
+    else if (String(node.props.testID ?? '').startsWith('readable-section-')) { const [name, count] = line.split(' · '); groups.push([name, count === undefined ? null : Number(count), []]); }
     else if (line.startsWith('✓  ')) passed.push(line.slice(3));
     else if (/^[○→‖–]  /.test(line)) groups[groups.length - 1][2].push(line);
   }
-  expect({ bar: text('spec-bar-label'), summary: text('spec-results'), warning: text('spec-unverified'), notice: text('spec-checks-notice'), groups, passed })
-    .toEqual({ bar: member.ac_total ? `${member.ac_checked}/${member.ac_total} checks resolved` : null, ...shown });
+  expect({ bar: text('spec-bar-label'), summary: text('spec-results'), warning: text('spec-unverified'), notice: text('spec-checks-notice'), groups, passed, recent })
+    .toEqual({ ...shown, bar: shown.bar && `${shown.bar} checks resolved` });
+  // The whole page, Recent included.
+  expect(/resolved/i.test(texts(view.getByTestId('readable-spec')))).toBe(!!shown.bar);
 });
 
 test('hours left stand beside the stage when an item has no checks bar', async () => {
@@ -639,6 +644,7 @@ test('a valid expected wait moves its item to Waiting beside the raw reason; a r
   const member = fixture.shows['sample-lane-4'].members.find(m => m.spec_id === 'spec_sample__flow_2')!;
   expect(member.status).toBe('blocked');
   expect(member.lead_seat?.activity).toBe('idle');
+  Object.assign(member, { ac_checked: 1, ac_total: 2, criteria: [{ title: 'Page opens', disposition: 'done' }, { title: 'Data loads', disposition: 'open' }] });
   const view = setup('full', fixture);
   fireEvent.press(view.getByTestId('lane-row-sample-lane-4'));
   await act(async () => {});
@@ -653,6 +659,7 @@ test('a valid expected wait moves its item to Waiting beside the raw reason; a r
   expect(view.queryByTestId('spec-fact-review')).toBeNull();
   // The item's own chip and bar say Waiting, not Blocked.
   expect(stageChip(view, 'Waiting')).toHaveStyle({ color: p.green });
+  expect(view.getByTestId('spec-bar')).toBeTruthy();
   expect(view.queryByTestId('spec-bar-hatch')).toBeNull();
   view.unmount();
 

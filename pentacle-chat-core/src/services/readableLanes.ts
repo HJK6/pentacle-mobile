@@ -297,9 +297,9 @@ export function readableUnassigned(member: WorkLaneMember): string | null {
     ? 'No agent assigned' : null;
 }
 export type ReadableChecks = {
-  /** Both 0 only when the checks cannot be read; there is no bar then. */
-  done: number; total: number;
-  /** "2 passed · 1 waived · 0 left"; null while the results behind the total are not known. */
+  /** Resolved of all; null unless the results behind both numbers are known. */
+  bar: { done: number; total: number } | null;
+  /** "2 passed · 1 waived · 0 left", or only "3 checks" without a bar; null when the checks cannot be read. */
   summary: string | null;
   /** A finished item with unresolved checks. */
   warning: string | null;
@@ -311,12 +311,12 @@ export type ReadableChecks = {
 const checksOf = (n: number) => `${n} ${n === 1 ? 'check' : 'checks'}`;
 /**
  * An item's checks. The total covers the whole list. Results are named only when the counts belong to that total and to
- * the listed rows; otherwise the rows stand without counts and a notice, and nothing says that none are left.
+ * the listed rows; otherwise the rows stand without a bar or counts, and nothing says that any check is resolved.
  */
 export function readableChecks(member: WorkLaneMember, loading = false): ReadableChecks | null {
   const { ac_total: total, ac_checked: done, criteria: rows } = member;
   if (member.acceptance_error)
-    return { done: 0, total: 0, summary: null, warning: readableCompleted(member) ? 'Checks unverified' : null,
+    return { bar: null, summary: null, warning: readableCompleted(member) ? 'Checks unverified' : null,
       notice: `Checks cannot be read${member.acceptance_error === 'repeated' ? ': this item has two checklists' : ''}`, groups: [], passed: [] };
   if (!total || done == null) return null;
   const titles = (of: string) => (rows ?? []).filter(row => row.disposition === of).map(row => row.title);
@@ -332,10 +332,10 @@ export function readableChecks(member: WorkLaneMember, loading = false): Readabl
     .map(([key, name, mark]) => ({ key, name, mark, count: known ? known[key] : null, titles: listed[key] }))
     .filter(group => group.titles.length || group.count || (known && group.key === 'open' && !unverified));
   return {
-    done, total, groups, passed: listed.passed,
+    bar: known && { done, total }, groups, passed: listed.passed,
     summary: known ? [`${known.passed} passed`, known.waived ? `${known.waived} waived` : null, known.tracked ? `${known.tracked} tracked` : null,
-      known.parked ? `${known.parked} parked` : null, unverified ? null : `${known.open} left`].filter(Boolean).join(' · ') : null,
-    warning: unverified ? `${checksOf(total - done)} unverified` : null,
+      known.parked ? `${known.parked} parked` : null, unverified ? null : `${known.open} left`].filter(Boolean).join(' · ') : checksOf(total),
+    warning: unverified ? known ? `${checksOf(total - done)} unverified` : 'Checks unverified' : null,
     notice: known ? (rows!.length < total ? `Showing ${rows!.length} of ${checksOf(total)}` : null)
       : !rows ? (loading ? 'Loading checks' : 'Check details unavailable')
       : member.checks ? 'This list may be out of date'
@@ -343,10 +343,10 @@ export function readableChecks(member: WorkLaneMember, loading = false): Readabl
       : rows.length < total ? `Showing ${rows.length} of ${checksOf(total)}` : 'Results not confirmed',
   };
 }
-/** A rise in resolved checks. Without the waived number the entry cannot tell a pass from a waiver. */
+/** What an entry says about the checks. Without the waived number an older daemon may have counted an open check, so it claims nothing. */
 export function readableCheckEvent(entry: { count?: number; waived?: number }): string | null {
   const count = entry.count ?? 0, waived = entry.waived;
-  if (waived === undefined) return `${checksOf(count)} resolved`;
+  if (waived === undefined) return 'Checklist updated';
   return [count ? `${checksOf(count)} passed` : null, waived ? `${checksOf(waived)} waived` : null].filter(Boolean).join(' · ') || null;
 }
 export function readableTrouble(member: WorkLaneMember, now = Date.now()): string[] {

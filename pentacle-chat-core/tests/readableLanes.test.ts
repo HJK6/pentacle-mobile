@@ -202,17 +202,18 @@ test('hours left belong to open items only, whatever estimate a finished or drop
   }
 });
 
-type CheckCase = { name: string; member: Omit<WorkLaneMember, 'spec_id'>; shown: { summary: string | null; warning: string | null; notice: string | null; groups: Array<[string, number | null, string[]]>; passed: string[] } };
+type CheckCase = { name: string; member: Omit<WorkLaneMember, 'spec_id'>; shown: { bar: string | null; summary: string | null; warning: string | null; notice: string | null; groups: Array<[string, number | null, string[]]>; passed: string[]; recent: string[] } };
 const checkCases: CheckCase[] = JSON.parse(readFileSync(join(__dirname, 'fixtures/item-check-cases.json'), 'utf8'));
 
-test('checks: the list agrees with its total, a waiver is no pass, and a gap is said', () => {
+test('checks: the bar stands only on results that agree with the list, a waiver is no pass, and a gap is said', () => {
   for (const { name, member, shown } of checkCases) {
     const checks = readable.readableChecks({ spec_id: 'sample', ...member })!;
-    assert.deepEqual([checks.done, checks.total], [member.ac_checked ?? 0, member.ac_total ?? 0], name);
-    const { summary, warning, notice, groups, passed } = checks;
-    assert.deepEqual({ summary, warning, notice, groups: groups.map(g => [g.name, g.count, g.titles.map(title => `${g.mark}  ${title}`)]), passed }, shown, name);
+    const { bar, summary, warning, notice, groups, passed } = checks;
+    assert.deepEqual({ bar: bar && `${bar.done}/${bar.total}`, summary, warning, notice, groups: groups.map(g => [g.name, g.count, g.titles.map(title => `${g.mark}  ${title}`)]), passed,
+      recent: (member.recent ?? []).map(entry => readable.readableCheckEvent(entry as { count?: number })) }, shown, name);
   }
-  assert.equal(readable.readableChecks({ spec_id: 'a', ac_checked: 1, ac_total: 3 }, true)!.notice, 'Loading checks');
+  const loading = readable.readableChecks({ spec_id: 'a', ac_checked: 1, ac_total: 3 }, true)!;
+  assert.deepEqual([loading.bar, loading.summary, loading.notice], [null, '3 checks', 'Loading checks']);
   for (const none of [{}, { ac_checked: null, ac_total: null }, { ac_checked: 0, ac_total: 0, criteria: [] }])
     assert.equal(readable.readableChecks({ spec_id: 'a', status: 'completed', ...none }), null);
 });
@@ -227,7 +228,7 @@ test('checks: every reading the daemon can send is shown whole, with its own num
     const criteria = rows.filter(row => kept.has(row));
     if (!counts) {
       const unread = readable.readableChecks({ spec_id: 'sample', status, criteria: [], acceptance_error: error, ac_checked: null, ac_total: null })!;
-      assert.deepEqual([unread.total, unread.groups, unread.summary], [0, [], null], name);
+      assert.deepEqual([unread.bar, unread.groups, unread.summary], [null, [], null], name);
       assert.match(unread.notice!, /^Checks cannot be read: /, name);
       continue;
     }
@@ -237,7 +238,7 @@ test('checks: every reading the daemon can send is shown whole, with its own num
     const checks = readable.readableChecks(item);
     if (!counts.total) { assert.equal(checks, null, name); continue; }
     const left = counts.open + counts.tracked + counts.parked;
-    assert.deepEqual([checks!.done, checks!.total], [counts.total - left, counts.total], name);
+    assert.deepEqual(checks!.bar, { done: counts.total - left, total: counts.total }, name);
     assert.equal(checks!.notice, rows.length > 40 ? `Showing 40 of ${rows.length} checks` : null, name);
     assert.match(checks!.summary!, new RegExp(`^${counts.passed} passed\\b.* ${counts.open} left$`), name);
     for (const { key, count, titles } of checks!.groups)
@@ -249,9 +250,9 @@ test('checks: every reading the daemon can send is shown whole, with its own num
   }
 });
 
-test('activity: a waiver is never a pass, and an entry that cannot tell them apart says resolved', () => {
+test('activity: a waiver is never a pass, and an entry that cannot tell them apart claims neither', () => {
   for (const [entry, text] of [[{ count: 2, waived: 0 }, '2 checks passed'], [{ count: 1, waived: 1 }, '1 check passed · 1 check waived'],
-    [{ count: 0, waived: 1 }, '1 check waived'], [{ count: 3 }, '3 checks resolved'], [{ count: 1 }, '1 check resolved'], [{ count: 0, waived: 0 }, null]] as const)
+    [{ count: 0, waived: 1 }, '1 check waived'], [{ count: 3 }, 'Checklist updated'], [{ count: 1 }, 'Checklist updated'], [{ count: 0, waived: 0 }, null]] as const)
     assert.equal(readable.readableCheckEvent(entry), text);
 });
 

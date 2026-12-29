@@ -831,3 +831,38 @@ describe('settle', () => {
     endState(r, 'rings-pa', 'touches empty');
   });
 });
+
+test('making room for inner captions hides only the outer text until close', async () => {
+  const r = ringsSetup(440, { reduce: true });
+  await act(async () => {});
+  const key = INNER_KEYS[0], id = 'rings-lane-q0';
+  const target = r.states().at[key][id];
+  expect(target.ring).toBe('out');
+  target.hideLabel = true;
+  const label = () => r.view.queryByTestId('lanes-map-label-' + id);
+  const button = () => r.view.getByTestId('lanes-map-lane-' + id);
+  const name = button().props.accessibilityLabel;
+  expect(label()).toBeTruthy();
+  r.press(key);
+  expect(label()).toBeNull();
+  expect(button().props.accessibilityLabel).toBe(name);
+  expect(r.read(id)).toMatchObject({ disabled: false, exposed: true });
+  r.press('');
+  expect(label()).toBeTruthy();
+});
+
+test('the planner receives native line measurements for opened lanes', async () => {
+  const r = ringsSetup(440, { reduce: true });
+  await act(async () => {});
+  const key = INNER_KEYS[0];
+  r.press(key);
+  const id = Object.keys(r.states().at[key]).find(id => r.states().at[key][id].node.group === key)!;
+  const label = r.view.getByTestId('lanes-map-label-' + id);
+  const title = within(label).getByText(r.states().at[key][id].node.title);
+  fireEvent(title, 'textLayout', { nativeEvent: { lines: [
+    { width: 51, height: 14, y: 0 }, { width: 27, height: 14, y: 14 },
+  ] } });
+  const measured = (lanesMapStates as jest.Mock).mock.calls.at(-1)[2];
+  expect(measured.project).toBe(key);
+  expect(measured.boxes[id]).toEqual([[-30.5, 27, 30.5, 41], [-18.5, 41, 18.5, 55]]);
+});

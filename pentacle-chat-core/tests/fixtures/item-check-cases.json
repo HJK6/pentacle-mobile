@@ -9,11 +9,13 @@
    "criteria": []
   },
   "shown": {
-   "summary": null,
-   "warning": "3 checks unverified",
+   "bar": null,
+   "summary": "3 checks",
+   "warning": "Checks unverified",
    "notice": "Check details unavailable",
    "groups": [],
-   "passed": []
+   "passed": [],
+   "recent": []
   }
  },
  {
@@ -46,6 +48,7 @@
    }
   },
   "shown": {
+   "bar": "0/3",
    "summary": "0 passed",
    "warning": "3 checks unverified",
    "notice": null,
@@ -60,7 +63,8 @@
      ]
     ]
    ],
-   "passed": []
+   "passed": [],
+   "recent": []
   }
  },
  {
@@ -93,6 +97,7 @@
    }
   },
   "shown": {
+   "bar": "2/3",
    "summary": "2 passed · 1 left",
    "warning": null,
    "notice": null,
@@ -108,7 +113,8 @@
    "passed": [
     "Page opens",
     "Data loads"
-   ]
+   ],
+   "recent": []
   }
  },
  {
@@ -141,6 +147,7 @@
    }
   },
   "shown": {
+   "bar": "2/3",
    "summary": "2 passed",
    "warning": "1 check unverified",
    "notice": null,
@@ -156,7 +163,8 @@
    "passed": [
     "Page opens",
     "Data loads"
-   ]
+   ],
+   "recent": []
   }
  },
  {
@@ -189,6 +197,7 @@
    }
   },
   "shown": {
+   "bar": "3/3",
    "summary": "3 passed · 0 left",
    "warning": null,
    "notice": null,
@@ -203,7 +212,8 @@
     "Page opens",
     "Data loads",
     "Changes save"
-   ]
+   ],
+   "recent": []
   }
  },
  {
@@ -229,6 +239,7 @@
    ]
   },
   "shown": {
+   "bar": "3/3",
    "summary": "3 passed · 0 left",
    "warning": null,
    "notice": null,
@@ -243,7 +254,8 @@
     "Page opens",
     "Data loads",
     "Changes save"
-   ]
+   ],
+   "recent": []
   }
  },
  {
@@ -273,9 +285,32 @@
     "tracked": 0,
     "parked": 0,
     "open": 0
-   }
+   },
+   "recent": [
+    {
+     "at": "2026-12-01T10:00:00Z",
+     "spec_id": "spec-case",
+     "kind": "checks",
+     "count": 1,
+     "waived": 1
+    },
+    {
+     "at": "2026-12-01T10:00:00Z",
+     "spec_id": "spec-case",
+     "kind": "checks",
+     "count": 1,
+     "waived": 0
+    },
+    {
+     "at": "2026-12-01T10:00:00Z",
+     "spec_id": "spec-case",
+     "kind": "checks",
+     "count": 1
+    }
+   ]
   },
   "shown": {
+   "bar": "3/3",
    "summary": "2 passed · 1 waived · 0 left",
    "warning": null,
    "notice": null,
@@ -296,6 +331,11 @@
    "passed": [
     "Page opens",
     "Data loads"
+   ],
+   "recent": [
+    "1 check passed · 1 check waived",
+    "1 check passed",
+    "Checklist updated"
    ]
   }
  },
@@ -337,6 +377,7 @@
    }
   },
   "shown": {
+   "bar": "2/5",
    "summary": "1 passed · 1 waived · 1 tracked · 1 parked · 1 left",
    "warning": null,
    "notice": null,
@@ -372,7 +413,8 @@
    ],
    "passed": [
     "Page opens"
-   ]
+   ],
+   "recent": []
   }
  },
  {
@@ -405,6 +447,7 @@
    }
   },
   "shown": {
+   "bar": "2/3",
    "summary": "2 passed · 1 tracked",
    "warning": "1 check unverified",
    "notice": null,
@@ -420,7 +463,8 @@
    "passed": [
     "Page opens",
     "Data loads"
-   ]
+   ],
+   "recent": []
   }
  },
  {
@@ -445,6 +489,7 @@
    }
   },
   "shown": {
+   "bar": "0/1",
    "summary": "0 passed · 1 left",
    "warning": null,
    "notice": null,
@@ -457,7 +502,8 @@
      ]
     ]
    ],
-   "passed": []
+   "passed": [],
+   "recent": []
   }
  },
  {
@@ -638,6 +684,7 @@
    }
   },
   "shown": {
+   "bar": "40/41",
    "summary": "40 passed · 1 left",
    "warning": null,
    "notice": "Showing 40 of 41 checks",
@@ -689,7 +736,8 @@
     "Check 38",
     "Check 39",
     "Check 40"
-   ]
+   ],
+   "recent": []
   }
  },
  {
@@ -870,6 +918,7 @@
    }
   },
   "shown": {
+   "bar": "41/41",
    "summary": "41 passed · 0 left",
    "warning": null,
    "notice": "Showing 40 of 41 checks",
@@ -921,7 +970,8 @@
     "Check 38",
     "Check 39",
     "Check 40"
-   ]
+   ],
+   "recent": []
   }
  },
  {
@@ -1095,7 +1145,8 @@
    ]
   },
   "shown": {
-   "summary": null,
+   "bar": null,
+   "summary": "41 checks",
    "warning": null,
    "notice": "Showing 40 of 41 checks",
    "groups": [],
@@ -1140,11 +1191,108 @@
     "Check 38",
     "Check 39",
     "Check 40"
+   ],
+   "recent": []
+  }
+ },
+ {
+  "name": "older service counts a quoted waiver as done",
+  "member": {
+   "status": "completed",
+   "terminal": "completed",
+   "ac_checked": 3,
+   "ac_total": 3,
+   "criteria": [
+    {
+     "title": "Page opens",
+     "disposition": "done"
+    },
+    {
+     "title": "Data loads",
+     "disposition": "done"
+    },
+    {
+     "title": "Explain `(waived: reason)` in the guide",
+     "disposition": "open"
+    }
+   ],
+   "recent": [
+    {
+     "at": "2026-12-01T10:00:00Z",
+     "spec_id": "spec-case",
+     "kind": "checks",
+     "count": 1
+    }
+   ]
+  },
+  "shown": {
+   "bar": null,
+   "summary": "3 checks",
+   "warning": null,
+   "notice": "Results not confirmed",
+   "groups": [
+    [
+     "Checks left",
+     null,
+     [
+      "○  Explain `(waived: reason)` in the guide"
+     ]
+    ]
+   ],
+   "passed": [
+    "Page opens",
+    "Data loads"
+   ],
+   "recent": [
+    "Checklist updated"
    ]
   }
  },
  {
-  "name": "older total counts an example waiver",
+  "name": "older service counts a waiver without a reason as done",
+  "member": {
+   "status": "completed",
+   "terminal": "completed",
+   "ac_checked": 3,
+   "ac_total": 3,
+   "criteria": [
+    {
+     "title": "Page opens",
+     "disposition": "done"
+    },
+    {
+     "title": "Data loads",
+     "disposition": "done"
+    },
+    {
+     "title": "Changes save (waived: )",
+     "disposition": "open"
+    }
+   ]
+  },
+  "shown": {
+   "bar": null,
+   "summary": "3 checks",
+   "warning": null,
+   "notice": "Results not confirmed",
+   "groups": [
+    [
+     "Checks left",
+     null,
+     [
+      "○  Changes save (waived: )"
+     ]
+    ]
+   ],
+   "passed": [
+    "Page opens",
+    "Data loads"
+   ],
+   "recent": []
+  }
+ },
+ {
+  "name": "two passed and one waived, older service with every row",
   "member": {
    "status": "completed",
    "terminal": "completed",
@@ -1161,26 +1309,50 @@
     },
     {
      "title": "Changes save",
-     "disposition": "open"
+     "disposition": "waived"
+    }
+   ],
+   "recent": [
+    {
+     "at": "2026-12-01T10:00:00Z",
+     "spec_id": "spec-case",
+     "kind": "checks",
+     "count": 2
+    },
+    {
+     "at": "2026-12-01T10:00:00Z",
+     "spec_id": "spec-case",
+     "kind": "checks",
+     "count": 1
     }
    ]
   },
   "shown": {
-   "summary": null,
+   "bar": "3/3",
+   "summary": "2 passed · 1 waived · 0 left",
    "warning": null,
-   "notice": "Results not confirmed",
+   "notice": null,
    "groups": [
     [
      "Checks left",
-     null,
+     0,
+     []
+    ],
+    [
+     "Waived",
+     1,
      [
-      "○  Changes save"
+      "–  Changes save"
      ]
     ]
    ],
    "passed": [
     "Page opens",
     "Data loads"
+   ],
+   "recent": [
+    "Checklist updated",
+    "Checklist updated"
    ]
   }
  },
@@ -1194,11 +1366,13 @@
    "criteria": []
   },
   "shown": {
-   "summary": null,
+   "bar": null,
+   "summary": "3 checks",
    "warning": null,
    "notice": "Check details unavailable",
    "groups": [],
-   "passed": []
+   "passed": [],
+   "recent": []
   }
  },
  {
@@ -1224,7 +1398,8 @@
    ]
   },
   "shown": {
-   "summary": null,
+   "bar": null,
+   "summary": "17 checks",
    "warning": null,
    "notice": "Showing 3 of 17 checks",
    "groups": [
@@ -1238,7 +1413,8 @@
      ]
     ]
    ],
-   "passed": []
+   "passed": [],
+   "recent": []
   }
  },
  {
@@ -1268,10 +1444,20 @@
     "tracked": 0,
     "parked": 0,
     "open": 2
-   }
+   },
+   "recent": [
+    {
+     "at": "2026-12-01T10:00:00Z",
+     "spec_id": "spec-case",
+     "kind": "checks",
+     "count": 1,
+     "waived": 0
+    }
+   ]
   },
   "shown": {
-   "summary": null,
+   "bar": null,
+   "summary": "3 checks",
    "warning": null,
    "notice": "This list may be out of date",
    "groups": [
@@ -1286,6 +1472,9 @@
    ],
    "passed": [
     "Page opens"
+   ],
+   "recent": [
+    "1 check passed"
    ]
   }
  },
@@ -1298,11 +1487,13 @@
    "ac_total": 3
   },
   "shown": {
-   "summary": null,
+   "bar": null,
+   "summary": "3 checks",
    "warning": null,
    "notice": "Check details unavailable",
    "groups": [],
-   "passed": []
+   "passed": [],
+   "recent": []
   }
  },
  {
@@ -1313,14 +1504,26 @@
    "ac_checked": null,
    "ac_total": null,
    "criteria": [],
-   "acceptance_error": "repeated"
+   "acceptance_error": "repeated",
+   "recent": [
+    {
+     "at": "2026-12-01T10:00:00Z",
+     "spec_id": "spec-case",
+     "kind": "checks",
+     "count": 2
+    }
+   ]
   },
   "shown": {
+   "bar": null,
    "summary": null,
    "warning": null,
    "notice": "Checks cannot be read: this item has two checklists",
    "groups": [],
-   "passed": []
+   "passed": [],
+   "recent": [
+    "Checklist updated"
+   ]
   }
  },
  {
@@ -1334,11 +1537,13 @@
    "acceptance_error": "repeated"
   },
   "shown": {
+   "bar": null,
    "summary": null,
    "warning": "Checks unverified",
    "notice": "Checks cannot be read: this item has two checklists",
    "groups": [],
-   "passed": []
+   "passed": [],
+   "recent": []
   }
  },
  {
@@ -1352,11 +1557,13 @@
    "acceptance_error": "other"
   },
   "shown": {
+   "bar": null,
    "summary": null,
    "warning": null,
    "notice": "Checks cannot be read",
    "groups": [],
-   "passed": []
+   "passed": [],
+   "recent": []
   }
  }
 ]
