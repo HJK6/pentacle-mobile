@@ -55,7 +55,7 @@ var v=document.getElementById('v'),p=document.getElementById('p'),t=document.get
 var PLAY='<svg viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z"/></svg>',PAUSE='<svg viewBox="0 0 16 16"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg>';
 var ON='<svg viewBox="0 0 16 16"><path d="M2 6h3l4-3v10l-4-3H2zM11 5a4 4 0 010 6l-1-1a2.6 2.6 0 000-4z"/></svg>',OFF='<svg viewBox="0 0 16 16"><path d="M2 6h3l4-3v10l-4-3H2zM11 6l4 4m0-4l-4 4" stroke="${VideoColors.foreground}" stroke-width="1.4"/></svg>';
 var sent='',last=0,seeking=false,ok=false,released=false;
-function post(state){if(released)return;var n=JSON.stringify({state:state,t:v.currentTime||0});if(state==='playing'&&sent==='playing'&&Date.now()-last<1000)return;sent=state;last=Date.now();window.ReactNativeWebView.postMessage(n);}
+function post(state,immediate){if(released)return;var n=JSON.stringify({state:state,t:v.ended?0:v.currentTime||0});if(!immediate&&state==='playing'&&sent==='playing'&&Date.now()-last<1000)return;sent=state;last=Date.now();window.ReactNativeWebView.postMessage(n);}
 function label(x){x=Math.max(0,Math.round(x||0));var h=Math.floor(x/3600),mm=Math.floor(x%3600/60),ss=('0'+x%60).slice(-2);return h?h+':'+('0'+mm).slice(-2)+':'+ss:mm+':'+ss;}
 function draw(){p.innerHTML=v.paused?PLAY:PAUSE;p.setAttribute('aria-label',v.paused?'Play':'Pause');m.innerHTML=v.muted?OFF:ON;m.setAttribute('aria-label',v.muted?'Unmute':'Mute');t.textContent=label(v.currentTime);if(!seeking&&v.duration)s.value=String(Math.round(v.currentTime/v.duration*1000));}
 function classify(){if(released)return;fetch(src,{method:'HEAD',cache:'no-store'}).then(function(r){post(r.status===410?'gone':(r.status===200||r.status===206)&&!ok?'unplayable':'away');},function(){post('away');});}
@@ -65,7 +65,13 @@ m.onclick=function(){v.muted=!v.muted;draw();};
 document.getElementById('r').onclick=function(){this.setAttribute('aria-pressed',String(document.body.classList.toggle('rotated')));};
 document.getElementById('c').onclick=function(){post('closed');};
 s.oninput=function(){seeking=true;if(v.duration)t.textContent=label(s.value/1000*v.duration);};
-s.onchange=function(){seeking=false;if(v.duration)v.currentTime=s.value/1000*v.duration;};
+s.onchange=function(){
+  seeking=false;
+  if(!v.duration||released)return;
+  v.currentTime=s.value/1000*v.duration;
+  // System Back can dismiss the page before the next timeupdate or seeked event.
+  post(v.paused?'paused':'playing',true);
+};
 v.addEventListener('playing',function(){ok=true;draw();post('playing');});
 v.addEventListener('timeupdate',function(){draw();if(!v.paused)post('playing');});
 v.addEventListener('pause',function(){draw();if(!v.ended)post('paused');});

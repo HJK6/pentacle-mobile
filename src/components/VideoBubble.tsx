@@ -61,10 +61,10 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
     currentPage.current = null;
     // Retire the page even if the native view takes another frame to disappear.
     try { web.current?.injectJavaScript(FILM_PAGE_PAUSE); } catch { /* Process already gone. */ }
-    rememberFilmPosition(video.upload_id, pageState === 'ended' ? 0 : position.current);
+    rememberFilmPosition(video.upload_id, position.current);
     leaveFilmPlayer(token);
     if (mounted.current) setPage(null);
-  }, [pageState, token, video.upload_id]);
+  }, [token, video.upload_id]);
   const releaseRef = useRef(release);
   releaseRef.current = release;
   useLayoutEffect(() => { if (!visible) releaseRef.current(); }, [visible]);
@@ -105,15 +105,15 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
   function onMessage(event: WebViewMessageEvent) {
     const message = readFilmPageMessage(event.nativeEvent.data);
     if (!message || !isCurrent()) return;
-    // A loading page has no media time yet. Do not lose a saved position on early dismissal.
-    if (message.state !== 'loading') position.current = message.t;
-    if (message.state === 'closed') { release(); return; }
     if (message.state === 'away' || message.state === 'gone' || message.state === 'unplayable') {
       if (message.state !== 'unplayable') rememberFilm(video.upload_id, message.state);
       setStatus(message.state);
       release();
       return;
     }
+    // Loading and failed requests carry no new media time.
+    if (message.state !== 'loading') position.current = message.state === 'ended' ? 0 : message.t;
+    if (message.state === 'closed') { release(); return; }
     setPageState(message.state);
   }
 

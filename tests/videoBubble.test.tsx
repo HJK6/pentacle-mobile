@@ -122,6 +122,53 @@ test('closing while a film reloads keeps its previous position', () => {
   expect(page(ui, 'a').source.html).toContain('start=14');
 });
 
+test.each(['playing', 'ended'] as const)('a seek from %s survives immediate Back and reopening', state => {
+  const ui = render(<AttachmentBubble {...base} attachment={{ ...film, duration_ms: 288000 }} testID="a" />);
+  const open = () => fireEvent.press(ui.getByTestId('a-video-play'));
+  open();
+  const player = page(ui, 'a');
+  const events: Record<string, () => void> = {};
+  const media = { duration: 288, currentTime: state === 'playing' ? 12 : 288, paused: state === 'ended',
+    addEventListener: (kind: string, listener: () => void) => { events[kind] = listener; } };
+  const slider = { value: '', onchange: () => {} };
+  const doc = { getElementById: (id: string) => id === 'v' ? media : id === 's' ? slider : { setAttribute: jest.fn() } };
+  const postMessage = (data: string) => player.onMessage({ nativeEvent: { data } });
+  const script = player.source.html.split('<script>')[1].split('</script>')[0];
+  act(() => {
+    new Function('window', 'document', 'fetch', script)(
+      { ReactNativeWebView: { postMessage } }, doc, () => new Promise(() => {}));
+    events[state]();
+  });
+  act(() => {
+    slider.value = '500';
+    slider.onchange();
+    events.timeupdate();
+    ui.UNSAFE_getByType(Modal).props.onRequestClose();
+  });
+  open();
+  expect(page(ui, 'a').source.html).toContain('start=144');
+});
+
+test('Back after an untouched end restarts at the beginning', () => {
+  const ui = render(<AttachmentBubble {...base} attachment={film} testID="a" />);
+  fireEvent.press(ui.getByTestId('a-video-play'));
+  send(ui, 'a', 'ended', 60);
+  act(() => ui.UNSAFE_getByType(Modal).props.onRequestClose());
+  fireEvent.press(ui.getByTestId('a-video-play'));
+  expect(page(ui, 'a').source.html).toContain('start=0');
+});
+
+test('a failed reload preserves the saved time for a later retry', () => {
+  const ui = render(<AttachmentBubble {...base} attachment={film} testID="a" />);
+  const open = () => fireEvent.press(ui.getByTestId('a-video-play'));
+  open();
+  send(ui, 'a', 'closed', 12);
+  open();
+  send(ui, 'a', 'away', 0);
+  open();
+  expect(page(ui, 'a').source.html).toContain('start=12');
+});
+
 test('a new message re-rendering the row does not reload a playing film', () => {
   const ui = render(<AttachmentBubble {...base} attachment={film} testID="a" />);
   fireEvent.press(ui.getByTestId('a-video-play'));
