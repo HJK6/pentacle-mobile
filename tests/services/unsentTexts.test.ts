@@ -932,7 +932,7 @@ test('background draft flush cannot erase the only saved copy before outgoing ad
 });
 
 describe('a typed send accepted just before process death', () => {
-  test.each(['before clear', 'after clear', 'newer draft', 'same words', 'after reconnect'])(
+  test.each(['before clear', 'after clear', 'newer draft', 'same words', 'after reconnect', 'aged without an answer'])(
     'checks the original receipt before any new write (%s)', async cut => {
       const j = await connect(sessions);
       const drafts = require('../../src/services/composerDrafts') as typeof import('../../src/services/composerDrafts');
@@ -963,13 +963,28 @@ describe('a typed send accepted just before process death', () => {
       await lose(); j.cleanup(); await flush();
       disk.clear();
       frozen!.forEach((data, path) => disk.set(path, data));
-      const fresh = await connect(sessions);
+      const aged = cut === 'aged without an answer';
+      if (aged) minutes(31);
+      const fresh = await connect(sessions, false, [], async () => {
+        if (!aged) return;
+        // Hold only the response to the lookup. An early Retry must not write.
+        const socket = latest(), receive = socket.message.bind(socket);
+        socket.message = frame => {
+          if ((frame as Frame).type !== 'send.receipt.get.ok' || (frame as Frame).found) receive(frame);
+        };
+      });
       try {
         await flush();
         expect(texts().map(f => f.request_id)).toEqual([request_id]);
         expect(latest().frames('send.receipt.get')).toContainEqual(expect.objectContaining({request_id, to_stream_id:chat}));
         expect(outbox().snapshot().drafts[chat] ?? '').toBe(newer);
         expect(rows(fresh.stream)).toMatchObject([{optimistic_id:id, request_id, text:words}]);
+        if (aged) {
+          await jest.advanceTimersByTimeAsync(100);
+          void fresh.stream.retryOptimisticSend(id);
+          await flush();
+          expect(texts().map(f => f.request_id)).toEqual([request_id]);
+        }
         if (cut === 'after reconnect') {
           await lose();
           await goodConnection();

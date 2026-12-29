@@ -8229,6 +8229,87 @@ describe('ordinary desk thread reading and sending', () => {
       };
       return {cuts, release: () => release(), held: () => held, dropFailed: () => dropFailed, restore: () => { storage.io.write = write; release(); }};
     }
+    test.each(['home','agent','registered','ledger','addressedRegistered','addressedSaved'])(
+      '%s cannot commit a send over an unfinished final edit', async route => {
+        await mountRoute(route);
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        const write = storage.io.write;
+        let release!: () => void, held = false;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        let cut: Cut | undefined;
+        storage.io.write = async (path, contents) => {
+          const row = JSON.parse(contents);
+          if (!held && row.text === line + ' ' && path.endsWith('/manifest.tmp.json')) {
+            held = true;
+            await gate;
+          }
+          await write(path, contents);
+          if (!cut && row.kind === outgoingKind(route) && path.endsWith('/manifest.json'))
+            cut = {op:'admitted', files:new Map(storage.files), dirs:new Set(storage.dirs)};
+        };
+        try {
+          fireEvent.changeText(input(), line + ' ');
+          await tick(100);
+          expect(held).toBe(true);
+          fireEvent.press(sendButton());
+          await tick(250);
+          expect(['', ...(route.startsWith('addressed') ? [unrelated] : [])]).toContain(input().props.value);
+          if (cut) expect((await coldRead(cut)).composer).toEqual([]);
+          await act(async () => release());
+          await tick(500);
+          expect(cut).toBeDefined();
+          expect((await coldRead(cut!)).composer).toEqual([]);
+          expect(sent().map(text => String(text).trim())).toEqual([line]);
+        } finally { storage.io.write = write; release(); }
+      });
+
+    test.each([true, false])('mounted addressed Retry rechecks on the new socket (allowed %s)', async allowed => {
+      await mountRoute('addressedSaved');
+      const sessions = stream.getPentacleStreamState().sessions;
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      holdNextShow = true;
+      fireEvent.press(sendButton());
+      await tick(10500);
+      const original = mockStore.snapshot().threadIntents[0].intent.requestId;
+      expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+      expect(sent()).toEqual([]);
+      await act(async () => socket.close());
+      await tick(5000);
+      socket = ThreadSocket.instances.at(-1)!;
+      await act(async () => { greet(socket); socket.message({type:'snapshot', sessions, events:[]}); });
+      await tick(800);
+      expect(sent()).toEqual([]);
+      if (!allowed) show = {type:detail + '.error', error_code:'thread_public_append_unauthorized'};
+      const checks = frames(detail).length;
+      fireEvent.press(screen.getByLabelText('Retry sending'));
+      await tick(500);
+      expect(frames(detail).length).toBeGreaterThan(checks);
+      expect(frames(append).map(f => f.request_id)).toEqual(allowed ? [original] : []);
+      if (!allowed) expect(screen.getByText('Thread changed. Choose the thread again.')).toBeTruthy();
+    });
+
+    test('an addressed reply closes Cancel before its approved claim waits', async () => {
+      await mountRoute('addressedSaved');
+      const begin = mockStore.beginThreadDispatch.bind(mockStore);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const claim = jest.spyOn(mockStore, 'beginThreadDispatch')
+        .mockImplementationOnce(async (...args) => { await gate; return begin(...args); });
+      try {
+        fireEvent.changeText(input(), line);
+        fireEvent.press(sendButton());
+        await tick(300);
+        expect(claim).toHaveBeenCalledTimes(1);
+        expect(screen.queryByLabelText('Cancel thread reply')).toBeNull();
+        expect(sent()).toEqual([]);
+        await act(async () => release());
+        await tick(300);
+        expect(sent()).toEqual([line]);
+      } finally { claim.mockRestore(); release(); }
+    });
+
     const notSent = 'Message was not sent. Try again.';
     test.each(['registered','addressedSaved','addressedRegistered'])(
       '%s offers Retry on an expired destination check and rejects the late answer', async route => {

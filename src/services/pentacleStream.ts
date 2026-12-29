@@ -2197,17 +2197,24 @@ function isPlainText(row: OptimisticSendState): boolean {
 function waitsUnsettled(row: OptimisticSendState): boolean {
   return ['queued', 'dispatched', 'indeterminate'].includes(row.status) && isPlainText(row);
 }
-// Offline, connected or held by a gate: the oldest waiting text asks at its 30 minutes.
+// A recovered write may already have landed. Only delivery evidence can
+// release it for Retry, even if the app was closed longer than the queue limit.
+function canExpire(row: OptimisticSendState) {
+  if (!waitsUnsettled(row)) return false;
+  if (row.status !== 'indeterminate' || unansweredWrites.get(row.optimistic_id) !== Infinity) return true;
+  const saved = outboxStore.get(row.optimistic_id);
+  return saved?.kind !== 'text' || !saved.checkReceipt;
+}
 function armWaitingTextTimer() {
   if (waitingTextTimer) clearTimeout(waitingTextTimer);
   waitingTextTimer = null;
-  const since = Object.values(state.optimisticSends ?? {}).filter(waitsUnsettled).map(row => row.dispatched_at ?? row.created_at);
+  const since = Object.values(state.optimisticSends ?? {}).filter(canExpire).map(row => row.dispatched_at ?? row.created_at);
   if (!since.length || subscribers === 0) return;
   waitingTextTimer = setTimeout(failOldWaitingTexts, Math.max(Math.min(...since) + RECONNECT_REPLAY_MAX_AGE_MS + 1 - Date.now(), 0));
 }
 function failOldWaitingTexts() {
   for (const row of Object.values(state.optimisticSends ?? {})) {
-    if (waitsUnsettled(row) && waitedTooLong(row)) markOptimisticFailed(row.optimistic_id, DELIVERY_UNCONFIRMED);
+    if (canExpire(row) && waitedTooLong(row)) markOptimisticFailed(row.optimistic_id, DELIVERY_UNCONFIRMED);
   }
   armWaitingTextTimer();
 }
@@ -9844,11 +9851,11 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
   if ((kept || e.kind === 'photo') && chatMissing(e.streamId)) return false;
   const now = Date.now();
   const hasDocument = e.kind === 'photo' && isDocumentEntry(e);
-  const restoresFailed = Boolean((e.registration || isHomeReply(e.frame)) && e.error) || (hasDocument && Boolean(e.error)) || e.kind === 'text' && (kept || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
+  const checkReceipt = e.kind === 'text' && e.checkReceipt && !kept && !e.unsent;
+  const restoresFailed = Boolean((e.registration || isHomeReply(e.frame)) && e.error) || (hasDocument && Boolean(e.error)) || e.kind === 'text' && !checkReceipt && (kept || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
   // A scoped, already observed same-generation echo wins before the reducer
   // can replace its event with a client-origin row for the same logical ID.
   if (e.kind === 'text' && restoresFailed && hasObservedAuthoritativeUser(e, scopeHash, state)) return false;
-  const checkReceipt = e.kind === 'text' && e.checkReceipt && !restoresFailed;
   if (e.registration) registeredSends.set(id, { binding: e.registration, scope: voiceScopeGeneration, draftRevision:e.draftRevision });
   else if (e.kind === 'text' && e.draftRevision) textSubmissions.set(id, e.draftRevision);
   if (!unansweredWrites.has(id)) unansweredWrites.set(id, e.unsent ? 0 : Infinity);

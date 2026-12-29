@@ -59,8 +59,8 @@ export class ThreadSendCoordinator {
     // Save independently. Only the transport claim waits for preceding taps.
     const turn = takeSendTurn(`thread:${scope}:${intent.threadId}`);
     try {
-      const entry = onPersisted
-        ? await this.deps.outbox.prepareThreadIntent(intent, onPersisted)
+      const entry = onPersisted || this.deps.draftKey
+        ? await this.deps.outbox.prepareThreadIntent(intent, onPersisted, this.deps.draftKey)
         : await this.deps.outbox.prepareThreadIntent(intent);
       this.checkScope(scope);
       if (entry.intent.draftRevision) await this.deps.outbox.clearThreadDraftIfRevision(this.deps.draftKey ?? entry.intent.threadId, entry.intent.draftRevision);

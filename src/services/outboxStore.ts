@@ -461,6 +461,10 @@ export class OutboxStore {
       // A newer edit carries the same submission alongside its own words.
       if ((value.kind === 'text' || value.kind === 'photo') && value.draftRevision) {
         const draftKey = this.findSubmitted(scopeHash, value.draftRevision);
+        if (!draftKey && value.kind === 'text') {
+          const owner = value.registration ? registeredDraftKey(value.registration) : value.streamId;
+          await this.finishDraftWrite(this.key(scopeHash, this.draftId(owner)), scopeHash);
+        }
         if (draftKey) {
           await this.writes.get(draftKey);
           if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
@@ -605,6 +609,12 @@ export class OutboxStore {
       if (latest.kind === 'thread_draft' && scopeHash !== this.scope) { pending.delete(key); throw new VoiceStorageError('auth_needed'); }
       if (pending.get(key) === latest) pending.delete(key);
     });
+  }
+  // A kill after admission must never leave the preceding edit on disk.
+  // Serialize with this composer alone. Its newest write may already be a later edit.
+  private async finishDraftWrite(key: string, scopeHash: string) {
+    if (this.pendingFor(key).has(key)) await this.writeDraft(key, scopeHash);
+    if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
   }
   private queueDraftWrite(key: string, scopeHash: string) {
     const latest = this.latestDraft(key);
@@ -892,7 +902,7 @@ export class OutboxStore {
     });
   }
   /** Persist an immutable Send intent; a duplicate key cannot change any field. */
-  async prepareThreadIntent(intent: ThreadOutboxIntent, onPersisted?: () => void): Promise<ThreadIntentEntry> {
+  async prepareThreadIntent(intent: ThreadOutboxIntent, onPersisted?: () => void, draftKey = intent.threadId): Promise<ThreadIntentEntry> {
     const scopeHash = this.scope;
     if (!scopeHash) throw new VoiceStorageError('auth_needed');
     const frozen = clone(intent);
@@ -913,6 +923,10 @@ export class OutboxStore {
       if (previous) {
         if (previous.removed || previous.kind !== 'thread_intent' || !sameThreadIntent(previous.intent, frozen)) throw new Error('Thread intent conflict');
         return previous;
+      }
+      if (display) {
+        const draftId = 'thread-draft-' + voiceScopeHash({serverIdentity:draftKey, credentialId:'thread-draft'});
+        await this.finishDraftWrite(this.key(scopeHash, draftId), scopeHash);
       }
       const saved = await this.commit(row) as ThreadIntentEntry;
       onPersisted?.();
