@@ -17,6 +17,8 @@ import { selectLaneCardViewModels } from '../../../src/services/workLanes';
 import { readableLanesFixture, SLICED_LANE_ID } from '../../../src/harness/readableLanesFixture';
 import { readScreenshotWorkLaneShow, seedScreenshotWorkLaneShows } from '../../../src/harness/workLaneShows';
 import { p } from '../../../src/components/lanes/LaneAtoms';
+import itemCheckCases from '../../../pentacle-chat-core/tests/fixtures/item-check-cases.json';
+import itemStatusCases from '../../../pentacle-chat-core/tests/fixtures/item-status-cases.json';
 
 beforeEach(() => jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true));
 afterEach(() => jest.restoreAllMocks());
@@ -150,10 +152,11 @@ test('full fixture renders blocked facts and recent entries while ordinary specs
   fireEvent.press(view.getByTestId('goal-head-g_sample_3_0'));
   await act(async () => {});
   const row = view.getByTestId('spec-row-spec_sample__flow_2');
-  expect(within(row).getByText('the review window')).toBeTruthy();
+  expect(within(row).queryByText('the review window')).toBeNull(); // the goal's Blocked on fact names the reason
+  expect(view.getByText('the review window')).toBeTruthy();
   fireEvent.press(row);
   expect(view.getByText('the review window')).toBeTruthy();
-  expect(view.getByText(/2 checks passed/)).toBeTruthy();
+  expect(view.getByText(/Checklist updated/)).toBeTruthy();
   fireEvent.press(view.getByLabelText('Back'));
   fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_4'));
   expect(view.queryByText(/review rounds/)).toBeNull();
@@ -260,7 +263,7 @@ test('a working Dot entry counts as one more agent on the item and its row is dr
   await act(async () => {});
   expect(view.getByTestId('item-mark-spec_sample__flow_1-working')).toBeTruthy();
   fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_1'));
-  expect(within(view.getByTestId('readable-spec')).getByText(/(^| · )1 on it now$/)).toBeTruthy();
+  expect(within(view.getByTestId('readable-spec')).getByText(/(^| · )1 on it now( · |$)/)).toBeTruthy();
   for (const id of ['spec_sample__flow_2', 'spec_sample__flow_9']) {
     const other = setup('dot');
     await openDotItem(other, id);
@@ -307,7 +310,7 @@ test('an already open item keeps its working Dot count through preview refresh, 
   expect(within(view.getByTestId('readable-spec')).queryByText('Latest')).toBeNull();
   lane.members![0] = { ...lane.members![0], seats: [{ stream_id: 'sample', role: null, host: null, visibility: null, activity: 'idle', last_activity: null }] };
   view.rerender(<LanesOverlay {...props} {...projected()} />);
-  expect(within(view.getByTestId('readable-spec')).getByText(/(^| · )1 on it now$/)).toBeTruthy();
+  expect(within(view.getByTestId('readable-spec')).getByText(/(^| · )1 on it now( · |$)/)).toBeTruthy();
   const updated = { ...initial, detail_revision: 'b'.repeat(64), projection: { ...lane, detail_revision: 'b'.repeat(64) }, members: initial.members.map(m => m.spec_id === member.spec_id ? { ...m, latest_event: { kind: 'review_passed' as const, at: new Date().toISOString() } } : m) };
   readShow.mockImplementation(async () => updated);
   lane.detail_revision = updated.detail_revision;
@@ -353,7 +356,7 @@ const itemStages = [
   { status: 'backlog', word: 'Backlog' },
   { status: 'ready_for_dev', word: 'Ready for dev' },
   { status: 'analysis', word: 'Analysis', trouble: true },
-  { status: 'in_progress', word: 'Ready', trouble: true },
+  { status: 'in_progress', word: 'In progress', trouble: true },
   { status: 'needs_qa', word: 'Needs QA', trouble: true },
   { status: 'blocked', word: 'Blocked' },
   { status: 'completed', word: 'Done' },
@@ -399,15 +402,14 @@ test.each(laneStates.flatMap(lane =>
       return;
     }
     const row = revealItem(view, 'spec_sample__flow_1');
-    const expected = led ? 'In progress' : word;
     // Goal-screen rows carry no stage word; the stage is the item screen's chip.
     expect(within(row).queryByTestId(`spec-stage-spec_sample__flow_1`)).toBeNull();
     fireEvent.press(row);
     const detail = within(view.getByTestId('readable-spec'));
-    expect(detail.getByText(expected)).toBeTruthy();
+    expect(detail.getByText(word)).toBeTruthy();
     expect(detail.queryByText(/Planning \d+d|Building \d+d|In review \d+d/)).toBeNull();
     const ageText = detail.queryByText(/(?:Analysis|In progress|Ready|Needs QA|Backlog|Blocked|Done|Deprecated) \d+d/);
-    if (days && 'trouble' in stage) expect(ageText).toHaveTextContent(`${expected} ${days}d`);
+    if (days && 'trouble' in stage) expect(ageText).toHaveTextContent(`${word} ${days}d`);
     else expect(ageText).toBeNull();
   },
 );
@@ -465,7 +467,7 @@ test('a seat-only inventory change refreshes an open item', async () => {
   const show = fixture.shows['sample-lane-4'];
   const item = show.members.find(m => m.spec_id === 'spec_sample__flow_1')!;
   const transitionAt = new Date(Date.now() - 3 * 86_400_000).toISOString();
-  Object.assign(item, { status: 'in_progress', lead_seat: null, transitions: [{ status: 'in_progress', at: transitionAt }] });
+  Object.assign(item, { status: 'in_progress', lead_seat: null, seats: [], seats_total: 0, transitions: [{ status: 'in_progress', at: transitionAt }] });
   Object.assign(lane, { members: [item] });
   const readShow = jest.fn(async () => show);
   const props = (state: ReturnType<typeof applyWorkLanesInventory>) => ({ lanes: selectLaneCardViewModels(state), inventory: state.workLanes, assistantName: 'Assistant', connected: true, updates: [], top: 0, bottom: 0, onChat: jest.fn(), onClose: jest.fn(), readShow });
@@ -473,13 +475,99 @@ test('a seat-only inventory change refreshes an open item', async () => {
   fireEvent.press(view.getByTestId('lane-row-sample-lane-4')); await act(async () => {});
   fireEvent.press(view.getByTestId('goal-head-g_sample_3_0')); await act(async () => {});
   fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_1'));
-  expect(within(view.getByTestId('readable-spec')).getByText('Ready')).toBeTruthy();
-  expect(within(view.getByTestId('readable-spec')).getByText(/Ready 3d/)).toBeTruthy();
-  const changed = { ...lane, members: [{ ...item, lead_seat: { stream_id: 'host:lead', host: 'host', provider: null, activity: 'idle', eta_at: null, active_step: null } }] };
+  expect(within(view.getByTestId('readable-spec')).getByText('In progress')).toBeTruthy();
+  expect(within(view.getByTestId('readable-spec')).getByText(/No agent assigned/)).toBeTruthy();
+  const changed = { ...lane, members: [{ ...item, seats_total: 1, lead_seat: { stream_id: 'host:lead', host: 'host', provider: null, activity: 'idle', eta_at: null, active_step: null } }] };
   const next = applyWorkLanesInventory(initialPentacleStreamState, { ...fixture.inventory, lanes: fixture.inventory.lanes.map(l => l.lane_id === lane.lane_id ? changed : l) });
   view.rerender(<LanesOverlay {...props(next)} />); await act(async () => {});
   expect(within(view.getByTestId('readable-spec')).getByText('In progress')).toBeTruthy();
   expect(within(view.getByTestId('readable-spec')).getByText(/In progress 3d/)).toBeTruthy();
+  expect(within(view.getByTestId('readable-spec')).queryByText(/No agent assigned/)).toBeNull();
+});
+
+const texts = (node: ReturnType<ReturnType<typeof render>['getByText']>): string => node.children.map(child => typeof child === 'string' ? child : texts(child)).join('');
+/** One item on its goal screen. `set` sends a newer inventory row over the held detail. */
+async function itemScreen(fields: Record<string, unknown>, goalClass = 'm') {
+  const fixture = readableLanesFixture();
+  const lane = fixture.inventory.lanes.find(l => l.lane_id === 'sample-lane-4')!;
+  const show = fixture.shows[lane.lane_id];
+  const { lead_seat, seats, seats_total, expected_wait, external, open_questions, criteria, checks, ...base } = show.members.find(m => m.spec_id === 'spec_sample__flow_1')!;
+  const row = { ...base, terminal: null, ...fields } as typeof show.members[number];
+  lane.goal_classes = goalClass + lane.goal_classes!.slice(1);
+  Object.assign(show, { members: [row], projection: { ...lane, members: [row], members_total: 1 } });
+  const props = (member: typeof row) => {
+    const state = applyWorkLanesInventory(initialPentacleStreamState, { ...fixture.inventory, lanes: fixture.inventory.lanes.map(l => l.lane_id === lane.lane_id ? { ...lane, members: [member] } : l) });
+    return { lanes: selectLaneCardViewModels(state), inventory: state.workLanes, assistantName: 'Assistant', connected: true, updates: [], top: 0, bottom: 0, onChat: jest.fn(), onClose: jest.fn(), readShow };
+  };
+  const readShow = jest.fn(async () => show);
+  const view = render(<LanesOverlay {...props(row)} />);
+  openLaneRow(view, lane.lane_id); await act(async () => {});
+  fireEvent.press(view.getByTestId('goal-head-g_sample_3_0')); await act(async () => {});
+  return { view, row, set: async (next: Record<string, unknown>) => { view.rerender(<LanesOverlay {...props({ ...row, ...next })} />); await act(async () => {}); } };
+}
+
+test.each(itemStatusCases)('$name: the item sits in its group and shows its own stage', async ({ member, stage, kind, note, goal_class }) => {
+  // A finished goal is folded away and a goal that is not working rules out working seats, so only w matters here.
+  const { view } = await itemScreen(member, goal_class === 'w' ? 'w' : 'm');
+  const section = { needs: 'needs-you', working: 'working-now', blocked: 'blocked', in_progress: 'in-progress', next: 'not-started', later: 'not-started', done: 'done' }[kind];
+  expect(view.getByTestId(`item-mark-spec_sample__flow_1-${kind}`)).toBeTruthy();
+  // The goal holds this one item, so its section is the only one.
+  expect(view.getAllByTestId(/^readable-section-/).map(node => node.props.testID)).toContain(`readable-section-${section}`);
+  if (section !== 'not-started') expect(view.queryByTestId('readable-section-not-started')).toBeNull();
+  expect(!!within(view.getByTestId('spec-row-spec_sample__flow_1')).queryByText(/No agent assigned/)).toBe(!!note);
+  fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_1'));
+  const detail = within(view.getByTestId('readable-spec'));
+  expect(detail.getByText(stage)).toBeTruthy();
+  expect(!!detail.queryByText(/No agent assigned/)).toBe(!!note);
+});
+
+test('hours left go when an open item screen sees the item finish, and a reopened item shows its newest estimate', async () => {
+  const at = (minute: number) => ({ observation: { quality: 'fresh', observed_at: `2026-12-01T10:0${minute}:00Z`, error: null } });
+  const { view, set } = await itemScreen({ status: 'in_progress', ac_checked: 0, ac_total: 3, estimate: { p25: 0, p75: 1, median: 0.5, as_of: null, provisional: false },
+    worked: { elapsed_h: 9, censored: false, active_h: 4, seats: 1, qa_rounds: 0, as_of: '2026-12-01T10:00:00Z' }, ...at(1) });
+  fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_1'));
+  const text = () => JSON.stringify(snapshotPart(view, 'readable-spec'));
+  expect(text()).toMatch(/<1h left/);
+  await set({ status: 'completed', terminal: 'completed', ...at(3) });
+  expect(text()).not.toMatch(/h left/);
+  expect(text()).toMatch(/4\.0h worked/);
+  // The item is open again, so its hours are back.
+  await set({ ...at(0) });
+  expect(text()).toMatch(/<1h left/);
+  await set({ estimate: { p25: 1, p75: 4, median: 2, as_of: null, provisional: false }, ...at(4) });
+  expect(text()).toMatch(/~2h left/);
+});
+
+test.each(itemCheckCases)('checks, $name: only checks that agree with their list are shown as resolved', async ({ member, shown }) => {
+  const { view } = await itemScreen({ recent: [], estimate: null, ...member });
+  fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_1'));
+  const detail = within(view.getByTestId('readable-spec'));
+  const text = (id: string) => { const node = detail.queryByTestId(id); return node ? texts(node) : null; };
+  if (shown.passed.length) fireEvent.press(detail.getByText(`Show ${shown.passed.length} passed`));
+  const groups: Array<[string, number | null, string[]]> = [], passed: string[] = [], recent: string[] = [];
+  let inRecent = false;
+  for (const node of detail.getAllByText(/./)) {
+    const line = texts(node);
+    if (node.props.testID === 'readable-section-recent') inRecent = true;
+    else if (inRecent) recent.push(line.replace(/ · \d+[mhd]$/, ''));
+    else if (String(node.props.testID ?? '').startsWith('readable-section-')) { const [name, count] = line.split(' · '); groups.push([name, count === undefined ? null : Number(count), []]); }
+    else if (line.startsWith('✓  ')) passed.push(line.slice(3));
+    else if (/^[○→‖–]  /.test(line)) groups[groups.length - 1][2].push(line);
+  }
+  expect({ bar: text('spec-bar-label'), summary: text('spec-results'), warning: text('spec-unverified'), notice: text('spec-checks-notice'), groups, passed, recent })
+    .toEqual({ ...shown, bar: shown.bar && `${shown.bar} checks resolved` });
+  // The whole page, Recent included.
+  expect(/resolved/i.test(texts(view.getByTestId('readable-spec')))).toBe(!!shown.bar);
+});
+
+test('hours left stand beside the stage when an item has no checks bar', async () => {
+  for (const none of [{ ac_checked: 0, ac_total: 0, criteria: [] }, { ac_checked: null, ac_total: null, criteria: [], acceptance_error: 'repeated' }]) {
+    const { view } = await itemScreen({ status: 'in_progress', recent: [], estimate: { p25: 0, p75: 1, median: 0.5, as_of: null, provisional: false }, ...none });
+    fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_1'));
+    expect(within(view.getByTestId('readable-spec')).queryByTestId('spec-bar')).toBeNull();
+    expect(texts(view.getByTestId('readable-spec'))).toMatch(/<1h left/);
+    view.unmount();
+  }
 });
 
 test('done lane is absent from the open board', () => {
@@ -556,6 +644,7 @@ test('a valid expected wait moves its item to Waiting beside the raw reason; a r
   const member = fixture.shows['sample-lane-4'].members.find(m => m.spec_id === 'spec_sample__flow_2')!;
   expect(member.status).toBe('blocked');
   expect(member.lead_seat?.activity).toBe('idle');
+  Object.assign(member, { ac_checked: 1, ac_total: 2, criteria: [{ title: 'Page opens', disposition: 'done' }, { title: 'Data loads', disposition: 'open' }] });
   const view = setup('full', fixture);
   fireEvent.press(view.getByTestId('lane-row-sample-lane-4'));
   await act(async () => {});
@@ -570,6 +659,7 @@ test('a valid expected wait moves its item to Waiting beside the raw reason; a r
   expect(view.queryByTestId('spec-fact-review')).toBeNull();
   // The item's own chip and bar say Waiting, not Blocked.
   expect(stageChip(view, 'Waiting')).toHaveStyle({ color: p.green });
+  expect(view.getByTestId('spec-bar')).toBeTruthy();
   expect(view.queryByTestId('spec-bar-hatch')).toBeNull();
   view.unmount();
 

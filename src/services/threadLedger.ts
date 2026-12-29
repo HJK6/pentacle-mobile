@@ -7,7 +7,8 @@ export type ThreadTimeline = ThreadTimelinePage & { readonly has_more?: unknown 
 
 export function threadReadAccessDenied(error: unknown) {
   return error instanceof Error && ['thread_not_found', 'thread_ledger_unauthorized',
-    'thread_public_read_unauthorized', 'thread_direct_unauthorized', 'thread_disabled']
+    'thread_public_read_unauthorized', 'thread_direct_unauthorized', 'thread_disabled', 'thread_unavailable',
+    'scope_denied', 'authentication_required', 'operator_auth_invalid', 'operator_credential_revoked', 'access_denied', 'permission_denied']
     .includes((error as { code?: string }).code ?? '');
 }
 

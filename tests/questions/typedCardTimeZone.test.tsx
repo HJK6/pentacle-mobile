@@ -2,6 +2,7 @@
 // (spec_pentacle__chat_date_phrase_utc_convert_2026_12, reopened). The card's own created_at is the
 // context, and the answer value sent back stays raw. withDeviceZone stands in for the phone's zone.
 import React from 'react';
+import { answerIds } from './fixtures';
 import { localizeUtcInText } from 'pentacle-chat-core';
 import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
 import { durableQuestionCardModel } from '../../src/services/agentQuestionNotifications';
@@ -97,7 +98,7 @@ describe.each([CHICAGO, KOLKATA])('question card times in %s', (zone) => {
       const { fireEvent, screen } = require('@testing-library/react-native');
       fireEvent.press(screen.getByTestId('questions-option-1'));
       await press('questions-typed-send');
-      expect(harness.actions.answerPrompt.mock.calls.map(([args]: any) => args)).toEqual([{ questionId: 'q-times', selections: ['wait-16:00 UTC'] }]);
+      expect(harness.actions.answerPrompt.mock.calls.map(([args]: any) => args)).toEqual([{ ...answerIds('times'), selections: ['wait-16:00 UTC'] }]);
     });
   });
 });

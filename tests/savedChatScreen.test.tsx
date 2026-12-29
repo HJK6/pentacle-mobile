@@ -1,8 +1,8 @@
 // A start without a connection as the person sees it: the real Threads tab, front desk chat, stream and saved file.
-import { agent, entry, homeSession, mockDisk, mockKeychain, envelope, open, page, phone, row, said, saidAtHome, threadId, TOKEN } from './helpers/savedThreadsPhone';
+import { agent, entry, home, homeSession, mockDisk, mockKeychain, envelope, open, page, phone, row, said, saidAtHome, threadId, TOKEN } from './helpers/savedThreadsPhone';
 import React from 'react';
 // Without its own cleanup, which waits on timers that this suite replaces.
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react-native/pure';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react-native/pure';
 import { carriesText } from './helpers/carriesText';
 import { flush } from './helpers/outboxTransport';
 
@@ -108,6 +108,30 @@ test('the front desk chat shows its saved messages until its live rows are there
   await act(async () => { jest.advanceTimersByTime(500); await flush(); });
   expect(screen.queryByTestId('saved-chat')).toBeNull();
   expect(carriesText(screen.toJSON(), 'News from Home')).toBe(true);
+});
+
+test('a message that still waits for a connection does not hide the saved chat of the front desk', async () => {
+  // Written in the last run, without a connection.
+  app.end();
+  app = await open([homeSession()], [saidAtHome(1, 'Hello from Home')]);
+  app.socket.close();
+  await flush();
+  void app.stream.sendPentacleMessage({ streamId: home, text: 'Written without a connection' }).catch(() => undefined);
+  void app.stream.sendPentacleMessage({ streamId: home, text: '', attachments: [{ key: 'a'.repeat(64), mime: 'image/png' }] }).catch(() => undefined);
+  await flush();
+  app.end();
+  app = await open();
+  await flush();
+  expect(Object.values(app.stream.getPentacleStreamState().optimisticSends ?? {})).toHaveLength(2);
+  await show('assistant');
+  expect(screen.getByText('Hello from Home')).toBeTruthy();
+  await act(async () => { jest.advanceTimersByTime(2_000); await flush(); });
+  const saved = within(screen.getByTestId('saved-chat'));
+  expect(saved.getByText('Hello from Home')).toBeTruthy();
+  // It stands below the saved ones and says that it waits.
+  expect(saved.getByText('Written without a connection')).toBeTruthy();
+  expect(saved.getByText('Photo')).toBeTruthy();
+  expect(saved.getAllByText('Queued')).toHaveLength(2);
 });
 
 /** Steps that end by themselves: waiting for React's own queue does not end once a live chat has been on screen with replaced timers. */

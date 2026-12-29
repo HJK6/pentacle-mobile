@@ -5,7 +5,7 @@ import type { PentacleTranscriptItem } from 'pentacle-chat-core';
 import { assembleChatRows, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { SummarizedMessage, SummaryScrollContext, useHeldTop, useSummaryScroll, type SummaryScroll } from '../src/components/chat/MessageSummary';
 import type { VoiceTake } from '../src/services/voiceDelivery';
-import { Text } from 'react-native';
+import { StyleSheet, Text } from 'react-native';
 
 const MockNativeMethods = require('react-native/jest/MockNativeMethods').default;
 
@@ -76,6 +76,26 @@ test('opening holds the top of the bubble where it was', () => {
   expect(scroll.shift).toHaveBeenLastCalledWith(400 - 350);
   MockNativeMethods.measureInWindow.mockReset();
   frame.mockRestore();
+});
+
+test('the icon of an opened long message stays above the strip that covers the lower edge of the transcript', () => {
+  const nativeList = { measureInWindow: (done: (x: number, y: number, w: number, h: number) => void) => done(0, 100, 400, 500) };
+  const { result } = renderHook(() => useSummaryScroll({ current: { scrollToOffset: jest.fn(), getNativeScrollRef: () => nativeList } as never },
+    { current: 480 }, { current: false }, 24));
+  // The bubble goes on below the transcript, which ends at 600.
+  MockNativeMethods.measureInWindow.mockImplementation((done: (x: number, y: number, w: number, h: number) => void) => done(0, 300, 300, 1000));
+  render(<SummaryScrollContext.Provider value={result.current.scroll}>
+    <SummarizedMessage rowId="input_1" summaryBubble={<Text>short</Text>} wordsBubble={<Text>long</Text>} />
+  </SummaryScrollContext.Provider>);
+  fireEvent.press(toggle());
+  const lowerEdge = () => 1300 + (StyleSheet.flatten(toggle().props.style).transform?.[0].translateY ?? 0);
+  act(() => result.current.scroll.emit());
+  expect(lowerEdge()).toBe(594);
+  act(() => result.current.scroll.cover(46));
+  expect(lowerEdge()).toBe(548);
+  act(() => result.current.scroll.cover(0));
+  expect(lowerEdge()).toBe(594);
+  MockNativeMethods.measureInWindow.mockReset();
 });
 
 test('expanding a long summary ignores a superseded native measurement', () => {

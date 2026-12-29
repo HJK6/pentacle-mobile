@@ -1,4 +1,5 @@
 import React from 'react';
+import { answerIds } from './fixtures';
 import { Keyboard } from 'react-native';
 import { within } from '@testing-library/react-native';
 import * as Sharing from 'expo-sharing';
@@ -74,7 +75,7 @@ describe('a routine approval takes his own words', () => {
     const send = screen.getByTestId('questions-typed-send');
     expect(send).toHaveTextContent('Send');
     await act(async () => { fireEvent.press(send); fireEvent.press(send); await flush(); });
-    expect(answered()).toEqual([{ questionId: 'q-routine', text: 'Print it tomorrow at 8' }]);
+    expect(answered()).toEqual([{ ...answerIds('routine'), text: 'Print it tomorrow at 8' }]);
   });
   it('clearing text leaves both options available for an answer without a note', async () => {
     await show(fixtureCard('routine'));
@@ -83,7 +84,7 @@ describe('a routine approval takes his own words', () => {
     expect(screen.getByTestId('questions-typed-send')).toBeDisabled();
     await press('questions-option-1');
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-routine', selections: ['start'] }]);
+    expect(answered()).toEqual([{ ...answerIds('routine'), selections: ['start'] }]);
   });
 });
 
@@ -125,7 +126,7 @@ describe('a card picture opens large', () => {
     expect(screen.getByTestId('questions-typed-position')).toHaveTextContent('2 / 2');
     expect(screen.getByTestId('questions-own').props.value).toBe('Use the second mock');
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-routine', text: 'Use the second mock' }]);
+    expect(answered()).toEqual([{ ...answerIds('routine'), text: 'Use the second mock' }]);
   });
   it('does not open while it loads, when it failed, or when it cannot be drawn', async () => {
     harness.blobs.mockImplementation((key: string) => key === sha(1) ? new Promise(() => undefined)

@@ -44,6 +44,8 @@ test('goal hours: left_h, no estimate with open items, nothing when finished or 
   expect(goalHours({ done: 5, total: 8, left_h: 6.2 })).toBe('~6h left');
   expect(goalHours({ done: 5, total: 8, left_h: null })).toBe('no estimate');
   expect(goalHours({ done: 8, total: 8, left_h: null })).toBeNull();
+  expect(goalHours({ done: 1, total: 2, left_h: 1 })).toBe('~1h left');
+  expect(goalHours({ done: 2, total: 2, left_h: 1 })).toBeNull();
   expect(goalHours({ done: 0, total: 0, left_h: null })).toBeNull();
 });
 

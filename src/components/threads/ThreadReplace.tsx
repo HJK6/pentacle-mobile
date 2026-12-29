@@ -10,7 +10,7 @@ import { replaceError, replaceMessage, type ReplaceChoice, type Replacement } fr
 import { Spinner } from '../ArcaneAtoms';
 import { useNewSessionFlow } from '../useNewSessionFlow';
 import { Icon } from './ThreadList';
-import { useCover } from './ThreadMenu';
+import { ThreadMenu, type ThreadMenuProps } from './ThreadMenu';
 
 /** The requests belong to the caller, bound to the agent the thread showed. */
 export type ThreadReplaceActions = {
@@ -21,8 +21,9 @@ export type ThreadReplaceActions = {
 // What was written stays with its thread while the picker is closed.
 const prompts = new Map<string, string>();
 
-export function SwapButton({ threadId, from, replace, onCover }: { threadId: string; from: string; replace: ThreadReplaceActions; onCover: (covered: boolean) => void }) {
-  const { palette: p, name } = useActiveTheme();
+export function ThreadAgentMenu({ threadId, from, replace, ...menu }: ThreadMenuProps & {
+  threadId: string; from: string; replace: ThreadReplaceActions;
+}) {
   const machines = usePentacleStreamSelectorWhen(true, selectMachineStatusList);
   const intent = useMemo(createSpawnIntentKeeper, []);
   const flow = useNewSessionFlow({
@@ -36,17 +37,8 @@ export function SwapButton({ threadId, from, replace, onCover }: { threadId: str
         prompts.delete(threadId);
       } },
   });
-  useCover(flow.visible, onCover);
-  const disabled = !replace.canStart || !flow.canStart;
-  return <>
-    <Pressable testID="thread-swap-button" accessibilityRole="button" accessibilityLabel="Swap model" disabled={disabled}
-      accessibilityState={{ disabled }} onPress={flow.start} style={[styles.target, disabled && styles.off]}>
-      <View style={[styles.button, name === 'cosmic' ? styles.cut : styles.round, { backgroundColor: p.greenWash }]}>
-        <Icon d="M19 5v5h-5M18.4 15a7 7 0 1 1-.5-7.2L19 10" size={18} color={p.dim} />
-      </View>
-    </Pressable>
-    {flow.modal}
-  </>;
+  return <ThreadMenu {...menu} change={{ start: flow.start, disabled: !replace.canStart || !flow.canStart,
+    visible: flow.visible, modal: flow.modal }} />;
 }
 
 const clock = (seconds: number) => {
@@ -99,8 +91,7 @@ export const ComposerStatusRow = React.createContext<React.ReactNode>(null);
 export const WaitingForAgent = React.createContext<{ name: string; requests: ReadonlySet<string> } | null>(null);
 
 const styles = StyleSheet.create({
-  target: { minHeight: 44, justifyContent: 'center' }, button: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  cut: { borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, round: { borderRadius: 12 }, off: { opacity: 0.45 },
+  off: { opacity: 0.45 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 9, minHeight: 16, paddingHorizontal: 4 },
   starting: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 12, lineHeight: 16, letterSpacing: 1, fontVariant: ['tabular-nums'] },
   words: { flexShrink: 1, fontFamily: Fonts.rajdhani.medium, fontSize: 14, lineHeight: 17 }, again: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 11.5 },

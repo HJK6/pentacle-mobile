@@ -59,7 +59,7 @@ const EXPECTED_PINS = {
   'test/e2e/tests/test_recorder_preflight.py': '95da63e90801690788916275d3931a0ba4f25ffbb27bbe4d27d460e29b3c9950',
   'test/e2e/tests/test_run_scenario.py': '2360fa83cf9a1ca7572d3e2081d508ad21be81e0d231e2ef27d51367b9006b42',
   'test/e2e/tools/_mock_operator_auth.py': 'fc15d471c0f05d0a5638c2d3841e798e7ca4489e0e9b8fead1098836fa18170e',
-  'test/e2e/tools/mock_v2_daemon.py': '6d2b5deb59fb283cad2dd3897868776691f7f282c638068a3c4301f7df618a95',
+  'test/e2e/tools/mock_v2_daemon.py': '88bf886599287a837bd26b846d026c0a240d907be63cd7758f68cf0fab686ed1',
   'test/e2e/tools/plan_question_fixture.py': '0a6848121f84163b733958e7e056f6292850060f48e675ec95d151523e382b37',
   'test/e2e/wire_contract_validator.py': 'a18c7e6d83a6a96d9434b7632636ebf0c330240245d2eb248db0888e0f4ffeda',
   'test/fixtures/testtime-stub.cjs': '88375dc2a42f19c7ecf727c51d00e079fe41a4a51a84f08873761988d93f90e4',

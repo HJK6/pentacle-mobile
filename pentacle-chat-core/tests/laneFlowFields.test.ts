@@ -92,3 +92,18 @@ test("absent stays absent, explicit null stays null, malformed optional fields d
     { spec_id: "s" },
   );
 });
+test("seats without a count stay unknown, and check results and waivers survive or stay absent", () => {
+  const member = (extra: object) =>
+    normalizeWorkLanesInventory({
+      lanes: [{ ...base, members: [{ spec_id: "s", ...extra }] }],
+    })!.lanes[0].members![0];
+  assert.equal(member({ seats: [], seats_total: 0 }).seats_total, 0);
+  assert.equal(member({ seats: [] }).seats_total, undefined);
+  const checks = { passed: 2, waived: 1, tracked: 0, parked: 0, open: 0 };
+  assert.deepEqual(member({ checks }).checks, checks);
+  for (const bad of [null, [], { ...checks, open: -1 }, { passed: 2 }]) assert.deepEqual(member({ checks: bad }), { spec_id: "s" });
+  assert.equal(member({ criteria: [], acceptance_error: "repeated" }).acceptance_error, "repeated");
+  for (const bad of [null, 1, ""]) assert.deepEqual(member({ acceptance_error: bad }), { spec_id: "s" });
+  const recent = [{ at: "2026-01-02T00:00:00Z", spec_id: "s", kind: "checks", count: 0, waived: 1 }];
+  assert.deepEqual(member({ recent }).recent, recent);
+});

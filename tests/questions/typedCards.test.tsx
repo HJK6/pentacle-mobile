@@ -2,7 +2,7 @@ import React from 'react';
 import { Dimensions, StyleSheet, View } from 'react-native';
 import { within } from '@testing-library/react-native';
 import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
-import { durableQuestion, SESSION_B } from './fixtures';
+import { answerIds, durableQuestion, SESSION_B } from './fixtures';
 import {
   act, checked, deckOf, fireEvent, fixtureCard, flush, harness, inOrder, joined, notificationFor, notify, press, render, resetHarness, screen, texts,
 } from './typedHarness';
@@ -111,7 +111,7 @@ describe('options', () => {
   it('sends a pristine recommendation with one press of Send on that card', async () => {
     open('spend');
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-spend', selections: ['approve'] }]);
+    expect(answered()).toEqual([{ ...answerIds('spend'), selections: ['approve'] }]);
   });
   it('starts a check card unselected with Send disabled', () => {
     open('check');
@@ -124,7 +124,7 @@ describe('options', () => {
     expect(checked('questions-option-1')).toBe(false);
     expect(screen.getByTestId('questions-own').props.placeholder).toBe('Or type your answer…');
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-spend', text: 'Buy it, but the .com' }]);
+    expect(answered()).toEqual([{ ...answerIds('spend'), text: 'Buy it, but the .com' }]);
   });
   it('keeps an explicit option while editing a note and submits both once', async () => {
     open('send');
@@ -134,7 +134,7 @@ describe('options', () => {
     const selected = checked('questions-option-2');
     await press('questions-typed-send');
     expect({ selected, frames: answered() }).toEqual({
-      selected: true, frames: [{ questionId: 'q-send', selections: ['new_only'], text: 'after review' }],
+      selected: true, frames: [{ ...answerIds('send'), selections: ['new_only'], text: 'after review' }],
     });
   });
   it('picking an option after typing keeps the text as a note', async () => {
@@ -144,7 +144,7 @@ describe('options', () => {
     expect(screen.getByTestId('questions-own').props.value).toBe('and cc Matt');
     expect(screen.getByTestId('questions-own').props.placeholder).toBe('Add a note…');
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-send', selections: ['new_only'], text: 'and cc Matt' }]);
+    expect(answered()).toEqual([{ ...answerIds('send'), selections: ['new_only'], text: 'and cc Matt' }]);
   });
   it('shows grouped options as one row with chips, the recommended chip selected first', async () => {
     open('permission');
@@ -154,7 +154,7 @@ describe('options', () => {
     fireEvent.press(screen.getByTestId('questions-chip-2'));
     expect(checked('questions-chip-2')).toBe(true);
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-permission', selections: ['read_always'] }]);
+    expect(answered()).toEqual([{ ...answerIds('permission'), selections: ['read_always'] }]);
   });
   it('bounds the number stepper and sends the number with its unit', async () => {
     open('limit');
@@ -167,7 +167,7 @@ describe('options', () => {
     fireEvent.changeText(screen.getByTestId('questions-own'), 'until Friday');
     expect(checked('questions-option-3')).toBe(true);
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-limit', selections: ['other_cap'], text: '100%\nuntil Friday' }]);
+    expect(answered()).toEqual([{ ...answerIds('limit'), selections: ['other_cap'], text: '100%\nuntil Friday' }]);
   });
   it('shows picture options as tiles with the picked one larger', async () => {
     open('decision-pictures');
@@ -175,7 +175,7 @@ describe('options', () => {
     fireEvent.press(screen.getByTestId('questions-option-3'));
     expect(joined()).toContain('Compact one bar, shown larger');
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-decision-pictures', selections: ['compact'] }]);
+    expect(answered()).toEqual([{ ...answerIds('decision-pictures'), selections: ['compact'] }]);
   });
   it('leaves a card answerable when its pictures fail to load', async () => {
     harness.blobs.mockRejectedValue(new Error('no blob'));
@@ -184,7 +184,7 @@ describe('options', () => {
     expect(screen.getAllByText('Picture unavailable').length).toBeGreaterThan(0);
     fireEvent.press(screen.getByTestId('questions-option-2'));
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-decision-pictures', selections: ['steps_bars'] }]);
+    expect(answered()).toEqual([{ ...answerIds('decision-pictures'), selections: ['steps_bars'] }]);
   });
   it('draws the placeholder when a returned picture cannot be decoded', async () => {
     harness.blobs.mockResolvedValue({ content_b64: 'bm90IGFuIGltYWdl' });
@@ -198,7 +198,7 @@ describe('options', () => {
     expect(screen.getAllByText('Picture unavailable').length).toBeGreaterThan(0);
     fireEvent.press(screen.getByTestId('questions-option-2'));
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-decision-pictures', selections: ['steps_bars'] }]);
+    expect(answered()).toEqual([{ ...answerIds('decision-pictures'), selections: ['steps_bars'] }]);
   });
 });
 
@@ -213,13 +213,13 @@ describe('footers', () => {
     expect(checked(`questions-option-${index}`)).toBe(true);
     expect(answered()).toEqual([]);
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: `q-${id}`, selections: [value], text: 'only after review' }]);
+    expect(answered()).toEqual([{ ...answerIds(id), selections: [value], text: 'only after review' }]);
   });
   it.each(['routine', 'action', 'action-code', 'input'])('%s: text alone sends no choice', async id => {
     open(id);
     fireEvent.changeText(screen.getByTestId('questions-own'), 'Please wait');
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: `q-${id}`, text: 'Please wait' }]);
+    expect(answered()).toEqual([{ ...answerIds(id), text: 'Please wait' }]);
   });
   it('changes, clears and reselects the choice without losing the words', async () => {
     open('routine');
@@ -233,7 +233,7 @@ describe('footers', () => {
     await press('questions-option-1');
     fireEvent.changeText(screen.getByTestId('questions-own'), '');
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-routine', selections: ['start'] }]);
+    expect(answered()).toEqual([{ ...answerIds('routine'), selections: ['start'] }]);
   });
   it('keeps multiple choices in option order through edits and deselection', async () => {
     const source = fixtureCard('decision-pictures');
@@ -248,7 +248,7 @@ describe('footers', () => {
     await press('questions-option-1');
     fireEvent.changeText(screen.getByTestId('questions-own'), 'compare these');
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-decision-pictures', selections: ['steps_bars', 'compact'], text: 'compare these' }]);
+    expect(answered()).toEqual([{ ...answerIds('decision-pictures'), selections: ['steps_bars', 'compact'], text: 'compare these' }]);
   });
   it('keeps the code in its own send path with no Later, option or note', async () => {
     open('action-code');
@@ -260,7 +260,7 @@ describe('footers', () => {
     expect(screen.getByTestId('questions-own').props.editable).toBe(false);
     expect(screen.getByTestId('questions-typed-send')).toHaveTextContent('Send code');
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-action-code', text: 'ZX-9942' }]);
+    expect(answered()).toEqual([{ ...answerIds('action-code'), text: 'ZX-9942' }]);
   });
   it('keeps the separate reply available when a code is cleared', async () => {
     open('action-code');
@@ -270,7 +270,7 @@ describe('footers', () => {
     expect(screen.getByTestId('questions-code').props.editable).toBe(false);
     await press('questions-option-1');
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-action-code', selections: ['no_code'], text: 'try later' }]);
+    expect(answered()).toEqual([{ ...answerIds('action-code'), selections: ['no_code'], text: 'try later' }]);
   });
   it('action with a number input: the unit goes with the value', async () => {
     const source = fixtureCard('action-code');
@@ -281,7 +281,7 @@ describe('footers', () => {
     fireEvent.changeText(screen.getByTestId('questions-input'), '8');
     await press('questions-unit-in');
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-action-code', text: '8 in' }]);
+    expect(answered()).toEqual([{ ...answerIds('action-code'), text: '8 in' }]);
   });
   it('input: the button repeats the value and unit, and a note goes on a second line', async () => {
     open('input');
@@ -292,7 +292,7 @@ describe('footers', () => {
     expect(screen.getByTestId('questions-typed-send')).toHaveTextContent('Send 8 in');
     fireEvent.changeText(screen.getByTestId('questions-own'), 'from the drill bit');
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-input', text: '8 in\nfrom the drill bit' }]);
+    expect(answered()).toEqual([{ ...answerIds('input'), text: '8 in\nfrom the drill bit' }]);
   });
   it('Skip sends the existing skip answer for the card', async () => {
     deckOf([notificationFor(fixtureCard('spend'), { allow_custom: true })]);
@@ -300,7 +300,7 @@ describe('footers', () => {
     await press('questions-option-2');
     fireEvent.changeText(screen.getByTestId('questions-own'), 'leave this here');
     await press('questions-skip');
-    expect(answered()).toEqual([{ questionId: 'q-spend', text: 'Skipped by operator' }]);
+    expect(answered()).toEqual([{ ...answerIds('spend'), text: 'Skipped by operator' }]);
   });
 });
 
@@ -357,7 +357,7 @@ describe('one Send, one question', () => {
     await press('questions-next');
     fireEvent.press(screen.getByTestId('questions-option-2'));
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-check', selections: ['no'] }]);
+    expect(answered()).toEqual([{ ...answerIds('check'), selections: ['no'] }]);
     expect(harness.actions.beginOptimisticQuestionAnswer).toHaveBeenCalledTimes(1);
   });
   it('a typed card never rides along with a generic send-all', async () => {
@@ -367,7 +367,7 @@ describe('one Send, one question', () => {
     await press('questions-next');
     fireEvent.press(screen.getByTestId('questions-option-1'));
     await press('questions-submit');
-    expect(answered()).toEqual([{ questionId: 'q-plain', selections: ['yes'] }]);
+    expect(answered()).toEqual([{ ...answerIds('plain'), selections: ['yes'] }]);
   });
 });
 
@@ -381,7 +381,7 @@ describe('a question without a readable card', () => {
     expect(screen.getByTestId('questions-counter')).toHaveTextContent('QUESTION 1 / 1');
     fireEvent.press(screen.getByTestId('questions-option-1'));
     await press('questions-submit');
-    expect(answered()).toEqual([{ questionId: 'q-spend', selections: ['approve'] }]);
+    expect(answered()).toEqual([{ ...answerIds('spend'), selections: ['approve'] }]);
   });
   it('shows today’s card when the question has no card at all', () => {
     const source = fixtureCard('spend');
@@ -508,7 +508,7 @@ describe('an action card whose recommended option is not the first', () => {
     expect(checked('questions-option-2')).toBe(false);
     await press('questions-option-1');
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-action', selections: ['done'], text: 'for ten minutes' }]);
+    expect(answered()).toEqual([{ ...answerIds('action'), selections: ['done'], text: 'for ten minutes' }]);
   });
   it('shows an entry on the option and sends its number only when picked', async () => {
     const source = fixtureCard('action');
@@ -519,6 +519,6 @@ describe('an action card whose recommended option is not the first', () => {
     expect(screen.getByTestId('questions-typed-send')).toBeDisabled();
     await press('questions-option-1');
     await press('questions-typed-send');
-    expect(answered()).toEqual([{ questionId: 'q-action', selections: ['done'], text: '5min' }]);
+    expect(answered()).toEqual([{ ...answerIds('action'), selections: ['done'], text: '5min' }]);
   });
 });

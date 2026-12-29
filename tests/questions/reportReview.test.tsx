@@ -1,4 +1,5 @@
 import React from 'react';
+import { answerIds } from './fixtures';
 import { cosmic, getActiveTheme, light, setActiveTheme } from '../../constants/themes';
 import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
 import { cards } from '../fixtures/typed_cards_report_v1.json';
@@ -87,7 +88,7 @@ async function open(lane = false) {
 const change = (text: string) => fireEvent.changeText(screen.getByTestId('report-review-field'), text);
 function expectAnswer(selection: string, text?: string) {
   const args = { selections: [selection], ...(text ? { text } : {}) };
-  expect(harness.actions.answerPrompt.mock.calls).toEqual([[{ questionId: 'q-review-report', ...args }]]);
+  expect(harness.actions.answerPrompt.mock.calls).toEqual([[{ ...answerIds('review-report'), ...args }]]);
   const { questionId, ...answer } = harness.actions.answerPrompt.mock.calls[0][0];
   expect(buildDaemonQuestionAnswer({ request_id: 'r', question_id: questionId, ...answer })).toEqual({
     type: 'prompt.answer', request_id: 'r', question_id: 'q-review-report', ...args,

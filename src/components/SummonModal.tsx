@@ -209,8 +209,8 @@ export default function SummonModal({
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={[styles.sheet, replace && styles.replaceSheet]} onPress={(event) => event?.stopPropagation?.()}>
+      <Pressable accessible={false} style={styles.backdrop} onPress={onClose} onAccessibilityEscape={onClose}>
+        <Pressable accessible={false} style={[styles.sheet, replace && styles.replaceSheet]} onPress={(event) => event?.stopPropagation?.()}>
           <View style={styles.handle} />
           <Text style={styles.title}>{replace ? 'Swap model' : selected ? 'Configure agent' : 'Summon'}</Text>
 
@@ -224,6 +224,9 @@ export default function SummonModal({
                   <Pressable
                     key={machine.host}
                     testID={`summon-machine-${machine.host}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={machine.title}
+                    accessibilityState={{ disabled: !enabled }}
                     disabled={!enabled}
                     onPress={() => {
                       if (!machine) return;
@@ -259,6 +262,7 @@ export default function SummonModal({
                   key={candidate}
                   testID={`summon-provider-${candidate}`}
                   accessibilityRole="radio"
+                  accessibilityLabel={providerDisplayName(candidate, candidate)}
                   accessibilityState={{ selected: provider === candidate, disabled: pending }}
                   disabled={pending}
                   style={[styles.providerRow, providers.length > 2 && styles.providerRowStacked, provider === candidate && styles.choiceSelected]}

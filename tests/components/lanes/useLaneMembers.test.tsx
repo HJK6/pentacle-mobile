@@ -53,3 +53,15 @@ test('newer observations still replace details and explicit empty or null fields
   const fresh = currentMember(detail, { ...opening, obs_rev: 2 }, opening);
   expect(fresh.external).toBeUndefined(); expect(fresh.latest_event).toBeUndefined();
 });
+
+test('check results stay with the rows they were read with', () => {
+  const { currentMember } = require('../../../src/components/lanes/useLaneMembers');
+  const opening = { spec_id: 'spec_sample', obs_rev: 2, source_changed_at: '2026-11-01T00:00:00Z', ac_checked: 1, ac_total: 2 };
+  const detail = { ...opening, criteria: [{ title: 'a', disposition: 'done' }, { title: 'b', disposition: 'open' }], checks: { passed: 1, waived: 0, tracked: 0, parked: 0, open: 1 } };
+  const merged = currentMember(detail, { ...opening, seats: [] }, opening);
+  expect([merged.criteria, merged.checks]).toEqual([detail.criteria, detail.checks]);
+  const unread = { ...opening, criteria: [], acceptance_error: 'repeated' };
+  expect(currentMember(unread, { ...opening, seats: [] }, opening).acceptance_error).toBe('repeated');
+  const newer = currentMember(detail, { ...opening, obs_rev: 3, ac_checked: 2 }, opening);
+  expect([newer.ac_checked, newer.criteria, newer.checks]).toEqual([2, undefined, undefined]);
+});

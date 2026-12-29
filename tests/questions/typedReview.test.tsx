@@ -1,4 +1,5 @@
 import React from 'react';
+import { answerIds } from './fixtures';
 import type { MobileQuestionDraft } from '../../src/components/MobileQuestions';
 import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
 import ReviewCard, { resetReviewIndexForTests, swipeStep } from '../../src/components/questions/typed/ReviewCard';
@@ -148,7 +149,7 @@ describe('answers', () => {
   it('Approve sends the option alone', async () => {
     deckWith(reviewCard());
     await press('questions-review-approve');
-    expect(answered()).toEqual([{ questionId: 'q-review', selections: ['approve'] }]);
+    expect(answered()).toEqual([{ ...answerIds('review'), selections: ['approve'] }]);
   });
   it('sends a choice with a note only when both were explicit and does not claim approval', async () => {
     deckWith(reviewCard());
@@ -158,7 +159,7 @@ describe('answers', () => {
     fireEvent.changeText(screen.getByTestId('questions-feedback-input'), 'after editing the heading');
     expect(answered()).toEqual([]);
     await press('questions-feedback-send');
-    expect(answered()).toEqual([{ questionId: 'q-review', selections: ['approve'], text: 'after editing the heading' }]);
+    expect(answered()).toEqual([{ ...answerIds('review'), selections: ['approve'], text: 'after editing the heading' }]);
     expect(joined()).not.toContain('Approved');
   });
   it('Send feedback is disabled while the box is empty and sends the text alone', async () => {
@@ -170,7 +171,7 @@ describe('answers', () => {
     expect(screen.getByTestId('questions-feedback-send').props.accessibilityState.disabled).toBe(true);
     fireEvent.changeText(screen.getByTestId('questions-feedback-input'), 'Hide Price to beat.');
     await press('questions-feedback-send');
-    expect(answered()).toEqual([{ questionId: 'q-review', text: 'Hide Price to beat.' }]);
+    expect(answered()).toEqual([{ ...answerIds('review'), text: 'Hide Price to beat.' }]);
   });
   it('swaps the change list and note for the feedback box, and Cancel brings them back', async () => {
     deckWith(reviewCard());

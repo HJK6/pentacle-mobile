@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { ThreadBrowser, type ThreadView } from '../src/components/threads/ThreadBrowser';
 import { createThreadListPosition } from '../src/services/threadViewModels';
 import { getActiveTheme, setActiveTheme } from '../constants/themes';
-import { StyleSheet } from 'react-native';
+import { ScrollView, StyleSheet } from 'react-native';
 
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
 jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
@@ -351,7 +351,7 @@ describe('the thread header', () => {
   test('names the lane, the model and the effort of the verified lead, and not the open state', async () => {
     const { tree, view } = pane({});
     await screen.findByLabelText('Message input');
-    expect(meta()).toBe('Projects · Fable 5.2 · high');
+    expect(meta()).toBe('Fable 5.2 · high · Projects');
     expect(screen.queryByText(/open/i)).toBeNull();
     // A dropped connection leaves the conversation, but the lead is no longer verified.
     view.rerender(tree(null));
@@ -363,7 +363,12 @@ describe('the thread header', () => {
   test('names a state other than open', async () => {
     pane({ state: 'parked' });
     await screen.findByLabelText('Message input');
-    expect(meta()).toBe('Projects · Parked · Fable 5.2 · high');
+    expect(meta()).toBe('Fable 5.2 · high · Projects · Parked');
+    const line = screen.getByTestId('thread-header-meta');
+    expect(line.props.accessibilityLabel).toBe(meta());
+    const lane = screen.getByText(' · Projects');
+    expect(lane.props.numberOfLines).toBe(1);
+    expect(lane).toHaveStyle({ flexShrink: 1 });
   });
 
   test.each([
@@ -671,6 +676,37 @@ describe('the filter and order line', () => {
     fireEvent.press(screen.getByTestId('thread-list-lane'));
     fireEvent.press(screen.getByTestId('thread-lane-choice-home'));
     expect(texts()).toEqual(['New', 'Moved a slow song.', '1h']);
+  });
+
+  test('refresh during a pull never feeds the pull back to the list or restores it after Back', () => {
+    const position = createThreadListPosition();
+    const view = render(<ThreadBrowser threads={rows} listPosition={position} />);
+    const list = () => screen.getByTestId('thread-list-scroll');
+    for (const y of [40, -220]) {
+      fireEvent.scroll(list(), { nativeEvent: { contentOffset: { x: 0, y } } });
+      view.rerender(<ThreadBrowser threads={[...rows]} listPosition={position} />);
+      expect(list().props.contentOffset.y).toBe(0);
+    }
+    fireEvent.press(screen.getByLabelText('Open New'));
+    fireEvent.press(screen.getByLabelText('Back to threads'));
+    expect(list().props.contentOffset.y).toBe(0);
+  });
+
+  test('a shorter list limits the saved place when it returns and on the next pull', () => {
+    const position = { ...createThreadListPosition(), offset: 540 };
+    render(<ThreadBrowser threads={rows} listPosition={position} />);
+    const list = screen.getByTestId('thread-list-scroll');
+    const scroll = jest.spyOn(ScrollView.prototype, 'scrollTo').mockImplementation(() => {});
+    try {
+      fireEvent(list, 'layout', { nativeEvent: { layout: { height: 320 } } });
+      fireEvent(list, 'contentSizeChange', 390, 400);
+      expect(scroll).toHaveBeenCalledWith({ y: 80, animated: false });
+      fireEvent.scroll(list, { nativeEvent: { contentOffset: { x: 0, y: 240 } } });
+      expect(position.offset).toBe(80);
+      fireEvent(list, 'contentSizeChange', 390, 216);
+      expect(scroll).toHaveBeenLastCalledWith({ y: 0, animated: false });
+      expect(position.offset).toBe(0);
+    } finally { scroll.mockRestore(); }
   });
 
   test('the lane, the order and the place last through a visit to a thread and a new mount', () => {

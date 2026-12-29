@@ -78,12 +78,25 @@ bar. Older servers can still send a valid wait on a blocked item. An attached
 lead does not change an active wait. The item shows the full UTC review time
 and the full next check when the compact line is absent.
 
-For other items, a `lead_seat` shows **In progress**. With no lead seat, its stored
-stage supplies the label. An `in_progress` item shows **Ready**, while
-`ready_for_dev` shows **Ready for dev**. The other stage labels are **Backlog**,
-**Analysis**, **Needs QA**, **Blocked**, **Done** and **Deprecated**.
-**Working now** reflects current activity, and **Waiting on you** marks an
-open question.
+For other items the stored stage supplies the label, with or without a lead:
+**Backlog**, **Analysis**, **Ready for dev**, **In progress**, **Needs QA**,
+**Blocked**, **Done** or **Deprecated**. An item in progress or in QA sits under
+In progress, never under Not started. **Working now** reflects current activity
+on top of that, and **Waiting on you** marks an open question. **No agent
+assigned** appears on an item in progress only when the server counted its open
+seats and found none. Finished and dropped items show no hours left.
+
+The bar on an item's page counts every acceptance check. **Resolved** means
+passed or waived. The line below it names the results, and the list is sorted
+the same way: checks left, tracked, parked, waived and, folded, passed. A
+finished item with open checks says how many are **unverified**. Results are
+named only when the server's counts agree with the total and the listed rows.
+Otherwise there is no bar, only the number of checks. The rows stand without
+counts, and a line says that the list is loading, incomplete, out of date or not
+confirmed. An item with two checklists has no bar either: the page says that its
+checks cannot be read, and why. An older server may count an open
+check as done: the activity then only says **Checklist updated**, and the short
+bar in a goal's list shows that server's own count.
 
 The map draws every non-parked lane or its project; parked lanes stay in the
 Parked lanes fold. A project takes one map place and one list entry, with its
@@ -118,10 +131,13 @@ and map height stay fixed. Motion follows the circle over 460 ms, or jumps when
 Reduce Motion is enabled. A project lane keeps its project title in the lane
 header, and parked lanes stay in Parked without a project heading.
 
-Opening, switching or closing a project moves only the ring it stands on; every
-place on the other ring stays where the closed map has it. On a map 440 wide
-the outer ring stays whole while an inner project is open: nothing on it hides,
-fades or moves. Only on a narrower map does an outer place that an opened inner
+Opening, switching or closing a project moves only its own ring. On a map 440
+points wide, the map measures the native text lines. Only crossing captions can
+turn the inner ring. It uses the smallest clear turn up to 45 degrees, or the
+least overlap within that range. The project heading stays visible.
+If a quiet outer name still crosses another label, it disappears until the
+project closes. Its button stays in place with its accessible name and action.
+Only on a narrower map does an outer place that an opened inner
 project's names would cover fade where it stands, and it cannot be pressed or
 reached by accessibility until that project closes. An opened inner
 ring holds at most eight entries. The map ends each move itself: by the

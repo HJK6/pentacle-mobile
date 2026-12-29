@@ -206,7 +206,8 @@ toggles it when the pending count is positive. At zero the button does nothing.
 Ordinary agent chats use the in-chat question button. Registered and saved threads
 embed the verified questions for that thread without a question button.
 
-The vertical dots to the right of Status in an open thread offer Rename and Delete.
+The vertical dots beside the Status checklist open Thread options. The sheet lists
+Change agent, Rename and Delete in that order when available.
 Rename uses `thread.rename`. Delete sends `thread.archive.v1` with the revision and
 agent of a fresh `thread.show`, after checking that the agent is still the one shown
 when the person asked. The service finishes the thread, keeps its history and closes
@@ -214,9 +215,9 @@ the agent only if it has no other work. Delete is left out unless the thread
 advertises `archive_protocol: "thread_archive_v1"`. After a lost answer, Delete reads
 the thread again. It repeats the same request while the thread is unchanged, and a
 thread that was reopened since gets a new one. A secret shown in the conversation
-hides while the menu, the new name or the question is open, as it does behind Status.
+hides while the menu, picker, new name or question is open, as it does behind Status.
 
-Swap model stands before Status. It opens the machine grid and the agent sheet with an
+Change agent opens the Swap model picker with the machine grid and an
 optional prompt and sends one `thread.replace.v1`. The phone then only shows what
 `thread.show` reports, every two seconds while the change runs. Its row takes the place
 of Working above the composer and counts from the service's start time. Messages sent

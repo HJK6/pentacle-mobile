@@ -37,6 +37,10 @@ export function session(streamId: string, title: string, overrides: Record<strin
 
 const option = (label: string, value: string) => ({ label, value });
 
+export function answerIds(notificationId: string, optimisticId = 'optimistic') {
+  return { questionId: `q-${notificationId}`, notificationId, optimisticId };
+}
+
 export function durableQuestion(streamId: string, notificationId: string, overrides: Record<string, unknown> = {}) {
   return {
     notification_id: notificationId,

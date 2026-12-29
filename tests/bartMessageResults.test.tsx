@@ -1,5 +1,5 @@
 // What became of a message to the front desk chat after the service accepted it. The service names
-// the newest inputs that failed or stay unconfirmed in its working state, and nothing else does.
+// the newest inputs that are queued, failed or unconfirmed in its working state, and nothing else does.
 import React from 'react';
 import * as ReactNative from 'react-native';
 import { act, render } from '@testing-library/react-native';
@@ -71,10 +71,10 @@ function start() {
   const slice = (stream_id = chat) => stream.selectStreamSlice(stream.getPentacleStreamState(), stream_id, { visibleCount: 80 });
   const row = (text: string, stream_id = chat) => slice(stream_id).detail!.transcriptItems.find(item => item.isUser && item.text === text)!;
   const shown = (text: string, stream_id = chat) => {
-    const view = render(<TranscriptRow item={row(text, stream_id)} chrome={hostChrome('hosta')} onRetry={jest.fn()} onDiscard={jest.fn()} />);
+    const view = render(<TranscriptRow item={row(text, stream_id)} chrome={hostChrome('hosta')} onRetry={jest.fn()} onDiscard={jest.fn()} onSendNow={jest.fn()} />);
     const words = view.UNSAFE_getAllByType(ReactNative.Text).map(node => node.props.children).filter(child => typeof child === 'string');
     const labels = ['Could not get a reply', 'Delivery unconfirmed', 'Failed sending', 'Canceled', 'Queued', 'Sending', 'Sent'].filter(label => words.includes(label));
-    const controls = ['Retry sending', 'Cancel and delete'].filter(label => view.queryByLabelText(label));
+    const controls = ['Retry sending', 'Cancel and delete', 'Send now'].filter(label => view.queryByLabelText(label));
     view.unmount();
     return [...labels, ...controls];
   };
@@ -89,6 +89,27 @@ function start() {
 test('the phone asks for the results', () => {
   const { live } = start();
   expect(live().frames('hello')[0].capabilities.assistant_input_results_v1).toBe(true);
+});
+
+test('a message waiting at the desk stays Queued without actions until delivery, including reconnect', () => {
+  const { says, typed, shown, results, reconnect } = start();
+  says('from elsewhere', 'other');
+  const id = typed('from here');
+  const held = { [id]: 'queued', other: 'queued' };
+  results(held);
+  expect(shown('from here')).toEqual(['Queued']);
+  expect(shown('from elsewhere')).toEqual(['Queued']);
+  // Keep the connection live as the wait passes ten minutes.
+  for (let elapsed = 0; elapsed < 600; elapsed += 5) {
+    jest.advanceTimersByTime(5000);
+    results(held);
+  }
+  expect(shown('from here')).toEqual(['Queued']);
+  reconnect({ [chat]: working(held) });
+  expect(shown('from here')).toEqual(['Queued']);
+  results({});
+  expect(shown('from here')).toEqual(['Sent']);
+  expect(shown('from elsewhere')).toEqual([]);
 });
 
 test('a failed message loses Sent and says so, an unconfirmed one keeps it, and neither offers a retry', () => {

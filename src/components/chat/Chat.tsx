@@ -123,11 +123,7 @@ import { refreshDashboardCatalog, useInAppDashboard } from '../../../src/feature
 import { designDashboardHref } from '../../../src/features/dashboards/designEmbed';
 import { createImageGallery, type ImageGallery } from '../../../src/services/imageGallery';
 import ReportViewerModal from '../../../src/components/ReportViewerModal';
-import {
-  listReports,
-  reportUnreadCount as getReportUnreadCount,
-  useSessionReports,
-} from '../../../src/services/pentacleAssets';
+import { listReports } from '../../../src/services/pentacleAssets';
 import {
   pickImagesFromLibrary,
   pickImageFromFiles,
@@ -1326,8 +1322,6 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const [historyBackfillReadyKey, setHistoryBackfillReadyKey] = useState('');
   const [showToolActions] = useUserPreference('showToolActions');
   const [showTurnDuration] = useUserPreference('showTurnDuration');
-  const sessionReports = useSessionReports(streamId);
-  const reportUnread = getReportUnreadCount(streamId);
   const reportsDeepLinkConsumedRef = useRef(false);
 
   useEffect(() => {
@@ -2342,10 +2336,15 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => { leaveQuote(); return true; });
     return () => sub.remove();
   }, [quoteJump, labels, isFocused, leaveQuote, showOrigins, transcriptData]);
+  // The message of a link into this chat, until the list stands there.
+  const [linkTarget, setLinkTarget] = useState<QuoteTarget>();
   const links = useMemo(() => ({
     labels, reply:address.select,
     open: (threadId: string) => openExistingThread(threadId, router.push),
-    quote: (parent: Quote, id: string) => setQuoteJump({parent, id, offset:transcriptScrollOffsetRef.current, following:isAtBottomRef.current}),
+    quote: (parent: Quote, id: string) => {
+      setLinkTarget(undefined);
+      setQuoteJump({parent, id, offset:transcriptScrollOffsetRef.current, following:isAtBottomRef.current});
+    },
   }), [labels, router, address.select, isAtBottomRef]);
   const homeAnchor = quoteJump?.parent.messageId ?? (streamId === ASSISTANT_STREAM_ID && session?.capabilities?.protected_home_v1 === true
     && typeof params.homeMessageId === 'string' ? params.homeMessageId : undefined);
@@ -2397,7 +2396,9 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         progress.settled = true;
         setAtBottom(false);
         reader.set('walk', false);
-        transcriptRef.current.scrollToIndex({ index, viewPosition: 0.5, animated: false });
+        const done = () => setLinkTarget(current => current === target ? undefined : current);
+        const target: QuoteTarget = { id: transcriptData[index].id, landed: done, unavailable: done };
+        setLinkTarget(target);
       });
       return () => cancelAnimationFrame(frame);
     }
@@ -3131,6 +3132,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     if (!isFocused) {
       setTranscriptReady(false);
       setLoadingEarlier(false);
+      setLinkTarget(undefined);
       linkReturn.away = !isAtBottomRef.current && linkReturn.offset > NEAR_BOTTOM_OFFSET;
       linkReturn.anchor = linkReturn.away ? transcriptVisibleAnchorRef.current ?? linkReturn.partial : null;
       if (linkReturn.away) setAtBottom(false);
@@ -3640,37 +3642,23 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         <Pressable
           testID="session-header-menu-button"
           style={styles.headerMoreButton}
-          onPress={() => {
-            setMenuVisible(true);
-            void listReports(streamId).catch(() => undefined);
-          }}
+          onPress={() => setMenuVisible(true)}
           hitSlop={10}
           accessibilityLabel="Chat options"
           accessibilityRole="button"
         >
           <Text {...NON_SELECTABLE_TEXT} style={styles.headerMoreGlyph}>⋯</Text>
-          {reportUnread > 0 ? (
-            <View testID="session-report-unread-badge" style={styles.headerReportBadge}>
-              <Text {...NON_SELECTABLE_TEXT} style={styles.headerReportBadgeText}>{reportUnread}</Text>
-            </View>
-          ) : null}
         </Pressable>
       </View>}
       <ChatActionSheet
         visible={menuVisible}
         title={currentTitle}
-        reportCount={sessionReports.length}
-        reportUnreadCount={reportUnread}
         onSelectText={() => {
           setMenuVisible(false);
           setSelectionOverlayOpen(true);
         }}
-        onReports={() => {
-          setMenuVisible(false);
-          setReportsVisible(true);
-        }}
-          onRename={threadManagementProtected ? undefined : openRename}
-          onDelete={threadManagementProtected ? undefined : handleDelete}
+        onRename={threadManagementProtected ? undefined : openRename}
+        onDelete={threadManagementProtected ? undefined : handleDelete}
         onClose={() => setMenuVisible(false)}
       />
       <ConversationSelectionOverlay
@@ -3753,7 +3741,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         secretViewsActive={confirmed && conversationVisible && isFocused && connectionSlice.connected && !connectionSlice.connecting
           && !questionOverlayOpen && !statusOverlayShown && !menuVisible && !renameVisible && !reportsVisible
           && !viewerGallery && !agentThreadTarget && !selectionOverlayOpen}
-        native={{ actions, quoteTarget, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
+        native={{ actions, quoteTarget: quoteTarget ?? linkTarget, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
           directChildForTranscript, ...(confirmed && { retryFromChat, discardFromChat }), onTranscriptViewableItemsChanged, threadBinding,
           openChild: child => setAgentThreadTarget({parentStreamId: streamId, parentGeneration: session?.session_generation ?? null, child}) }}
         newerLabel={newerLabel} waitingCount={waitingCount}
@@ -4267,9 +4255,12 @@ export const TranscriptRow = memo(function TranscriptRow({
   const localAffordance = userSendAffordance(item, sendNowPending);
   const namedResult = item.inputResult ?? earlierResult;
   // Our own failed or canceled send says enough. A result this version does not know says nothing.
-  const inputResult = localAffordance !== 'failed' && localAffordance !== 'cancelled' && (namedResult === 'failed' || namedResult === 'uncertain') ? namedResult : undefined;
+  const inputResult = localAffordance !== 'failed' && localAffordance !== 'cancelled'
+    && (namedResult === 'queued' || namedResult === 'failed' || namedResult === 'uncertain') ? namedResult : undefined;
   // The service took a message it names, whatever the local receipt still says.
-  const sendAffordance = inputResult && (localAffordance === 'queued' || localAffordance === 'sending') ? 'sent' : localAffordance;
+  const deskQueued = inputResult === 'queued';
+  const sendAffordance = deskQueued ? 'queued'
+    : inputResult && (localAffordance === 'queued' || localAffordance === 'sending') ? 'sent' : localAffordance;
   // The item carries no reason. The send itself does, and a new failure renders the item again.
   const failedLabel = usePentacleStreamSelectorWhen(false, state => failedSendLabel(state.optimisticSends?.[item.optimisticId ?? '']));
   const rowTelemetry = {
@@ -4359,7 +4350,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     // sits below the thumbs (iMessage-style: photos above the caption).
     const hasTextBody = Boolean(answer) || item.text.trim().length > 0;
     // An in-flight image send offers a small close control on its status line.
-    const photoDiscardAllowed = !readOnly && !voiceTake && Boolean(item.optimisticId) && !isSentAffordance && !isFailedAffordance && !isApprovalWaitingAffordance && !canceled;
+    const photoDiscardAllowed = !deskQueued && !readOnly && !voiceTake && Boolean(item.optimisticId) && !isSentAffordance && !isFailedAffordance && !isApprovalWaitingAffordance && !canceled;
     const photoDiscard = photoDiscardAllowed ? <PhotoDiscardControl optimisticId={item.optimisticId as string} /> : null;
     return (
       <Animated.View style={[styles.userRow, animatedStyle]}>
@@ -4435,7 +4426,7 @@ export const TranscriptRow = memo(function TranscriptRow({
           <View style={styles.userSendStatusRow} testID="queued-message-row">
             <Text {...NON_SELECTABLE_TEXT} style={styles.queuedChevron}>❯</Text>
             <Text {...NON_SELECTABLE_TEXT} style={styles.queuedSentText}>Queued</Text>
-            {item.optimisticId && onSendNow ? (
+            {!deskQueued && item.optimisticId && onSendNow ? (
               <Pressable testID="queued-send-now" accessibilityRole="button" accessibilityLabel="Send now"
                 accessibilityState={{ disabled: !canSendNow }} disabled={!canSendNow} hitSlop={8}
                 onPress={() => onSendNow(item.optimisticId as string)}>
@@ -5149,9 +5140,15 @@ export function useChatScroll() {
     handoff.current = undefined;
     gestureRef.current = true;
   }, [setAtBottom]);
+  // What lay above the reader's screen when a tap opened the questions. Newer rows do not change it.
+  const beforeCard = useRef<{ above: number; closed?: boolean } | null>(null);
+  // Ends a jump to a far row that still tries to arrive.
+  const cancelRow = useRef<(() => void) | undefined>(undefined);
   const jumpToLatest = useCallback((requested = interaction.current) => {
     if (requested !== interaction.current) return;
     resetGesture();
+    cancelRow.current?.();
+    beforeCard.current = null;
     jumpRef.current = !isAtBottomRef.current;
     reader.jumpStarted();
     setAtBottom(true);
@@ -5203,7 +5200,7 @@ export function useChatScroll() {
     });
     return () => subscription.remove();
   }, [resetGesture, reader]);
-  return { reader, phase, earlierFrom, fingers, handoff, interrupt, afterAdmission, revealCard, cardLayout, cancelCard, isAtBottom, isAtBottomRef, gestureRef, jumpRef, isDragging, setIsDragging, resetGesture, setAtBottom, transcriptRef, jumpToLatest };
+  return { reader, phase, earlierFrom, fingers, handoff, interrupt, afterAdmission, revealCard, cardLayout, cancelCard, beforeCard, cancelRow, isAtBottom, isAtBottomRef, gestureRef, jumpRef, isDragging, setIsDragging, resetGesture, setAtBottom, transcriptRef, jumpToLatest };
 }
 
 const inputKey = threadInputRowId;
@@ -5681,11 +5678,36 @@ function ChatViewport({
     reader.set('above', !isAtBottomRef.current);
     return () => reader.close();
   }, [readsStream, streamId, reader, isAtBottomRef]);
+  // The inverted list can stop past the newest reply after an iOS bounce or resize.
+  // Keep the raw edge separate from the clamped reading position. Give native
+  // scrolling time to rebound, including the handoff from drag to momentum.
+  const pastNewest = useRef(false);
+  const edgeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useLayoutEffect(() => () => {
+    clearTimeout(edgeTimer.current);
+    pastNewest.current = false;
+  }, [isFocused, placeholderShown, history.linkReturn]);
+  const checkNewest = (raw?: number) => {
+    if (Platform.OS !== 'ios') return;
+    if (raw !== undefined) pastNewest.current = raw < 0;
+    clearTimeout(edgeTimer.current);
+    if (!isFocused || !pastNewest.current || scroll.phase.current === 'drag' || scroll.fingers.current) return;
+    edgeTimer.current = setTimeout(() => {
+      if (scroll.fingers.current || scroll.phase.current === 'drag' || history.linkReturn.away) return;
+      // A native layout change can interrupt the rebound without a momentum end.
+      // Each scroll sample restarts the wait, so a moving list keeps its gesture.
+      if (scroll.phase.current === 'momentum') endGesture({ nativeEvent: { contentOffset: { y: 0 } } }, 'momentum');
+      if (!followingBottom(isAtBottomRef, gestureRef)) return;
+      pastNewest.current = false;
+      transcriptRef.current?.scrollToOffset({ offset: 0, animated: false });
+    }, RETURN_LAYOUT_QUIET_MS);
+  };
   const finishTouch = (remaining: number) => {
     reader.touchEnded(remaining);
     if (remaining === 0) {
       scroll.fingers.current = 0;
       if (!scroll.phase.current && !scroll.handoff.current) gestureRef.current = false;
+      checkNewest();
     }
   };
   const endGesture = (event: { nativeEvent?: { contentOffset?: { y: number }; targetContentOffset?: { y: number } } },
@@ -5718,6 +5740,7 @@ function ChatViewport({
         if (!scroll.phase.current && !scroll.fingers.current) gestureRef.current = false;
       }, DRAG_RUN_OUT_WAIT_MS);
     }
+    checkNewest(raw);
     setIsDragging(false);
     onDrag?.(false);
   };
@@ -5728,6 +5751,7 @@ function ChatViewport({
     threadDeck.store.show();
     return true;
   }, native?.quoteTarget, () => scroll.revealCard(true), scroll.cancelCard);
+  scroll.cancelRow.current = sourceAdapter.cancelPending;
   // Only the iOS host reports an extended selection, so Android and web skip the block lists.
   const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(transcriptData) : NO_SELECTION_ROWS, [transcriptData, timeZone]);
   const extendedSelection = useTranscriptExtendedSelection(selectionRows);
@@ -5942,14 +5966,23 @@ function ChatViewport({
   const settleReturn = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const measuredOffset = useRef(0);
   const { scroll: summaryScroll, spacer: summarySpacer } = useSummaryScroll(transcriptRef, measuredOffset, isAtBottomRef, NEAR_BOTTOM_OFFSET, setAtBottom);
-  const { revealCard, cancelCard } = scroll;
+  const stripShown = !inspecting && !isAtBottom;
+  useEffect(() => { if (!stripShown) summaryScroll.cover(0); }, [stripShown, summaryScroll]);
+  const { revealCard, cancelCard, beforeCard } = scroll;
   useEffect(() => {
     if (!homeQuestions || !isFocused || inspecting || threadDeck) return;
-    return questionCardStore.onToggle(shown => {
+    const stop = [questionCardStore.onToggle(shown => {
       if (!shown) { cancelCard(); return; }
+      beforeCard.current = isAtBottomRef.current ? null : { above: edge.current.content - measuredOffset.current - edge.current.viewport };
       summaryScroll.cancel();
       revealCard(false);
-    });
+    }), questionCardStore.subscribe(() => {
+      if (beforeCard.current && !questionCardStore.getSnapshot().shown) beforeCard.current.closed = true;
+    })];
+    return () => {
+      stop.forEach(end => end());
+      beforeCard.current = null;
+    };
   }, [homeQuestions, isFocused, inspecting, threadDeck, revealCard, cancelCard, summaryScroll]);
   useLayoutEffect(() => cancelCard, [cancelCard, isFocused, history.linkReturn]);
   const cancelReturn = useRef<(() => void) | undefined>(undefined);
@@ -6042,8 +6075,8 @@ function ChatViewport({
             data={transcriptData}
             keyExtractor={(item) => item.id}
             renderItem={renderTranscriptItem}
-            onScrollToIndexFailed={({ index, averageItemLength }) => {
-              if (sourceAdapter.onIndexFailure()) return;
+            onScrollToIndexFailed={({ index, averageItemLength, highestMeasuredFrameIndex }) => {
+              if (sourceAdapter.onIndexFailure(highestMeasuredFrameIndex)) return;
               transcriptRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
             }}
             // The room above the oldest row lets a short chat hold an opened bubble's top.
@@ -6082,6 +6115,13 @@ function ChatViewport({
               measureEarlier(undefined, height);
               summaryScroll.contentResized(height);
               const position = linkReturn;
+              const back = beforeCard.current;
+              if (back?.closed) {
+                beforeCard.current = null;
+                setAtBottom(false);
+                transcriptRef.current?.scrollToOffset({ offset: Math.max(0, height - back.above - edge.current.viewport), animated: false });
+                return;
+              }
               if (position.away) clearTimeout(settleReturn.current);
               if (position.away && (height <= 0 || cancelReturn.current)) return;
               if (isFocused && position.away && transcriptData.length) {
@@ -6123,6 +6163,7 @@ function ChatViewport({
               scroll.earlierFrom.current = { y, gap: content && viewport ? content - viewport - y : null };
               summaryScroll.cancel();
               sourceAdapter.cancelPending();
+              beforeCard.current = null;
               scroll.phase.current = 'drag';
               reader.dragStarted();
               stopReturn();
@@ -6132,6 +6173,7 @@ function ChatViewport({
             onScroll={(event) => {
               // iOS can report negative offsets during a resize or bounce.
               // Never reuse that overscroll as a destination for Back to reply.
+              checkNewest(event.nativeEvent.contentOffset.y);
               const y = Math.max(0, event.nativeEvent.contentOffset.y);
               const previous = measuredOffset.current;
               const content = event.nativeEvent.contentSize?.height;
@@ -6178,16 +6220,17 @@ function ChatViewport({
             viewabilityConfigCallbackPairs={viewabilityConfigCallbackPairs}
             scrollEventThrottle={32}
             onScrollEndDrag={event => endGesture(event, 'drag')}
-            onMomentumScrollBegin={() => {
+            onMomentumScrollBegin={event => {
               clearTimeout(scroll.handoff.current);
               scroll.handoff.current = undefined;
               scroll.phase.current = 'momentum';
               gestureRef.current = true;
               reader.runOutStarted();
+              checkNewest(event?.nativeEvent?.contentOffset?.y);
             }}
             onMomentumScrollEnd={event => endGesture(event, 'momentum')}
             // A tap on the status bar is the reader's own way to the newest message, and sends no drag.
-            onScrollToTop={event => endGesture(event, 'top')}
+            onScrollToTop={event => { beforeCard.current = null; sourceAdapter.cancelPending(); endGesture(event, 'top'); }}
             maxToRenderPerBatch={TRANSCRIPT_RENDER_BATCH_ROWS}
             initialNumToRender={INITIAL_RENDERED_TRANSCRIPT_ROWS}
             windowSize={Platform.OS === 'ios' ? 21 : 3}
@@ -6201,7 +6244,7 @@ function ChatViewport({
           </ReadingHistory.Provider>
         )}
         {streamId && <CopyConfirmationToast streamId={streamId} targetId={copiedTargetId} />}
-        {!inspecting && !isAtBottom ? (
+        {stripShown ? (
           // One-tap scroll-to-bottom shown whenever the user has scrolled up.
           // When new messages have arrived while scrolled up, it also shows a
           // minimal unread count; otherwise it is just the jump-to-latest arrow.
@@ -6211,6 +6254,7 @@ function ChatViewport({
             style={[styles.newMessagesStrip, { backgroundColor: chrome.header, bottom: composerHeight + keyboardHeight },
               readOnly && { bottom: 0, paddingBottom: insets.bottom + 8 }]}
             pointerEvents="box-none"
+            onLayout={event => summaryScroll.cover(event.nativeEvent.layout.height)}
             testID="new-messages-strip"
           >
             <Pressable
@@ -8008,23 +8052,6 @@ const styles = themedStyles(() => ({
     justifyContent: 'center',
     backgroundColor: 'transparent',
     position: 'relative',
-  },
-  headerReportBadge: {
-    position: 'absolute',
-    right: -5,
-    top: 1,
-    minWidth: 17,
-    height: 17,
-    paddingHorizontal: 4,
-    borderRadius: 9,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: Tokens.palette.green,
-  },
-  headerReportBadgeText: {
-    color: Tokens.palette.ink,
-    fontFamily: Fonts.jetBrainsMono.bold,
-    fontSize: 9,
   },
   headerMoreGlyph: {
     color: P.muted,

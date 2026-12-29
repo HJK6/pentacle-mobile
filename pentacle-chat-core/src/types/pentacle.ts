@@ -581,7 +581,7 @@ export interface WorkingStateData {
   assistant_input_results?: Record<string, AssistantInputResult>;
 }
 
-export type AssistantInputResult = 'failed' | 'uncertain';
+export type AssistantInputResult = 'queued' | 'failed' | 'uncertain';
 
 export type TurnPhase = 'idle' | 'pending' | 'working';
 
@@ -851,7 +851,9 @@ export interface WorkLaneRecent {
   spec_id: string;
   kind: 'note' | 'checks' | 'done' | 'blocked';
   text?: string | null;
+  /** Checks passed; without `waived` an older service counted waivers in it. */
   count?: number;
+  waived?: number;
 }
 
 /** Optional facts stay absent when an older or malformed projection omits them. */
@@ -897,6 +899,10 @@ export interface WorkLaneMember {
   open_questions?: { count: number; first_question_id: string | null };
   worked?: { elapsed_h: number | null; censored: boolean; active_h: number | null; seats: number; qa_rounds: number; as_of: string } | null;
   criteria?: Array<{ title: string; disposition: 'open' | 'done' | 'waived' | 'tracked' | 'parked' }>;
+  /** Results over every check, read together with `criteria`, which may list fewer. */
+  checks?: { passed: number; waived: number; tracked: number; parked: number; open: number };
+  /** Why nobody can say what the checks are; the counts are null then. */
+  acceptance_error?: string;
   transitions?: Array<{ status: string; at: string }>;
   lead_seat?: { stream_id: string; host: string; provider: string | null; activity: WorkLaneSeat['activity']; eta_at: string | null; active_step: string | null } | null;
   status_line?: string | null;

@@ -5,7 +5,7 @@ import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
 import { fixtureCard, notificationFor } from './typedFixture';
 import MachineSigil from '../../src/components/MachineSigil';
 import { questionCardStore } from '../../src/components/questions/questionCardStore';
-import { baseState, durableQuestion, legacyQuestion, session, SESSION_B, HOSTS_CONFIG } from './fixtures';
+import { answerIds, baseState, durableQuestion, legacyQuestion, session, SESSION_B, HOSTS_CONFIG } from './fixtures';
 
 let mockState: any;
 const mockListeners = new Set<() => void>();
@@ -78,7 +78,7 @@ for (const flag of [undefined, false]) {
     expect(screen.getByTestId('questions-custom-answer').props.value).toBe('wait until tomorrow');
     expect(screen.queryByTestId('questions-skip')).toBeNull();
     await press('questions-submit');
-    expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-only', text: 'wait until tomorrow' });
+    expect(mockActions.answerPrompt).toHaveBeenCalledWith({ ...answerIds('only'), text: 'wait until tomorrow' });
   });
 
   test(`Skip eligibility typed deck ${permission}`, async () => {
@@ -92,7 +92,7 @@ for (const flag of [undefined, false]) {
     expect(screen.getByTestId('questions-own').props.value).toBe('after review');
     expect(screen.queryByTestId('questions-skip')).toBeNull();
     await press('questions-typed-send');
-    expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-routine', selections: ['start'], text: 'after review' });
+    expect(mockActions.answerPrompt).toHaveBeenCalledWith({ ...answerIds('routine'), selections: ['start'], text: 'after review' });
   });
 
   test(`Skip eligibility Later ${permission}`, async () => {
@@ -103,14 +103,14 @@ for (const flag of [undefined, false]) {
     expect(screen.getByTestId('smart-question-note').props.value).toBe('try later');
     expect(screen.queryByTestId('smart-question-skip')).toBeNull();
     await press('smart-question-submit');
-    expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-action-code', selections: ['no_code'], text: 'try later' });
+    expect(mockActions.answerPrompt).toHaveBeenCalledWith({ ...answerIds('action-code'), selections: ['no_code'], text: 'try later' });
   });
 }
 
 test('Skip eligibility Later enabled', async () => {
   openLaterCode('action-code', true);
   await press('smart-question-skip');
-  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-action-code', text: 'Skipped by operator' });
+  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ ...answerIds('action-code'), text: 'Skipped by operator' });
 });
 
 test('Skip eligibility free text', () => {
@@ -412,7 +412,7 @@ test('Later code: deselecting and reselecting keeps a note with no_code', async 
   expect(screen.getByTestId('smart-question-option-1').props.accessibilityState.checked).toBe(true);
   await press('smart-question-submit');
   expect(mockActions.answerPrompt).toHaveBeenCalledTimes(1);
-  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-action-code', selections: ['no_code'], text: 'try later' });
+  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ ...answerIds('action-code'), selections: ['no_code'], text: 'try later' });
 });
 
 test('Later code: ordinary words first still allow an explicit choice', async () => {
@@ -424,7 +424,7 @@ test('Later code: ordinary words first still allow an explicit choice', async ()
   expect(screen.getByTestId('smart-question-note').props.value).toBe('try later');
   await press('smart-question-submit');
   expect(mockActions.answerPrompt).toHaveBeenCalledTimes(1);
-  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-action-code', selections: ['no_code'], text: 'try later' });
+  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ ...answerIds('action-code'), selections: ['no_code'], text: 'try later' });
 });
 
 test('Later code: free text code and note are mutually exclusive', async () => {
@@ -438,7 +438,7 @@ test('Later code: free text code and note are mutually exclusive', async () => {
   expect(input.props.editable).toBe(false);
   await press('smart-question-submit');
   expect(mockActions.answerPrompt).toHaveBeenCalledTimes(1);
-  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-input', text: 'try later' });
+  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ ...answerIds('input'), text: 'try later' });
 });
 
 test('Later sends the action code alone and keeps choices available after clearing it', async () => {
@@ -452,7 +452,7 @@ test('Later sends the action code alone and keeps choices available after cleari
   fireEvent.changeText(code, 'EXAMPLE');
   await press('smart-question-submit');
   expect(mockActions.answerPrompt).toHaveBeenCalledTimes(1);
-  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-action-code', text: 'EXAMPLE' });
+  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ ...answerIds('action-code'), text: 'EXAMPLE' });
 });
 
 test('Later sends a free text code on its own after clearing ordinary words', async () => {
@@ -465,7 +465,7 @@ test('Later sends a free text code on its own after clearing ordinary words', as
   fireEvent.changeText(input, 'EXAMPLE');
   await press('smart-question-submit');
   expect(mockActions.answerPrompt).toHaveBeenCalledTimes(1);
-  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-input', text: 'EXAMPLE' });
+  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ ...answerIds('input'), text: 'EXAMPLE' });
 });
 
 test('lane dismissal handles Skip and close without sending an answer', async () => {

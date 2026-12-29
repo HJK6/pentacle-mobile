@@ -161,7 +161,7 @@ export class MockWebSocket {
         this.message({
           type: this.answerError ? 'prompt.answer.error' : 'prompt.answer.ok',
           request_id,
-          ...(this.answerError ? { error_code: this.answerError } : {}),
+          ...(this.answerError ? { ok: false, error_code: this.answerError, error: this.answerError } : {}),
         });
       if (frame.type === 'question.dismiss')
         this.message({ type: 'question.dismiss.ok', request_id });

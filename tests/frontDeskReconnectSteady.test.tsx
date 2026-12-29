@@ -262,6 +262,54 @@ test('a link to a message that is not loaded reads at most three older pages, th
   expect(shownRows().length).toBeGreaterThan(0);
 });
 
+// Without a layout of its own the list knows no place beyond the rows it has measured, and each jump measures some more.
+test('a link to a held message far above jumps again until the list has measured that far', async () => {
+  let measured = 20;
+  const list = () => screen.UNSAFE_getAllByType(FlatList).find(view => view.props.testID === 'transcript-list')!.props;
+  const arrived: string[] = [];
+  const jump = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(({ index }) => {
+    if (index <= measured) {
+      const item = list().data[index];
+      arrived.push(item.id);
+      list().viewabilityConfigCallbackPairs[1].onViewableItemsChanged({ viewableItems: [{ item, index, isViewable: true }], changed: [] });
+      return;
+    }
+    list().onScrollToIndexFailed({ index, averageItemLength: 40, highestMeasuredFrameIndex: measured });
+    measured += 15;
+  });
+  try {
+    await walkFor('row-99900', 40);
+    expect(olderReads(latestSocket())).toHaveLength(0);
+    expect(jump.mock.calls.length).toBeGreaterThan(2);
+    expect(arrived).toHaveLength(1);
+    expect(list().data.findIndex((item: { id: string }) => item.id === arrived[0])).toBe(jump.mock.calls.at(-1)![0].index);
+  } finally { jump.mockRestore(); }
+});
+
+// The reader's own way out ends the jump: the arrow, the status bar or a finger.
+test.each([
+  ['the arrow', () => fireEvent.press(screen.getByTestId('new-messages-pill'))],
+  ['the status bar', (list: any) => list.onScrollToTop({ nativeEvent: { contentOffset: { y: 900 } } })],
+  ['a finger', (list: any) => list.onScrollBeginDrag({ nativeEvent: { contentOffset: { y: 900 } } })],
+])('%s ends a jump that is still under way', async (_name, leave) => {
+  let measured = 20;
+  const list = () => screen.UNSAFE_getAllByType(FlatList).find(view => view.props.testID === 'transcript-list')!.props;
+  const jump = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(({ index }) => {
+    list().onScrollToIndexFailed({ index, averageItemLength: 40, highestMeasuredFrameIndex: measured });
+    measured += 1;
+  });
+  try {
+    await walkFor('row-99900', 4);
+    const before = jump.mock.calls.length;
+    await act(async () => { jest.advanceTimersByTime(400); });
+    expect(jump.mock.calls.length).toBeGreaterThan(before);
+    act(() => { leave(list()); });
+    const left = jump.mock.calls.length;
+    await act(async () => { jest.advanceTimersByTime(3000); });
+    expect(jump).toHaveBeenCalledTimes(left);
+  } finally { jump.mockRestore(); }
+});
+
 test('a reconnect does not restart a settled walk for the same link', async () => {
   const { first } = await walkFor('row-not-in-history');
   const walked = olderReads(first).length;

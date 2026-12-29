@@ -1,7 +1,7 @@
 import type { ThreadPromiseReceipt } from '../../hooks/usePromiseCheckins';
 import { ThreadMark } from './ThreadMark';
 import { ThreadMenu, type ThreadManage } from './ThreadMenu';
-import { ComposerStatusRow, ReplaceRow, SwapButton, WaitingForAgent, type ThreadReplaceActions } from './ThreadReplace';
+import { ComposerStatusRow, ReplaceRow, ThreadAgentMenu, WaitingForAgent, type ThreadReplaceActions } from './ThreadReplace';
 import { agentName } from '../../services/threadReplace';
 import type { Delivery } from '../chat/Delivery';
 import type { DashboardLink, ThreadMedia } from 'pentacle-chat-core';
@@ -120,7 +120,8 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
   const state = selected?.lifecycle && selected.lifecycle !== 'open' ? selected.lifecycle : '';
   const lead = selected?.verified ? session : undefined;
   const lane = selected?.lane ?? 'No lane';
-  const facts = [state && state[0].toUpperCase() + state.slice(1), lead?.model?.trim() && modelDisplayName(lead.model), lead?.effort?.trim()].filter(Boolean);
+  const model = [lead?.model?.trim() && modelDisplayName(lead.model), lead?.effort?.trim()].filter(Boolean).join(' · ');
+  const lifecycle = state && state[0].toUpperCase() + state.slice(1);
   const effort = lead?.effort?.trim();
   const from = [agentName(lead?.model), effort && effort[0].toUpperCase() + effort.slice(1)].filter(Boolean).join(' · ');
   const statusRow = replace?.op ? <ReplaceRow replace={{ ...replace, op: replace.op }}
@@ -133,12 +134,18 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
       {mark(selected)}
       <View style={styles.headerTitle}>
         <Text numberOfLines={1} style={[styles.title, { color: p.text }]}>{selected.title}</Text>
-        <Text testID="thread-header-meta" numberOfLines={1} style={[styles.meta, { color: p.muted }]}><Text style={{ color: p.dim }}>{lane}</Text>{facts.map((fact, index) => `${lane || index ? ' · ' : ''}${fact}`).join('')}</Text>
+        <View testID="thread-header-meta" accessible accessibilityLabel={[model, lane, lifecycle].filter(Boolean).join(' · ')} style={styles.metaRow}>
+          {!!model && <Text style={[styles.meta, { color: p.muted, maxWidth: lifecycle ? '65%' : '100%' }]}>{model}</Text>}
+          {!!lane && <Text numberOfLines={1} style={[styles.meta, { color: p.dim, flexShrink: 1 }]}>{model ? ' · ' : ''}{lane}</Text>}
+          {!!lifecycle && <Text style={[styles.meta, { color: p.muted, maxWidth: model ? '35%' : '100%' }]}>{model || lane ? ' · ' : ''}{lifecycle}</Text>}
+        </View>
       </View>
-      {chip && replace && <SwapButton key={selected.id} threadId={selected.id} from={from} replace={replace} onCover={setCovered} />}
       {chip && status && <StatusChip status={status} attention={!!waiting || !!statusContext?.questions.length} open={open}
         toggle={() => showStatus(!open)} />}
-      {chip && manage && <ThreadMenu key={selected.id} title={selected.title} manage={manage} onCover={setCovered} />}
+      {chip && manage && (replace
+        ? <ThreadAgentMenu key={JSON.stringify([selected.id, bound])} threadId={selected.id} from={from} replace={replace}
+            title={selected.title} manage={manage} onCover={setCovered} />
+        : <ThreadMenu key={selected.id} title={selected.title} manage={manage} onCover={setCovered} />)}
     </View>;
   const titleHeader = header(!!status && !selected?.hideContent && !selected?.loading);
   const content = (hidden: boolean) => {
@@ -197,8 +204,9 @@ function StatusChip({ status, attention, open, toggle }: {
     onPress={toggle} style={styles.chipTarget}>
     {({ pressed }) => <View style={[styles.chip, name === 'cosmic' ? styles.cut : styles.round,
       { backgroundColor: p.greenWash, borderColor: open || pressed ? p.green : 'transparent' }]}>
-      <Text style={[styles.chipText, { color: accent }]}>Status</Text>
-      {open && <Svg width={12} height={12} viewBox="0 0 12 12"><Path d="M2 2L10 10M2 10L10 2" stroke={accent} strokeWidth={1.6} strokeLinecap="round" /></Svg>}
+      <Svg testID="thread-status-checklist" width={17} height={17} viewBox="0 0 24 24" fill="none" accessible={false}>
+        <Path d="m3 6 1.5 1.5L7 5m3 1h10M3 12l1.5 1.5L7 11m3 1h10M4.5 18h.1M10 18h10" stroke={accent} strokeWidth={1.5} />
+      </Svg>
       {attention && <View testID="thread-status-attention" style={[styles.attention, { backgroundColor: p.amber, borderColor: p.ink }]} />}
     </View>}
   </Pressable>;
@@ -206,10 +214,10 @@ function StatusChip({ status, attention, open, toggle }: {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 }, header: { minHeight: 56, paddingHorizontal: 14, paddingBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 1 }, headerTitle: { flex: 1, minWidth: 0 }, title: { fontFamily: Fonts.rajdhani.bold, fontSize: 17, lineHeight: 20 }, meta: { minHeight: 16, fontFamily: Fonts.rajdhani.medium, fontSize: 13, lineHeight: 16 }, mark: { width: 36, height: 36, justifyContent: 'center', alignItems: 'center', borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, back: { width: 40, height: 40, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
+  metaRow: { flexDirection: 'row', minHeight: 16 },
   rowMark: { width: 30, height: 30 },
-  chipTarget: { minHeight: 44, justifyContent: 'center' },
-  chip: { minHeight: 36, borderWidth: 1, flexDirection: 'row', gap: 7, paddingHorizontal: 11, alignItems: 'center' },
-  chipText: { fontFamily: Fonts.rajdhani.bold, fontSize: 15 },
+  chipTarget: { width: 44, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+  chip: { width: 36, height: 36, borderWidth: 1, justifyContent: 'center', alignItems: 'center' },
   cut: { borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, round: { borderRadius: 12 },
   attention: { position: 'absolute', top: -3, right: -3, width: 10, height: 10, borderRadius: 5, borderWidth: 1.5 },
 });

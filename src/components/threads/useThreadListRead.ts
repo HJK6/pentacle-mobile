@@ -148,5 +148,5 @@ export function useThreadListRead({ focused, showing }: {
     return rows.map(row => ids.has(row.id) ? { ...row, working: true } : row);
   }, [rows, working]);
   return { transport, accountScope, authScope, viewScope, stamp, currentStamp, readBoundary, currentReadBoundary, inventory, inventoryCurrent, filingReads,
-    savedRows, overviews, threads, filtered, listCurrent, listFailed, opening: listCurrent ? live.opening : null, refresh, reload, retireThread };
+    savedRows, overviews, threads, filtered, listCurrent, listFailed, listInterrupted: listFailed && !list.refused, opening: listCurrent ? live.opening : null, refresh, reload, retireThread };
 }

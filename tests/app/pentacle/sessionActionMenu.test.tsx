@@ -188,16 +188,23 @@ test('composite assistant detail hides thread-management controls', () => {
 
   expect(screen.queryByTestId('chat-action-rename')).toBeNull();
   expect(screen.queryByTestId('chat-action-delete')).toBeNull();
+  expect(screen.queryByTestId('chat-action-reports')).toBeNull();
 });
 
-test('report inventory drives the header badge and Reports overflow row', () => {
+test('chat options omit Reports and its badge even with unread reports', () => {
   render(<SessionScreen />);
-  expect(screen.getByTestId('session-report-unread-badge')).toHaveTextContent('1');
+  mockListReports.mockClear();
   fireEvent.press(screen.getByTestId('session-header-menu-button'));
-  expect(screen.getByTestId('chat-action-reports')).toBeTruthy();
-  expect(screen.getByText('1 from child agents · 1 unread')).toBeTruthy();
-  fireEvent.press(screen.getByTestId('chat-action-reports'));
-  expect(screen.getByTestId('mock-report-viewer')).toBeTruthy();
+  expect(screen.getByTestId('chat-action-select-text')).toBeTruthy();
+  expect(screen.queryByTestId('chat-action-reports')).toBeNull();
+  expect(screen.queryByTestId('session-report-unread-badge')).toBeNull();
+  expect(mockListReports).not.toHaveBeenCalled();
+});
+
+test('a direct reports link still opens the viewer', async () => {
+  mockParams.reports = '1';
+  render(<SessionScreen />);
+  expect(await screen.findByTestId('mock-report-viewer')).toBeTruthy();
 });
 
 test('Rename → modal → Save calls renameSession with the new display name', async () => {

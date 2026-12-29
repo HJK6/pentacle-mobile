@@ -47,7 +47,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const { palette } = useActiveTheme();
   const [selected, setSelected] = useState<string | null>(null);
   const { transport, accountScope, authScope, viewScope, stamp, currentStamp, readBoundary, currentReadBoundary, inventory, inventoryCurrent, filingReads,
-    savedRows, overviews, threads, filtered, listCurrent, listFailed, opening, refresh: refreshOverview, reload, retireThread,
+    savedRows, overviews, threads, filtered, listCurrent, listFailed: failed, listInterrupted, opening, refresh: refreshOverview, reload, retireThread,
   } = useThreadListRead({ focused, showing: !selected });
   const returnToReview = useMemo(() => ({}), [viewScope]);
   const listPosition = useMemo(createThreadListPosition, [viewScope]);
@@ -63,6 +63,14 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const linkScope = useRef(transport.scopeGeneration);
   const entryId = entry === 'link' ? initialThreadId
     : entry !== 'list' && entry.scope === transport.scopeGeneration ? entry.id : undefined;
+  // An incoming link needs a live list before it can start the selected read.
+  const retryLink = entry === 'link' && !!entryId && !selected && listInterrupted;
+  const listFailed = failed && !retryLink;
+  useEffect(() => {
+    if (!retryLink || !focused || !transport.ready) return;
+    const timer = setTimeout(reload, 5_000);
+    return () => clearTimeout(timer);
+  }, [retryLink, focused, transport.ready, entryId, reload]);
   const navigation = useNavigation<NavigationProp<ParamListBase, string, undefined, NavigationState, object, { tabPress: { data: undefined } }>>();
   const selectedRef = useRef<string | null>(null);
   const showRef = useRef<StampedShow | null>(null);
@@ -110,6 +118,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     if (appliedScope.current !== viewScope) archives.current.clear();
     if (appliedScope.current !== viewScope || !focused) {
       selectedRef.current = null;
+      setDrafts({});
       setSelected(null);
       setIntents([]);
       setLocalProjectionPending(false);
@@ -118,7 +127,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     appliedScope.current = viewScope;
     showRef.current = null; bindingRef.current = null; busyRef.current = false;
     pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
-    setBinding(null); setSavedMedia(undefined); setDrafts({}); setBusy(false); setError(''); setRetryProofs({});
+    setBinding(null); setSavedMedia(undefined); setBusy(false); setError(''); setRetryProofs({});
     return () => { showRef.current = null; bindingRef.current = null; };
   }, [focused, stamp, transport.ready, viewScope, refreshOverview]);
   const readerContext = useRef({ viewScope, launch, filtered, overviews });
@@ -414,12 +423,15 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       draftLoaded.current = next;
       setDrafts({ [id]: text });
       setBinding(next);
+      setError(prior => prior === 'Draft could not be restored' ? '' : prior);
       setIntents(state.threadIntents.filter((entry) => entry.intent.threadId === id));
       setLocalProjectionPending(false);
       await reconcile(next, id);
     }).catch(() => {
       if (selection.current === generation && selectedRef.current === id && (!bindingRef.current || bindingRef.current === attempt)) {
-        bindingRef.current = null; setBinding(null); setError('Thread unavailable');
+        // A missed binding leaves the read valid. The next refresh tries the binding again.
+        bindingRef.current = null; setBinding(null);
+        if (attempt) setError('Draft could not be restored');
       }
     }).finally(() => {
       // A failed write binding leaves the authorized ledger readable. A stale

@@ -1,4 +1,5 @@
 import React from 'react';
+import { answerIds } from './fixtures';
 import { Modal, ScrollView, StyleSheet, View } from 'react-native';
 import { renderHook, within } from '@testing-library/react-native';
 import { createHash } from 'crypto';
@@ -571,7 +572,7 @@ test('ordinary decision controls keep their existing request shape and perform n
   expect(screen.queryByTestId('questions-plan-open')).toBeNull();
   await press('questions-option-2');
   await press('questions-typed-send');
-  expect(answers()).toEqual([{ questionId: 'q-decision', selections: [fixtureCard('decision').options[1].value] }]);
+  expect(answers()).toEqual([{ ...answerIds('decision', 'queued'), selections: [fixtureCard('decision').options[1].value] }]);
   expect(mockRead).not.toHaveBeenCalled();
 });
 

@@ -5,7 +5,7 @@ import { useActiveTheme } from '../../../constants/themes';
 import { useChatTimeZone } from '../../services/chatTimeZone';
 import { peekEventsForStream, selectSessionDetail, type PentacleStreamState } from 'pentacle-chat-core';
 import { selectStreamEventsLoadState, subscribeVoiceTransport, usePentacleStreamSelectorWhen, voiceTransportSnapshot } from '../../services/pentacleStream';
-import { useSavedChat, type SavedChat as Saved, type SavedMessage } from '../../services/savedThreads';
+import { confirmedRow, useSavedChat, type SavedChat as Saved, type SavedMessage } from '../../services/savedThreads';
 import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
 import Starfield from '../Starfield';
 import { OPEN_WAIT_MS } from './useThreadFactDisplay';
@@ -20,14 +20,19 @@ function savedTime(at: number | string | undefined, now = Date.now()) {
 }
 
 /** Saved messages as plain text. Nothing can be sent, opened or answered from here. */
-function SavedChat({ chat, header }: { chat: Saved; header: React.ReactNode }) {
+function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string; header: React.ReactNode }) {
   const { palette: p } = useActiveTheme();
   const ready = useSyncExternalStore(subscribeVoiceTransport, () => voiceTransportSnapshot().ready, () => false);
   const zone = useChatTimeZone();
-  const renderItem = ({ item }: { item: SavedMessage }) => <View style={[styles.row, item.mine ? styles.mine : styles.theirs,
+  // What the person wrote since stands below the saved messages until the live chat shows it.
+  const waiting = usePentacleStreamSelectorWhen(!!streamId, state => JSON.stringify((streamId && selectSessionDetail(state as PentacleStreamState, streamId,
+    { includeDraft: false })?.transcriptItems || []).flatMap(row => row.isUser && row.optimisticId && !confirmedRow(row) && (row.text.trim() || row.attachments?.length)
+    ? [{ mine: true, text: [...(row.attachments ?? []).map(file => file.filename ?? 'Photo'), row.text.trim()].filter(Boolean).join('\n'), note: row.sendState === 'failed' ? 'Failed sending' : 'Queued' }] : [])));
+  const rows: (SavedMessage & { note?: string })[] = [...chat.rows, ...JSON.parse(waiting ?? '[]')];
+  const renderItem = ({ item }: { item: SavedMessage & { note?: string } }) => <View style={[styles.row, item.mine ? styles.mine : styles.theirs,
     item.mine && { backgroundColor: p.greenWash, borderColor: p.line }]}>
     <Text style={[styles.text, { color: p.text }]}>{item.text}</Text>
-    {item.at ? <Text style={[styles.time, { color: p.muted }]}>{savedTime(item.at)}</Text> : null}
+    {item.note || item.at ? <Text style={[styles.time, { color: p.muted }]}>{item.note ?? savedTime(item.at)}</Text> : null}
   </View>;
   return <View testID="saved-chat" style={[StyleSheet.absoluteFill, { backgroundColor: p.ink }]}>
     <View pointerEvents="none" style={StyleSheet.absoluteFill}><Starfield /></View>
@@ -35,19 +40,20 @@ function SavedChat({ chat, header }: { chat: Saved; header: React.ReactNode }) {
     <Text testID="saved-chat-state" accessibilityLiveRegion="polite" style={[styles.state, { color: p.dim }]}>
       {`Saved ${savedTime(chat.at)}. ${ready ? 'Loading newer messages…' : 'Not connected.'}`}
     </Text>
-    <FlatList inverted data={[...chat.rows].reverse()} extraData={zone} keyExtractor={(_, index) => String(chat.rows.length - index)}
+    <FlatList inverted data={rows.reverse()} extraData={zone} keyExtractor={(_, index) => String(rows.length - index)}
       renderItem={renderItem} contentContainerStyle={styles.list} />
   </View>;
 }
 
 /**
  * Whether the chat of this agent has rows, or the answer that it has none. To replace saved text its agent has to
- * be ready, too, and the rows have to be ones that the chat draws.
+ * be ready, too, and the rows have to be ones that the chat draws and the service has confirmed: a message that
+ * still waits for a connection stands alone in the chat.
  */
 function useLiveRows(streamId: string | undefined, chat: ThreadLead | null | undefined, replaces: boolean, enabled: boolean) {
   return usePentacleStreamSelectorWhen(enabled && !!streamId, state => !!streamId && (!replaces || !chat || chatSessionReady(state.sessions, chat))
     && (selectStreamEventsLoadState(state, streamId).currentGenerationComplete || (peekEventsForStream(state as PentacleStreamState, streamId).length > 0
-      && (!replaces || !!selectSessionDetail(state as PentacleStreamState, streamId, { includeDraft: false })?.transcriptItems.length))));
+      && (!replaces || !!selectSessionDetail(state as PentacleStreamState, streamId, { includeDraft: false })?.transcriptItems.some(confirmedRow)))));
 }
 
 /**
@@ -77,7 +83,7 @@ export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading =
   return <View style={styles.fill}>
     <View style={styles.fill} pointerEvents={covered ? 'none' : 'auto'} accessibilityElementsHidden={covered}
       importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>{children(covered)}</View>
-    {covered ? <SavedChat chat={saved} header={header} /> : null}
+    {covered ? <SavedChat chat={saved} streamId={streamId} header={header} /> : null}
   </View>;
 }
 

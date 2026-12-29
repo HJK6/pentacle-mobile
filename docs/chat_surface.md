@@ -190,13 +190,15 @@ and reports that the stop did not take.
 The service can accept a message to the front desk chat and then fail to hand it
 on. The phone asks for these results with `assistant_input_results_v1`, and the
 front desk chat's `working.state` then carries `assistant_input_results`: message
-ID to `failed` or `uncertain`, for the newest messages. A failed one reads "Could
+ID to `queued`, `failed` or `uncertain`, for the newest messages. A message waiting
+at the desk reads "Queued" without Send now or discard. The desk already has the
+message and delivers it when the choice closes. A failed one reads "Could
 not get a reply" in place of Sent. An unconfirmed one reads "Delivery unconfirmed"
 and keeps Sent. Neither offers Retry, because a second send could arrive twice.
 The map of the latest frame is the only source: without it, as with an older
 service, no line shows, and a history row that says failed is not enough. Rows of
 the chat's earlier history look themselves up in the same map. A named message
-never reads Sending or Queued. A row that reads "Failed sending" or "Canceled"
+never reads Sending. A row that reads "Failed sending" or "Canceled"
 keeps only that.
 
 ## Composer
@@ -856,11 +858,12 @@ action, and nothing of it enters the stream.
 
 ## Ordinary thread status and sources
 
-Selected ordinary Threads details open directly on Chat. The header names the
-lane, then the model and effort of the qualified lead while the detail is
-verified and that exact lead and generation is in the session list. A state is
-named only when the thread is not open. A single Status chip in
-its header covers the conversation with the Status sheet, on the chat's own
+Selected ordinary Threads details open directly on Chat. The header shows the
+model and effort first, then the lane and any state other than open. The lane
+shortens first. The model and effort appear only while the detail is verified
+and the session list contains the qualified lead with its exact generation.
+The fixed checklist in the header is the Status button. Its amber dot marks a
+pending question. Opening Status covers the conversation with the Status sheet, on the chat's own
 background and starfield. Words in the sheet are Rajdhani at 22 for the
 objective, 17 for content and 13 for labels; only clock times are mono. An event
 row has its kind and time on one line and its title below in full, without a line
@@ -900,7 +903,7 @@ message.
 
 When a first status read fails without being refused, the conversation keeps the
 facts and filing cards it holds, each labelled not current, so no row shrinks
-under the reader. Until a read succeeds the Status chip reads no progress and the
+under the reader. Until a read succeeds the Status button announces unknown progress and the
 sheet reads Status unavailable, without the objective, criteria, events or update
 time it held. A refused read, or a change of account or thread scope, clears
 every fact at once.

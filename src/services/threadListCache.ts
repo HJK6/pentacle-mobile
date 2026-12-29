@@ -48,7 +48,7 @@ export type LiveThreads = { readonly connection: ThreadConnection; readonly tick
   readonly filtered: boolean; readonly opening: { readonly enabled: boolean; readonly media: boolean; readonly spawn: boolean } };
 
 /** `failed` is when the last failure of a list read was settled, or 0. */
-export type ThreadList = { readonly saved: SavedThreads | null; readonly live: LiveThreads | null; readonly failed: number };
+export type ThreadList = { readonly saved: SavedThreads | null; readonly live: LiveThreads | null; readonly failed: number; readonly refused?: boolean };
 
 function savedRow(row: ThreadOverview): ThreadOverview {
   const kept: Record<string, unknown> = {};
@@ -183,7 +183,7 @@ export function createThreadListCache(transport: Transport = { subscribe: subscr
     const filings = connection?.filings;
     if (filings) evidence(() => filings.failList(filings.beginList()));
     clear();
-    publish({ failed: counter += 1 });
+    publish({ failed: counter += 1, refused: true });
   }
   /** Reads now, and overtakes a read under way. The answer counts for every surface in front, whichever of them asked. */
   async function read(on: ThreadConnection, scope: string | undefined, request: () => Promise<unknown>): Promise<void> {
@@ -208,7 +208,7 @@ export function createThreadListCache(transport: Transport = { subscribe: subscr
       if (!counts()) return;
       // An interruption retains the confirmed facts. The timer retires attention only if no new answer arrives in time.
       evidence(() => on.filings.failList(token));
-      publish({ failed: counter += 1 });
+      publish({ failed: counter += 1, refused: false });
     } finally {
       const more = on.again && counts();
       if (on.reading === ticket) on.reading = undefined;

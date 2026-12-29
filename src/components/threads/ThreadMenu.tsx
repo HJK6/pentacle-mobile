@@ -9,7 +9,7 @@ import { Icon } from './ThreadList';
 export type ThreadManage = { canDelete: boolean; rename: (title: string) => Promise<void>; archive: () => Promise<void> };
 
 /** Says while something of the thread's header lies over its conversation. */
-export function useCover(covered: boolean, onCover: (covered: boolean) => void) {
+function useCover(covered: boolean, onCover: (covered: boolean) => void) {
   useEffect(() => {
     if (!covered) return;
     onCover(true);
@@ -17,16 +17,19 @@ export function useCover(covered: boolean, onCover: (covered: boolean) => void) 
   }, [covered, onCover]);
 }
 
-/** Rename and Delete of the open thread. The caller owns the requests, leaves the thread once it is archived
- * and hides what may not be read behind the menu, the name and the question. */
-export function ThreadMenu({ title, manage, onCover }: { title: string; manage: ThreadManage; onCover: (covered: boolean) => void }) {
+export type ThreadMenuProps = { title: string; manage: ThreadManage; onCover: (covered: boolean) => void };
+
+/** One cover spans the sheet and the dialog it opens. */
+export function ThreadMenu({ title, manage, onCover, change }: ThreadMenuProps & {
+  change?: { start: () => void; disabled: boolean; visible: boolean; modal: React.ReactNode };
+}) {
   const { palette: p } = useActiveTheme();
   const [menu, setMenu] = useState(false);
   // The name as it was when the person began to edit. A refresh must not replace what they type.
   const [renaming, setRenaming] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
-  useCover(menu || renaming !== null || asking, onCover);
+  useCover(menu || renaming !== null || asking || !!change?.visible, onCover);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const run = async (action: 'rename' | 'archive', work: () => Promise<void>) => {
@@ -50,7 +53,9 @@ export function ThreadMenu({ title, manage, onCover }: { title: string; manage: 
       <Icon d="M12 5h.01M12 12h.01M12 19h.01" size={22} color={p.dim} width={3} />
     </Pressable>
     <ChatActionSheet visible={menu} subject="thread" onClose={() => setMenu(false)}
+      changeAgent={change && { disabled: change.disabled, onPress: () => { setMenu(false); change.start(); } }}
       onRename={() => { setMenu(false); setRenaming(title); }} onDelete={manage.canDelete ? confirmDelete : undefined} />
+    {change?.modal}
     <RenameChatModal visible={renaming !== null} subject="thread" initialName={renaming ?? title} onClose={() => setRenaming(null)}
       onSubmit={name => { setRenaming(null); void run('rename', () => manage.rename(name)); }} />
   </>;
