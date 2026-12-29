@@ -25,6 +25,8 @@ export function currentMember(
   return {
     ...inline,
     criteria: inline.criteria ?? selected.criteria,
+    checks: inline.criteria ? inline.checks : selected.checks,
+    acceptance_error: inline.criteria ? inline.acceptance_error : selected.acceptance_error,
     transitions: inline.transitions ?? selected.transitions,
     summary_line: Object.hasOwn(inline, 'summary_line') ? inline.summary_line : selected.summary_line,
     blocked_line: Object.hasOwn(inline, 'blocked_line') ? inline.blocked_line : selected.blocked_line,

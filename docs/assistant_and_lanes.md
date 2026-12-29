@@ -78,12 +78,24 @@ bar. Older servers can still send a valid wait on a blocked item. An attached
 lead does not change an active wait. The item shows the full UTC review time
 and the full next check when the compact line is absent.
 
-For other items, a `lead_seat` shows **In progress**. With no lead seat, its stored
-stage supplies the label. An `in_progress` item shows **Ready**, while
-`ready_for_dev` shows **Ready for dev**. The other stage labels are **Backlog**,
-**Analysis**, **Needs QA**, **Blocked**, **Done** and **Deprecated**.
-**Working now** reflects current activity, and **Waiting on you** marks an
-open question.
+For other items the stored stage supplies the label, with or without a lead:
+**Backlog**, **Analysis**, **Ready for dev**, **In progress**, **Needs QA**,
+**Blocked**, **Done** or **Deprecated**. An item in progress or in QA sits under
+In progress, never under Not started. **Working now** reflects current activity
+on top of that, and **Waiting on you** marks an open question. **No agent
+assigned** appears on an item in progress only when the server counted its open
+seats and found none. Finished and dropped items show no hours left.
+
+The bar on an item's page counts every acceptance check. **Resolved** means
+passed or waived. The line below it names the results, and the list is sorted
+the same way: checks left, tracked, parked, waived and, folded, passed. A
+finished item with open checks says how many are **unverified**. Results are
+named only when the server's counts agree with the total and the listed rows.
+Otherwise the rows stand without counts, and a line says that the list is
+loading, incomplete, out of date or not confirmed. An item with two checklists
+has no bar: the page says that its checks cannot be read, and why. With an
+older server the activity says that checks were **resolved**, since it cannot
+tell a pass from a waiver.
 
 The map draws every non-parked lane or its project; parked lanes stay in the
 Parked lanes fold. A project takes one map place and one list entry, with its
