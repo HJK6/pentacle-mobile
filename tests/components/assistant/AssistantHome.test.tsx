@@ -497,6 +497,7 @@ test.each([
     await settle();
     scroll.mockClear();
     fireEvent.press(button());
+    act(() => { list().onContentSizeChange(390, 2400); });
     await settle();
     expect(screen.queryByTestId('question-deck-card')).toBeNull();
     expect(scroll).not.toHaveBeenCalled();
@@ -521,6 +522,23 @@ test.each([
     await settle();
     const offset = Math.max(0, height + StyleSheet.flatten(list().contentContainerStyle).paddingTop - viewport);
     expect(scroll).toHaveBeenLastCalledWith(expect.objectContaining({offset}));
+    // Closing the card leads back to the row the reader left, also when a reply has come below it and the list has
+    // grown by the room of a work timer that is gone.
+    act(() => { list().onLayout(layout(viewport + 36)); });
+    await settle();
+    scroll.mockClear();
+    fireEvent.press(screen.getByTestId('questions-close'));
+    act(() => { list().onContentSizeChange(390, 2440); });
+    await settle();
+    expect(scroll.mock.calls).toEqual([[{ offset: 424, animated: false }]]);
+    act(() => { list().onLayout(layout(viewport)); });
+    expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+    fireEvent.press(button());
+    act(() => {
+      screen.getByTestId('transcript-bottom-item').props.onLayout?.(layout(height));
+      list().onContentSizeChange(390, 2440 + height);
+    });
+    await settle();
     // Once the reader scrolls again, hiding the card must not pull them down.
     drag(510);
     await settle();
@@ -530,6 +548,39 @@ test.each([
     await settle();
     expect(scroll).not.toHaveBeenCalled();
     expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+  } finally { scroll.mockRestore(); }
+});
+
+test('a message sent while a short question card is open keeps the chat at it when the card closes', async () => {
+  mockState = { ...mockState, notifications: [assistantQuestion(STREAM_ID, 1)], events: [{ daemon_seq: 1, stream_id: STREAM_ID, host: 'hostc',
+    provider: 'claude', session_id: 'assistant', session_name: 'assistant', kind: 'ASSIST',
+    timestamp: '2026-05-16T12:00:00Z', text: 'A reply', publish_kind: 'prose' }] };
+  const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+  const settle = () => act(async () => { jest.advanceTimersByTime(300); });
+  try {
+    render(<AssistantScreen />);
+    await settle();
+    const list = () => screen.UNSAFE_getAllByType(FlatList).find(view => view.props.testID === 'transcript-list')!.props;
+    const button = () => screen.getByLabelText(/^Questions, /);
+    fireEvent.press(button());
+    act(() => {
+      const event = { nativeEvent: { contentOffset: { x: 0, y: 420 } } };
+      list().onContentSizeChange(390, 2400);
+      list().onScrollBeginDrag(event);
+      list().onScroll(event);
+      list().onScrollEndDrag(event);
+    });
+    fireEvent.press(button());
+    act(() => { list().onContentSizeChange(390, 2660); });
+    await settle();
+    fireEvent.changeText(screen.getByTestId('composer-input'), 'My own words');
+    await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
+    await settle();
+    scroll.mockClear();
+    fireEvent.press(screen.getByTestId('questions-close'));
+    act(() => { list().onContentSizeChange(390, 2440); });
+    await settle();
+    expect(scroll.mock.calls.every(([to]) => (to as { offset: number }).offset === 0)).toBe(true);
   } finally { scroll.mockRestore(); }
 });
 

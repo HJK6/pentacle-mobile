@@ -5157,9 +5157,12 @@ export function useChatScroll() {
     handoff.current = undefined;
     gestureRef.current = true;
   }, [setAtBottom]);
+  // What lay above the reader's screen when a tap opened the questions. Newer rows do not change it.
+  const beforeCard = useRef<{ above: number; closed?: boolean } | null>(null);
   const jumpToLatest = useCallback((requested = interaction.current) => {
     if (requested !== interaction.current) return;
     resetGesture();
+    beforeCard.current = null;
     jumpRef.current = !isAtBottomRef.current;
     reader.jumpStarted();
     setAtBottom(true);
@@ -5211,7 +5214,7 @@ export function useChatScroll() {
     });
     return () => subscription.remove();
   }, [resetGesture, reader]);
-  return { reader, phase, earlierFrom, fingers, handoff, interrupt, afterAdmission, revealCard, cardLayout, cancelCard, isAtBottom, isAtBottomRef, gestureRef, jumpRef, isDragging, setIsDragging, resetGesture, setAtBottom, transcriptRef, jumpToLatest };
+  return { reader, phase, earlierFrom, fingers, handoff, interrupt, afterAdmission, revealCard, cardLayout, cancelCard, beforeCard, isAtBottom, isAtBottomRef, gestureRef, jumpRef, isDragging, setIsDragging, resetGesture, setAtBottom, transcriptRef, jumpToLatest };
 }
 
 const inputKey = threadInputRowId;
@@ -5952,14 +5955,21 @@ function ChatViewport({
   const { scroll: summaryScroll, spacer: summarySpacer } = useSummaryScroll(transcriptRef, measuredOffset, isAtBottomRef, NEAR_BOTTOM_OFFSET, setAtBottom);
   const stripShown = !inspecting && !isAtBottom;
   useEffect(() => { if (!stripShown) summaryScroll.cover(0); }, [stripShown, summaryScroll]);
-  const { revealCard, cancelCard } = scroll;
+  const { revealCard, cancelCard, beforeCard } = scroll;
   useEffect(() => {
     if (!homeQuestions || !isFocused || inspecting || threadDeck) return;
-    return questionCardStore.onToggle(shown => {
+    const stop = [questionCardStore.onToggle(shown => {
       if (!shown) { cancelCard(); return; }
+      beforeCard.current = isAtBottomRef.current ? null : { above: edge.current.content - measuredOffset.current - edge.current.viewport };
       summaryScroll.cancel();
       revealCard(false);
-    });
+    }), questionCardStore.subscribe(() => {
+      if (beforeCard.current && !questionCardStore.getSnapshot().shown) beforeCard.current.closed = true;
+    })];
+    return () => {
+      stop.forEach(end => end());
+      beforeCard.current = null;
+    };
   }, [homeQuestions, isFocused, inspecting, threadDeck, revealCard, cancelCard, summaryScroll]);
   useLayoutEffect(() => cancelCard, [cancelCard, isFocused, history.linkReturn]);
   const cancelReturn = useRef<(() => void) | undefined>(undefined);
@@ -6092,6 +6102,13 @@ function ChatViewport({
               measureEarlier(undefined, height);
               summaryScroll.contentResized(height);
               const position = linkReturn;
+              const back = beforeCard.current;
+              if (back?.closed) {
+                beforeCard.current = null;
+                setAtBottom(false);
+                transcriptRef.current?.scrollToOffset({ offset: Math.max(0, height - back.above - edge.current.viewport), animated: false });
+                return;
+              }
               if (position.away) clearTimeout(settleReturn.current);
               if (position.away && (height <= 0 || cancelReturn.current)) return;
               if (isFocused && position.away && transcriptData.length) {
@@ -6133,6 +6150,7 @@ function ChatViewport({
               scroll.earlierFrom.current = { y, gap: content && viewport ? content - viewport - y : null };
               summaryScroll.cancel();
               sourceAdapter.cancelPending();
+              beforeCard.current = null;
               scroll.phase.current = 'drag';
               reader.dragStarted();
               stopReturn();
@@ -6197,7 +6215,7 @@ function ChatViewport({
             }}
             onMomentumScrollEnd={event => endGesture(event, 'momentum')}
             // A tap on the status bar is the reader's own way to the newest message, and sends no drag.
-            onScrollToTop={event => endGesture(event, 'top')}
+            onScrollToTop={event => { beforeCard.current = null; endGesture(event, 'top'); }}
             maxToRenderPerBatch={TRANSCRIPT_RENDER_BATCH_ROWS}
             initialNumToRender={INITIAL_RENDERED_TRANSCRIPT_ROWS}
             windowSize={Platform.OS === 'ios' ? 21 : 3}
