@@ -4,7 +4,7 @@ import { listNotifications } from '../services/pentacleStream';
 type AskRow = { eventCase?: string; notificationId?: string };
 
 // Terminal answers are absent from hello's open-only notification inventory.
-// Read recent chat answers once per focus/connection and backfill loaded identities in bounded batches.
+// The socket shares the recent page across chats. Older answers use their exact loaded IDs.
 export default function useTranscriptQuestionBackfill(
   streamId: string,
   enabled: boolean,
@@ -16,7 +16,7 @@ export default function useTranscriptQuestionBackfill(
     .map((row) => row.notificationId as string))].sort());
   useEffect(() => {
     if (includeRecent && enabled && streamId) {
-      void listNotifications({ states: ['answered', 'resolved'], merge: true }).catch(() => undefined);
+      void listNotifications({ recentAnswers: true }).catch(() => undefined);
     }
   }, [enabled, includeRecent, streamId]);
   const requested = useRef({ streamId, ids: new Set<string>() });

@@ -447,6 +447,10 @@ test('a slow link that breaks every minute: one newest page per reconnect, three
         jest.advanceTimersByTime(1000);
       });
     }
+    // History can time out even though this socket still answers pings.
+    const recent = socket.sent.map(raw => JSON.parse(raw)).filter(frame => frame.states?.includes('answered'));
+    expect(recent).toHaveLength(1);
+    expect(recent[0].limit).toBe(5);
     counted.push(count);
     expect(socket.readyState).toBe(MockWebSocket.OPEN);
     await dropBy('server', socket);
@@ -744,4 +748,50 @@ test('an unmapped focused read leaves the history window untouched', async () =>
   await act(async () => { jest.advanceTimersByTime(1000); });
   expect(home()?.coverageByWindow?.history).toBeUndefined();
   expect(olderReads(socket)).toHaveLength(0);
+});
+
+test('scrolling into an older answer restores its completed card by ID outside the recent page', async () => {
+  stream.__resetPentacleStreamForTests();
+  render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(0); });
+  const socket = latestSocket();
+  const lists = () => socket.sent.map(raw => JSON.parse(raw)).filter(frame => frame.type === 'notification.list');
+  await act(async () => {
+    snapshot(socket, linked, workingFrame);
+    socket.message({ type: 'session.inventory', sessions: [linked] });
+  });
+  const page = lists().find(frame => frame.states?.includes('answered'));
+  expect(page).toMatchObject({ states: ['answered', 'resolved'], limit: 5 });
+  await act(async () => {
+    socket.message({ type: 'notification.list.ok', request_id: page.request_id, notifications: [] });
+    for (const read of reads(socket)) socket.message({ type: 'request_stream_events.ok',
+      stream_id: read.stream_id, request_id: read.request_id, session_generation: linked.session_generation,
+      has_more: true, events: [row(100), row(101)] });
+    jest.advanceTimersByTime(1000);
+  });
+  expect(screen.queryByText('Answer sent')).toBeNull();
+  const list = screen.UNSAFE_getByType(FlatList);
+  const at = (y: number) => ({ nativeEvent: { contentOffset: { y }, contentSize: { height: 1400 }, layoutMeasurement: { height: 400 } } });
+  await act(async () => { list.props.onScrollBeginDrag(at(0)); list.props.onScroll(at(980)); });
+  const [older] = olderReads(socket);
+  expect(older).toBeDefined();
+  const id = 'old-notice';
+  const answer = { type: 'notification.answer', answer: { notification_id: id, selections: ['second'] } };
+  await act(async () => {
+    socket.message({ type: 'request_stream_events.ok', request_id: older.request_id, stream_id: older.stream_id,
+      session_generation: linked.session_generation, has_more: false, events: [{ ...row(99), text: JSON.stringify(answer) }] });
+    jest.advanceTimersByTime(400);
+  });
+  const exact = lists().filter(frame => frame.notification_ids);
+  expect(exact.map(frame => frame.notification_ids)).toEqual([[id]]);
+  await act(async () => {
+    socket.message({ type: 'notification.list.ok', request_id: exact[0].request_id, notifications: [{
+      notification_id: id, producer: 'agent_question.v1', state: 'answered', title: 'Older decision',
+      resolved_at: row(99).timestamp, question: { question_id: 'old-question', producer_stream_id: ASSISTANT_STREAM_ID,
+        state: 'answered', response_mode: 'single_choice', card: { v: 1, kind: 'decision', recommended: 'first' },
+        options: [{ value: 'first', label: 'First' }, { value: 'second', label: 'Second' }], answer: answer.answer },
+    }] });
+  });
+  expect(screen.getByRole('button', { name: /Answer sent.*Older decision.*Second/ })).toBeTruthy();
+  expect(lists().filter(frame => frame.states?.includes('answered'))).toHaveLength(1);
 });

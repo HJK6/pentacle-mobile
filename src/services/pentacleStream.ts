@@ -2673,7 +2673,8 @@ function armPendingRequestTimeout(requestId: string, pending: PendingRequest) {
     // The background question read leaves socket liveness to the watchdog.
     // The account read is advisory: a daemon that predates it never answers, and that must not
     // cost the operator their connection. The same holds for the check-in marks.
-    if (sendStillPending || pending.requestPrefix === 'prompt-list' || pending.requestPrefix === 'prompt-list-notifications'
+    if (sendStillPending || pending.requestPrefix === 'notification-lookup'
+      || pending.requestPrefix === 'prompt-list' || pending.requestPrefix === 'prompt-list-notifications'
       || pending.requestPrefix === 'account-status' || pending.requestPrefix === STATUS_LOG_READ
       || pending.requestPrefix === ORIGIN_REFRESH || pending.requestPrefix === 'thread-rpc:assistant.owed.checkins') return;
     if (pending.socket.readyState === WebSocket.OPEN) {
@@ -11419,20 +11420,30 @@ function readOpenQuestions() {
   void sendCommand<boolean>({ type: 'prompt.list', open: true }, 'prompt-list').catch(() => undefined);
 }
 
+// Chats share one small recovery read for answers with no transcript echo.
+// Opening another chat or returning to it must not page through notifications.
+let recentAnswersGeneration = -1;
+
 export async function listNotifications(args: {
   states?: string[];
   limit?: number;
   notificationIds?: string[];
-  merge?: boolean;
+  recentAnswers?: boolean;
 } = {}): Promise<PentacleNotification[]> {
   const payload: Record<string, unknown> = { type: 'notification.list' };
   if (args.notificationIds) {
     payload.notification_ids = args.notificationIds;
     return sendCommand<PentacleNotification[]>(payload, 'notification-lookup');
   }
+  if (args.recentAnswers) {
+    if (recentAnswersGeneration === currentSocketGeneration) return [];
+    recentAnswersGeneration = currentSocketGeneration;
+    return sendCommand<PentacleNotification[]>({
+      ...payload, states: ['answered', 'resolved'], limit: 5,
+    }, 'notification-lookup');
+  }
   if (Array.isArray(args.states)) payload.states = args.states;
   if (typeof args.limit === 'number') payload.limit = args.limit;
-  if (args.merge) return sendCommand<PentacleNotification[]>(payload, 'notification-lookup');
   readOpenQuestions();
   return sendCommand<PentacleNotification[]>(payload, 'notification-list');
 }

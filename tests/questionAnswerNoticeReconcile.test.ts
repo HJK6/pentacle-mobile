@@ -313,11 +313,15 @@ test.each([
   again.message({ type: 'session.inventory', sessions: [producerSession()] });
   const read = async (client: typeof stream, ws: MockWebSocket) => {
     ws.message({ type: 'notification', notification: { ...open, notification_id: 'other' } });
-    const result = client.listNotifications({ states: ['answered', 'resolved'], merge: true });
+    const result = client.listNotifications({ recentAnswers: true });
     const lookup = JSON.parse(ws.sent.at(-1)!);
-    expect(lookup).toMatchObject({ type: 'notification.list', states: ['answered', 'resolved'] });
+    expect(lookup).toMatchObject({ type: 'notification.list', states: ['answered', 'resolved'], limit: 5 });
+    // Another chat mounts while the first read is in flight, then regains focus.
+    await client.listNotifications({ recentAnswers: true });
     ws.message({ type: 'notification.list.ok', request_id: lookup.request_id, notifications: [saved] });
     await result;
+    await client.listNotifications({ recentAnswers: true });
+    expect(ws.sent.map(raw => JSON.parse(raw)).filter(frame => frame.states?.includes('answered'))).toHaveLength(1);
     verify(client);
     expect(client.getPentacleStreamState().notifications.some(row => row.notification_id === 'other')).toBe(true);
     expect(ws.sent.map(raw => JSON.parse(raw).type)).not.toContain('notification.resolve');

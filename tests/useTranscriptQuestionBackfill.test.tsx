@@ -38,7 +38,7 @@ test('cold chat retrieves recent answers without an event and older loaded answe
   const items = [{ eventCase: 'agent-question-answer', notificationId: 'older-answer' }];
   const { rerender } = renderHook<void, boolean>(enabled =>
     useTranscriptQuestionBackfill('sample:chat', enabled, items, true), { initialProps: true });
-  expect(list).toHaveBeenCalledWith({ states: ['answered', 'resolved'], merge: true });
+  expect(list).toHaveBeenCalledWith({ recentAnswers: true });
   expect(list).toHaveBeenCalledWith({ notificationIds: ['older-answer'] });
   rerender(true);
   expect(list).toHaveBeenCalledTimes(2);
