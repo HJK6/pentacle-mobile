@@ -7740,38 +7740,46 @@ describe('ordinary desk thread reading and sending', () => {
     },
   );
 
-  test.each(['words', 'photo'] as const)('Assistant links both answers to one message of two threads and finds it again from each (%s)', async kind => {
+  test.each(['words', 'photo'] as const)('Assistant shows every answer to one message of two threads once, and a quote finds it again from each (%s)', async kind => {
     const other = 'thr-' + 'b'.repeat(32), titles = {[thread_id]:'Demo playback', [other]:'Mobile'};
     list = {...list, threads:[thread_id, other].map(id => ({...wire.list.threads[0], thread_id:id, canonical_thread_id:id, merged_into:null, title:titles[id]}))} as typeof list;
     showReply = frame => ({...capable, thread_id:frame.thread_id as string, canonical_thread_id:frame.thread_id as string, title:titles[frame.thread_id as string]});
     const { request, answer, accept, stream_id } = await mountLinkedHome('saved', [thread_id, other]);
     const text = kind === 'words' ? 'Two things at once' : '';
-    // A photo without words has no preview.
+    // A photo without words has no preview, so its answers show the thread name alone.
     const parent = {stream_id, daemon_seq:20, message_id:'prompt-20', ...(text && {preview:text})};
     const asked = {...request, daemon_seq:20, message_id:'prompt-20', text, ...(!text && {attachments:[{key:'a'.repeat(64), mime:'image/png', bytes:68}]}),
       raw:{...request.raw, thread_origin:{direction:'for', thread_ids:[thread_id, other], sent_thread_ids:[thread_id, other]}}};
     const from = (id: string, n: number, words: string) => ({...answer, daemon_seq:n, message_id:'publication:' + n, reply_to_message_id:'prompt-20', text:words,
       raw:{...answer.raw, thread_origin:{direction:'from', thread_id:id, title:titles[id], handover:true, parent}}});
-    const page = [asked, from(other, 22, 'The slider is too wide.'), from(thread_id, 23, 'Seeking drops the sound.')];
+    // Each thread answers, and later gives one more result to the same message.
+    const answers = [[other, 22, 'The slider is too wide.'], [thread_id, 23, 'Seeking drops the sound.'],
+      [other, 40, 'The slider fits now.'], [thread_id, 41, 'The sound stays.']] as const;
+    const page = [asked, ...answers.map(([id, n, words]) => from(id, n, words))];
     const messages = () => screen.UNSAFE_queryAllByType(FlatList).find(node => node.props.testID === 'transcript-list')!.props.data as {messageId?:string}[];
+    const boxed = (id: string, words: string) => screen.getAllByTestId((text ? 'thread-quoted-answer-' : 'thread-named-answer-') + id)
+      .map(require('@testing-library/react-native').within).find((view: any) => view.queryByText(words)) as any;
+    await accept(page.slice(0, 3));
+    for (const event of page.slice(3)) await act(async () => socket.message({type:'chat.event', event}));
+    await tick(150);
     for (let read = 0; read < 2; read++) {
       await accept(page);
-      for (const [id, words] of [[other, 'The slider is too wide.'], [thread_id, 'Seeking drops the sound.']]) {
-        const box = require('@testing-library/react-native').within(await screen.findByTestId('thread-quoted-answer-' + id));
+      for (const [id, , words] of answers) {
+        const box = boxed(id, words);
         expect(!!box.queryByText('“' + text + '”')).toBe(kind === 'words');
-        expect(box.getByLabelText('Show original message in ' + titles[id])).toBeTruthy();
-        expect(box.getByText(words)).toBeTruthy();
+        expect(!!box.queryByLabelText('Show original message in ' + titles[id])).toBe(kind === 'words');
+        expect(box.getByLabelText('Open ' + titles[id])).toBeTruthy();
         expect(screen.getAllByText(words)).toHaveLength(1);
       }
       expect(screen.queryByText(/undefined|“”/)).toBeNull();
       expect(messages().filter(row => row.messageId === 'prompt-20')).toHaveLength(1);
     }
-    for (const id of [other, thread_id]) {
+    if (text) for (const [id, , words] of answers) {
       const jump = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => {});
       try {
-        fireEvent.press(screen.getByTestId('thread-quote-' + id));
+        fireEvent.press(boxed(id, words).getByLabelText('Show original message in ' + titles[id]));
         await tick(300);
-        // Exactly the original, not the other answer.
+        // Exactly the original, not another answer.
         expect(jump).toHaveBeenCalledWith(expect.objectContaining({index:messages().findIndex(row => row.messageId === 'prompt-20')}));
         expect(screen.queryByText(/Original message unavailable/)).toBeNull();
         fireEvent.press(screen.getByLabelText('Back to reply'));
