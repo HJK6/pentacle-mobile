@@ -436,7 +436,7 @@ def test_prompt_answer_invalid_choice_keeps_notification_open(registry, answer, 
                 await asyncio.wait_for(app.recv(), timeout=5)
                 await app.send(json.dumps({"type": "prompt.answer", "request_id": "p-invalid", "question_id": "mock-q-1", **answer}))
                 reply = json.loads(await asyncio.wait_for(app.recv(), timeout=5))
-                assert reply["type"] == "prompt.error"
+                assert reply["type"] == "prompt.answer.error"
                 assert reply["request_id"] == "p-invalid" and reply["error_code"] == "prompt_invalid"
                 assert daemon.notifications[nid]["state"] == "open"
                 assert daemon.notifications[nid]["question"]["state"] == "open"

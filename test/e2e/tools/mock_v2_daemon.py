@@ -356,7 +356,7 @@ class MockDaemon:
             return
 
         async def invalid(message: str) -> None:
-            await self._send(ws, {"type": "prompt.error", "request_id": request_id, "ok": False,
+            await self._send(ws, {"type": "prompt.answer.error", "request_id": request_id, "ok": False,
                                   "error_code": "prompt_invalid", "error": "prompt_invalid",
                                   "question_id": question_id, "message": message})
 
@@ -383,7 +383,7 @@ class MockDaemon:
         selections = list(msg["selections"]) if isinstance(msg.get("selections"), list) else None
         if question.get("response_mode") == "free_text":
             if selections or not (text or "").strip():
-                await self._send(ws, {"type": "prompt.error", "request_id": request_id, "ok": False, "error_code": "prompt_invalid", "error": "prompt_invalid", "question_id": question_id})
+                await self._send(ws, {"type": "prompt.answer.error", "request_id": request_id, "ok": False, "error_code": "prompt_invalid", "error": "prompt_invalid", "question_id": question_id})
                 return
             self._resolve_record(record, action_kind="resolved", selections=[], text=text)
         else:

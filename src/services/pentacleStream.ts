@@ -5964,7 +5964,7 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
     }
   }
 
-  if ((message.type === 'prompt.answer.ok' || message.type === 'prompt.answer.error') && typeof message.request_id === 'string') {
+  if ((message.type === 'prompt.answer.ok' || message.type === 'prompt.answer.error' || message.type === 'prompt.error') && typeof message.request_id === 'string') {
     const pending = pendingRequests.get(message.request_id);
     if (pending?.requestPrefix === 'prompt-answer') {
       settlePendingRequest(message.request_id);
@@ -9622,7 +9622,7 @@ async function dispatchOutboxAnswer(id: string, access?: ThreadAccess): Promise<
       if (code) {
         await outboxStore.update(id, (v) => ({ ...v, error: code }));
         if (e.kind === 'prompt_answer' || e.kind === 'thread_prompt_answer') {
-          if (e.frame.plan_revision && e.optimisticId) {
+          if (e.optimisticId) {
             const owner = optimisticQuestionAnswers.get(e.optimisticId);
             if (owner && owner.questionId === e.frame.question_id && owner.notificationId === e.notificationId) {
               discardOptimisticQuestionAnswer(e.optimisticId);
@@ -11308,7 +11308,7 @@ export async function answerDaemonPrompt(
   const generation = voiceScopeGeneration;
   await outboxStore.setScope(scope);
   const entry = {id: request_id, frame: payload, createdAt: Date.now(),
-    ...(args.planRevision && args.optimisticId && { optimisticId: args.optimisticId }) };
+    ...(args.optimisticId && { optimisticId: args.optimisticId }) };
   if (generation !== voiceScopeGeneration || outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope)) throw voiceError('auth_needed');
   await outboxStore.put(args.thread
     ? {...entry, kind: 'thread_prompt_answer', thread: args.thread, notificationId: args.thread.notificationId}

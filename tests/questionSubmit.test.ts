@@ -29,6 +29,7 @@ test('each durable item is one prompt.answer behind a queued optimistic answer',
   const onDurableAnswerQueued = jest.fn();
   await submitQuestionSubmission(actions, 's1', durable([{ questionId: 'q1' }, { questionId: 'q2' }]), { onDurableAnswerQueued });
   expect(actions.answerPrompt.mock.calls.map(([args]) => args.questionId)).toEqual(['q1', 'q2']);
+  expect(actions.answerPrompt.mock.calls[0][0]).toMatchObject({ notificationId: 'n1', optimisticId: 'opt1' });
   expect(actions.beginOptimisticQuestionAnswer).toHaveBeenCalledWith(expect.objectContaining({ streamId: 's1', notificationId: 'n1', questionId: 'q1' }));
   expect(actions.queueOptimisticQuestionAnswer).toHaveBeenCalledTimes(2);
   expect(onDurableAnswerQueued).toHaveBeenCalledTimes(2);

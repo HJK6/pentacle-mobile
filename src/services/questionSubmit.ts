@@ -98,7 +98,8 @@ export async function submitQuestionSubmission(
         await actions.answerPrompt({
           ...(submission.thread && {thread: submission.thread}),
           questionId: item.questionId,
-          ...(planRevision && { planRevision, notificationId: action.id, optimisticId }),
+          notificationId: resolution.notification_id, optimisticId,
+          ...(planRevision && { planRevision }),
           ...(resolution.selections ? { selections: resolution.selections } : {}),
           ...(resolution.text || resolution.custom_text || resolution.note
             ? { text: resolution.text || resolution.custom_text || resolution.note }
