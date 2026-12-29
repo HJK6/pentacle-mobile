@@ -10,6 +10,7 @@ type Action = (entry: ThreadIntentEntry) => void;
 export type Delivery = {
   source: {
     pending: {entry: ThreadIntentEntry; restored: boolean; canResume: boolean; canCheck: boolean; canRetry: boolean; matches: boolean}[];
+    submitting?: readonly { requestId: string }[];
     threadTitle: string; linkedFrom?: string; busy: boolean;
   };
   actions: { resume: Action; checkStatus: Action; retry: Action };
@@ -35,8 +36,9 @@ export function DeliveryControls({source, actions, navigate}: Delivery & {naviga
     const excerpt = !prefix && entry.intent.attachments?.length ? 'Photo'
       : (counts.get(prefix) ?? 0) > 1 ? entry.intent.input : prefix;
     const legacyDraft = restored && entry.kind === 'thread_intent' && entry.intent.protocol !== 'composite_v2';
-    const title = legacyDraft ? 'Draft restored' : threadIntentStatus(entry);
-    const detail = legacyDraft ? 'Unsent' : threadIntentDetail(entry, threadTitle);
+    const failedText = canRetry && !entry.state && !entry.intent.voice && !entry.intent.attachments && !!entry.intent.draftRevision;
+    const title = failedText ? 'Failed' : legacyDraft ? 'Draft restored' : threadIntentStatus(entry);
+    const detail = failedText ? '' : legacyDraft ? 'Unsent' : threadIntentDetail(entry, threadTitle);
     const description = <View style={styles.recoveryText}>
       <Text accessibilityRole="text" style={[styles.recoveryTitle, { color: palette.text }]}>{title}</Text>
       {detail || (pending.length > 1 && excerpt) ? <Text style={[styles.recoveryDetail, { color: palette.dim }]}>{[detail, pending.length > 1 ? excerpt : ''].filter(Boolean).join(' · ')}</Text> : null}

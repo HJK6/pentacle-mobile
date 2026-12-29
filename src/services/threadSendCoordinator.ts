@@ -52,7 +52,8 @@ export class ThreadSendCoordinator {
   private checkActive(intent: ThreadOutboxIntent): void {
     if (this.deps.outbox.snapshot().threadIntents.some((entry) => entry.intent.threadId === intent.threadId && entry.intent.retryOf === intent.requestId)) throw new Error('Thread intent superseded');
   }
-  async send(intent: ThreadOutboxIntent, onPrepared?: (entry: ThreadIntentEntry) => void, onPersisted?: () => void) {
+  async send(intent: ThreadOutboxIntent, onPrepared?: (entry: ThreadIntentEntry) => void, onPersisted?: () => void,
+             validate?: () => Promise<boolean>) {
     const scope = this.scope();
     this.checkTarget(intent);
     // Save independently. Only the transport claim waits for preceding taps.
@@ -63,6 +64,8 @@ export class ThreadSendCoordinator {
         : await this.deps.outbox.prepareThreadIntent(intent);
       this.checkScope(scope);
       if (entry.intent.draftRevision) await this.deps.outbox.clearThreadDraftIfRevision(this.deps.draftKey ?? entry.intent.threadId, entry.intent.draftRevision);
+      this.checkScope(scope);
+      if (validate && !await validate()) throw new Error('Thread destination unavailable');
       this.checkScope(scope);
       // V2 exposes Retry only after a local failure, never during the initial claim.
       if (intent.protocol !== 'composite_v2') onPrepared?.(entry);

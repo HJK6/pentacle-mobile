@@ -123,7 +123,8 @@ function useThreadSignals(threadId: string | undefined, show: Detail | null | un
     else if (prior.activity !== activity) signal('changed');
   }, [target, activity, cards, signal]);
 
-  const own = (intents ?? []).flatMap(entry => entry.kind === 'thread_intent' && entry.intent.threadId === threadId ? [entry] : []);
+  // Local saves and held retries have no remote turn to refresh.
+  const own = (intents ?? []).flatMap(entry => entry.kind === 'thread_intent' && entry.transportStarted && entry.intent.threadId === threadId ? [entry] : []);
   const states = JSON.stringify(own.map(entry => [entry.intent.requestId, entry.state ?? entry.refusalCode ?? null]));
   const open = JSON.stringify(own.filter(entry => !entry.refusalCode
     && !['answered', 'dropped', 'not_delivered', 'failed_after_delivery'].includes(entry.state ?? '')).map(entry => entry.intent.requestId));

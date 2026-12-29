@@ -38,6 +38,7 @@ const activeIntents = (entries: readonly ThreadIntentEntry[]) => {
   const retired = new Set(entries.flatMap((entry) => entry.intent.retryOf ? [JSON.stringify([entry.intent.threadId, entry.intent.retryOf])] : []));
   return entries.filter((entry) => !retired.has(JSON.stringify([entry.intent.threadId, entry.intent.requestId])));
 };
+const plain = (entry: ThreadIntentEntry) => !entry.intent.attachments && !entry.intent.voice;
 const resumable = (entry: ThreadIntentEntry) => (!entry.transportStarted && !entry.refusalCode)
   || (entry.intent.protocol === 'composite_v2' && !!entry.refusalCode);
 const newId = () => `thread-${uuid.v4()}`;
@@ -400,7 +401,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
         const revision = entry.intent.draftRevision!;
         if (entry.intent.protocol !== 'composite_v2' || state.threadDraftRevisions[id] === revision) {
           await next.clearDraftIfRevision(revision);
-        } else if (entry.refusalCode && state.threadDraftRevisions[id] === `cleared-${revision}`) {
+        } else if (!plain(entry) && entry.refusalCode && state.threadDraftRevisions[id] === `cleared-${revision}`) {
           await next.restoreDraft(entry.intent.requestId, revision, true);
         } else continue;
         if (!next.isCurrent() || bindingRef.current !== next || selectedRef.current !== id) return;
@@ -497,7 +498,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     const entry = snapshot?.threadIntents.find((item) => item.intent.requestId === intent.requestId);
     if (entry?.intent.protocol === 'composite_v2') {
       if (entry.state) return; // A pending read or status already confirmed this request.
-      if (revision && entry.refusalCode) {
+      if (revision && entry.refusalCode && !plain(entry)) {
         const previous = draftRevisions.current[id];
         const restored = await current.restoreDraft(intent.requestId, revision, true).catch(() => false);
         if (!current.isCurrent() || bindingRef.current !== current) return;
@@ -548,9 +549,12 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       ...(record ? { protocol: 'composite_v2' as const } : { expectedLead: { ...target.show.append_target! } }),
     };
     pendingInput.current = onConsumed ? { binding: current, id, revision, retire: onConsumed } : null;
-    // Text keeps its words beside the draft from the tap until the intent is durable.
-    const submitted = !resumed && !media;
-    if (submitted) current.submitDraft(text, revision);
+    const typed = !resumed && !media;
+    if (typed) {
+      retireInput(current, id, revision);
+      draftRevisions.current[id] = newId();
+      setDrafts(old => ({...old, [id]: ''}));
+    }
     const token = ++sendToken.current;
     busyRef.current = true; setBusy(true); setError('');
     setSubmitting(previous => [...previous, { requestId: intent.requestId, token }]);
@@ -582,7 +586,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       }
       // The intent owns newly uploaded photos. Keep the original draft text and
       // saved media until its revision is consumed by the durable send.
-      await current.setDraft(text, revision, media?.attachments ? savedMedia : media);
+      if (!typed) await current.setDraft(text, revision, media?.attachments ? savedMedia : media);
       if (!current.isCurrent() || bindingRef.current !== current) throw new Error('Thread authorization changed');
       const onPrepared = () => {
         if (!current.isCurrent() || bindingRef.current !== current || selectedRef.current !== id) return;
@@ -601,12 +605,6 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       }
       return current.coordinator.send(intent, onPrepared);
     })().catch((failure) => failedSend(current, intent, failure)).finally(() => {
-      // Words without a durable intent return ahead of anything typed since.
-      const back = submitted ? current.settleDraft(revision) : undefined;
-      if (back && bindingRef.current === current && selectedRef.current === id) {
-        draftRevisions.current[id] = back.revision;
-        setDrafts((old) => ({ ...old, [id]: back.text }));
-      }
       setSubmitting(previous => previous.filter(send => send.token !== token));
       if (bindingRef.current !== current || !current.isCurrent()) return;
       updateIntents(current, id);
@@ -627,11 +625,18 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   }, [updateIntents]);
   const retry = useCallback((entry: ThreadIntentEntry) => {
     const current = bindingRef.current, id = selectedRef.current, proof = retryProofs[entry.intent.requestId];
-    if (entry.intent.protocol === 'composite_v2') {
+    if (resumable(entry)) {
       const key = entry.intent.requestId;
-      if (!current?.isCurrent() || id !== entry.intent.threadId || entry.transportStarted || statusInFlight.current.has(key)) return;
+      if (!current?.isCurrent() || id !== entry.intent.threadId || statusInFlight.current.has(key)) return;
       statusInFlight.current.add(key); setError('');
-      void current.coordinator.resumeUnstarted(entry.intent, () => updateIntents(current, id))
+      const claimed = () => updateIntents(current, id);
+      const closed = showRef.current && closedRevision(showRef.current.show, id);
+      const saved = entry.intent.closedDecision;
+      const decision = saved && saved.route !== 'reopen' ? saved
+        : closed ? {route:'reopen' as const, expected_revision:closed} : undefined;
+      const work = entry.error === 'not_saved' ? current.coordinator.send(entry.intent, claimed)
+        : current.coordinator.resumeUnstarted(entry.intent, claimed, entry.refusalCode ? async () => true : undefined, decision);
+      void work
         .catch((failure) => failedSend(current, entry.intent, failure))
         .finally(() => { statusInFlight.current.delete(key); updateIntents(current, id); });
       return;
@@ -698,17 +703,20 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const linked = showRef.current?.show.linked_from;
   const delivery: Delivery | undefined = selected && binding?.isCurrent() ? {
     source: {
-      threadTitle, busy,
+      threadTitle, busy, submitting,
       linkedFrom: typeof linked === 'string' && linked.trim() && linked !== selected
         && (filtered || overviews.some(row => row.thread_id === linked)) ? linked : undefined,
       pending: recoverable.map(entry => {
         const restored = resumedId === entry.intent.requestId;
         const record = entry.intent.protocol === 'composite_v2';
-        const canResume = resumable(entry) && !restored && (!record || !!entry.refusalCode);
+        const canResume = !plain(entry) && resumable(entry) && !restored && (!record || !!entry.refusalCode);
         const canCheck = record ? !!entry.transportStarted && !entry.refusalCode && !entry.state && showRef.current?.show.pending_protocol === 'composite_v2'
           : !!entry.transportStarted && !entry.refusalCode && (!entry.state || entry.state === 'admitted' || entry.state === 'delivered' || (entry.state === 'not_delivered' && retryProofs[entry.intent.requestId]?.state !== 'not_delivered'));
-        const canRetry = record ? !entry.transportStarted && !entry.refusalCode && !restored : entry.state === 'not_delivered' && retryProofs[entry.intent.requestId]?.state === 'not_delivered';
-        return {entry, restored, canResume, canCheck, canRetry, matches: targetMatches(entry)};
+        const canRetry = resumable(entry)
+          ? !restored && (plain(entry) || (record && !entry.refusalCode))
+          : !record && entry.state === 'not_delivered' && retryProofs[entry.intent.requestId]?.state === 'not_delivered';
+        return {entry, restored, canResume, canCheck, canRetry, matches: record && entry.refusalCode && plain(entry)
+          && (!entry.intent.closedDecision || entry.intent.closedDecision.route === 'reopen') ? recordEnabled : targetMatches(entry)};
       }),
     },
     actions: { resume, retry, checkStatus },

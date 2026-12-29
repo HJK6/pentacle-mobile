@@ -43,9 +43,10 @@ function replyDestination() {
 }
 
 /** A reply that was taken over. Its own record says whether it got through. */
-type Sent = {kind: 'row' | 'record' | 'voice'; id: string; account: number; unclear?: boolean};
-function needsCheck({kind, id, account, unclear}: Sent) {
-  if (account !== stream.voiceTransportSnapshot().scopeGeneration) return false;
+type Sent = {kind: 'row' | 'record' | 'voice'; id: string; account: number; unclear?: boolean; dismissed?: boolean;
+  target?: Destination; retry?: () => Promise<unknown>};
+function needsCheck({kind, id, account, unclear, dismissed}: Sent) {
+  if (dismissed || account !== stream.voiceTransportSnapshot().scopeGeneration) return false;
   if (kind === 'voice') {
     const take = voiceDelivery.snapshot().takes.find(t => t.recordingId === id);
     return !!take && voiceSendNeedsAttention(take, Date.now());
@@ -57,18 +58,55 @@ function needsCheck({kind, id, account, unclear}: Sent) {
   const entry = outboxStore.snapshot().threadIntents.find(e => e.intent.requestId === id);
   return !!unclear && !!entry && (!entry.state || ['not_delivered', 'failed_after_delivery'].includes(entry.state));
 }
+function waitingReply(row?: {status: string}) {
+  return !!row && ['queued', 'dispatched', 'failed', 'indeterminate'].includes(row.status);
+}
+// An addressed reply belongs to its thread. Until the thread takes it, show its row
+// alongside the reply label without adding a second outgoing message to Home.
+function ReplyRow({reply}: {reply: Sent}) {
+  const {palette} = useActiveTheme();
+  const row = stream.usePentacleStreamSelectorWhen(reply.kind === 'row', state => state.optimisticSends?.[reply.id]);
+  const entry = useSyncExternalStore(reply.kind === 'record' ? outboxStore.subscribe : idle,
+    () => outboxStore.snapshot().threadIntents.find(e => e.intent.requestId === reply.id));
+  const [busy, setBusy] = useState(false);
+  const trying = useRef(false);
+  if (!reply.retry || reply.account !== stream.voiceTransportSnapshot().scopeGeneration) return null;
+  if (reply.kind === 'row' ? !waitingReply(row)
+      : !entry || !!entry.state) return null;
+  const retry = row ? row.status === 'failed' : !!reply.unclear && (!entry?.transportStarted || !!entry.refusalCode);
+  const words = row?.text ?? entry?.intent.input;
+  const send = async () => {
+    if (trying.current) return;
+    trying.current = true; setBusy(true);
+    try { await reply.retry?.(); } catch { /* The row keeps the failure. */ }
+    finally { trying.current = false; setBusy(false); }
+  };
+  return <View style={{flexDirection:'row', minHeight:44, alignItems:'center', gap:6}}>
+    <Text numberOfLines={2} style={{flex:1, color:palette.text}}>{words}</Text>
+    {retry && !busy ? <Pressable accessibilityRole="button" accessibilityLabel="Retry sending" onPress={send}
+      style={{minHeight:44, justifyContent:'center'}}><Text style={{color:palette.amber}}>Retry</Text></Pressable>
+      : <Text style={{color:palette.dim}}>Sending</Text>}
+  </View>;
+}
 const idle = () => () => {};
 function useSentReplies() {
   const [sent, setSent] = useState<Sent[]>([]);
-  const follow = useCallback((reply: Sent) => setSent(list => [...list.filter(({id}) => id !== reply.id), reply]), []);
-  // The next reply or send takes the line away. A reply still under way stays followed.
-  const dismiss = useCallback(() => setSent(list => list.some(needsCheck) ? list.filter(reply => !needsCheck(reply)) : list), []);
+  const follow = useCallback((reply: Sent) => setSent(list => [...list.filter(({id}) => id !== reply.id),
+    {...list.find(old => old.id === reply.id), ...reply}]), []);
+  // A later Send can dismiss a notice, never an earlier message that still needs Retry.
+  const dismiss = useCallback(() => setSent(list => list.filter(reply => {
+    if (!reply.retry) return !needsCheck(reply);
+    if (reply.account !== stream.voiceTransportSnapshot().scopeGeneration) return false;
+    if (reply.kind === 'record') return outboxStore.snapshot().threadIntents.some(e => e.intent.requestId === reply.id && !e.state);
+    const row = stream.getPentacleStreamState().optimisticSends?.[reply.id];
+    return waitingReply(row);
+  }).map(reply => needsCheck(reply) ? {...reply, dismissed:true} : reply)), []);
   const check = () => sent.some(needsCheck);
   const has = (kind: Sent['kind']) => sent.some(reply => reply.kind === kind);
   useVoiceSendTime(useVoiceDelivery().takes.filter(take => sent.some(({id}) => id === take.recordingId)));
   stream.usePentacleStreamSelectorWhen(has('row'), check);
   useSyncExternalStore(has('record') ? outboxStore.subscribe : idle, check, check);
-  return {follow, dismiss, unclear: check()};
+  return {sent, follow, dismiss, unclear: check()};
 }
 /** Words or photos in the reply box that no message has taken. */
 function hasDraft({target, home, binding, draftKey, text, media}: Address) {
@@ -101,7 +139,7 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>, compose
   };
   // Send was tapped without a connection. The line lasts until the connection is back.
   const [offline, setOffline] = useState(false);
-  const {follow, dismiss, unclear} = useSentReplies();
+  const {sent: replies, follow, dismiss, unclear} = useSentReplies();
   const closedAt = useRef(-Infinity);
   // Only the label that sent closes, and only when nothing newer is in its box.
   const close = useCallback((tap: number) => {
@@ -246,65 +284,60 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>, compose
   const send: RecordSend = async (text, consumed, media, claim) => {
     if (!address || !valid || !binding || selected.current !== address) throw new Error(stale);
     const {id, key} = address.target;
-    // Text keeps its words beside the draft from the tap until the intent is durable.
-    const submitted = !media && !claim;
-    if (submitted) binding.submitDraft(text, address.revision);
-    // An edit during the lookup keeps the send. Another destination or binding ends it.
-    const same = () => selected.current?.binding === binding && selected.current.target === address.target && !selected.current.locked;
-    // Words without a durable intent return ahead of anything typed since.
-    const settle = () => {
-      const back = submitted ? binding.settleDraft(address.revision) : undefined;
-      const current = selected.current;
-      if (!back || current?.binding !== binding) return;
-      const next = {...current, text:back.text, revision:back.revision};
-      selected.current = next;
-      setAddress(next);
-    };
-    try {
-      const checked = await checkDestination(address.draftKey, () => readDestination(id)).catch(() => null);
-      if (checked === undefined) return;
+    const typed = !media && !claim;
+    const requestId = claim?.requestId ?? newId();
+    const sent = {kind:'record' as const, id:requestId, account:address.account};
+    const validate = async (retry = false) => {
+      const checked = await orderedDestination(address.draftKey, () => readDestination(id)).catch(() => null);
       const fresh = checked?.value;
+      if (checked === undefined || !retry && generation.current !== address.tap) return false;
       if (!fresh || !writable(fresh, ASSISTANT_STREAM_ID) || destinationKey(fresh) !== key ||
           !binding.isCurrent() || live.current.get(id)?.key !== key) {
         lock();
-        return;
+        return false;
       }
-      if (submitted ? !same() : selected.current !== address) return;
-      if (!submitted) {
-        await binding.setDraft(text, address.revision, address.media);
-        if (selected.current !== address || !binding.isCurrent()) return;
-      }
-      const requestId = claim?.requestId ?? newId();
-      const sent = {kind:'record' as const, id:requestId, account:address.account};
-      let taken = false;
-      dismiss();
-      try {
-        await binding.coordinator.send({threadId:id, requestId, input:threadPhotoInput(text, media),
-          draftRevision:address.revision, ...media, ...(canWriteThreadRecord(fresh,id,true)
-            ? {protocol:'composite_v2' as const} : {expectedLead:fresh.append_target!})}, () => {
-          taken = true;
-          follow(sent);
-          const current = selected.current;
-          if (current?.draftKey === address.draftKey && current.revision === address.revision) {
-            consumed?.();
-            // Removing this submission can restore an earlier expired reply.
-            // Keep those words and their notice in the original reply box.
-            const saved = submitted ? binding.snapshot() : null;
-            const revision = saved?.threadDraftRevisions[current.draftKey];
-            const returned = revision && revision !== current.revision && saved?.threadDrafts[current.draftKey];
-            const next = {...current, revision:returned ? revision : newId(), text:returned || '', media:undefined};
-            selected.current = next;
-            setAddress(next);
-          }
-          close(address.tap);
-        }, claim?.onPersisted);
-      } catch {
-        if (!taken && selected.current?.binding === binding) setNotice(checkDelivery);
-      } finally {
-        // From here only the saved record can say that it got through.
-        if (taken) follow({...sent, unclear:true});
-      }
-    } finally { settle(); }
+      return true;
+    };
+    if (typed) {
+      selected.current = {...address, revision:newId(), text:''};
+      setAddress(selected.current);
+      consumed?.();
+    } else {
+      if (!await validate()) { lock(); return; }
+      if (selected.current !== address) return;
+      await binding.setDraft(text, address.revision, address.media);
+      if (selected.current !== address || !binding.isCurrent()) return;
+    }
+    const target = address.target.show;
+    let taken = false;
+    dismiss();
+    if (typed) follow({...sent, target:address.target, retry:async () => {
+      const entry = binding.snapshot()?.threadIntents.find(e => e.intent.requestId === requestId);
+      if (!entry || !binding.isCurrent()) return;
+      const checked = () => validate(true);
+      const take = () => close(address.tap);
+      if (entry.error === 'not_saved') return binding.coordinator.send(entry.intent, take, undefined, checked);
+      return binding.coordinator.resumeUnstarted(entry.intent, take, checked);
+    }});
+    try {
+      await binding.coordinator.send({threadId:id, requestId, input:threadPhotoInput(text, media),
+        draftRevision:address.revision, ...media, ...(canWriteThreadRecord(target,id,true)
+          ? {protocol:'composite_v2' as const} : {expectedLead:target.append_target!})}, () => {
+        taken = true;
+        follow(sent);
+        const current = selected.current;
+        if (!typed && current?.draftKey === address.draftKey && current.revision === address.revision) {
+          consumed?.();
+          selected.current = {...current, revision:newId(), text:'', media:undefined};
+          setAddress(selected.current);
+        }
+        close(address.tap);
+      }, claim?.onPersisted, typed ? validate : undefined);
+    } catch {
+      if (!taken && selected.current?.binding === binding) setNotice(checkDelivery);
+    } finally {
+      if (taken || typed) follow({...sent, unclear:true});
+    }
   };
   const record = address && binding ? {
     value: sameAccount ? address.text : '', edit, send,
@@ -358,7 +391,7 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>, compose
   }) : undefined, [address?.tap, address?.home]);
   const line = valid && (offline ? 'Not connected. Try again when the connection is back.' : notice) || (unclear ? checkDelivery : '');
   const unavailable = address?.home && replyDestination() === 'refused' ? stream.homeReplyRefusal().message : stale;
-  const banner = address ? <View style={{flexDirection:'row', minHeight:44, alignItems:'center', gap:6}}>
+  const labelView = address ? <View style={{flexDirection:'row', minHeight:44, alignItems:'center', gap:6}}>
     {valid && label && <ThreadMark path={label.mark} color={label.color} />}
     <View style={{flex:1}}>
       <Text numberOfLines={1} style={{color:palette.text}}>{valid && label ? 'Reply in ' + label.title : unavailable}</Text>
@@ -367,6 +400,8 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>, compose
     <Pressable accessibilityRole="button" accessibilityLabel="Cancel thread reply" onPress={() => { if (address.home) choose(); cancel(); }}
       style={{minWidth:56,minHeight:44,justifyContent:'center'}}><Text style={{color:palette.dim}}>Cancel</Text></Pressable>
   </View> : notice || line ? <Text accessibilityRole="alert" style={{color:palette.amber}}>{notice || line}</Text> : null;
+  const rows = replies.filter(reply => reply.target && labels.get(reply.target.id)?.key === reply.target.key);
+  const banner = rows.length ? <View>{rows.map(reply => <ReplyRow key={reply.id} reply={reply} />)}{labelView}</View> : labelView;
   return { select, banner, checkDestination, target:address?.home ? undefined : address?.target, replyTo:address?.home, valid, record, lock, dismiss, recording,
     taken:(id: string) => {
       if (!address) return;
@@ -383,6 +418,10 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>, compose
       else lock();
       return true;
     },
+    started:(id: string) => follow({...sentRow(id), target:address!.target, retry:() => stream.retryOptimisticSend(id)}),
+    chosen:() => !!address && generation.current === address.tap && sameWay(address) && address.access.current()
+      && live.current.get(address.target.id)?.key === address.target.key && !!live.current.get(address.target.id)?.writable,
+    failed:(id: string) => follow(sentRow(id)),
     timedOut:(id: string) => follow({...sentRow(id), unclear:true}),
     secondTap:() => Date.now() - closedAt.current < SECOND_TAP_MS,
     current:() => valid && !!address && address === selected.current && sameWay(address) && address.access.current() &&

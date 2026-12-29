@@ -7,7 +7,7 @@ const session = { stream_id: binding.streamId, host: 'host', session_name: 'orig
   session_generation: binding.generation, online: true, bootstrap_state: 'ready' };
 const read = 'thread_ledger.thread.show';
 const changed = 'The thread’s agent changed.';
-const unknown = 'Couldn’t verify the thread’s agent. Your draft is saved.';
+const unknown = 'Couldn’t verify the thread’s agent.';
 type Connection = Awaited<ReturnType<typeof connect>>;
 function answer(j: Connection, fields: Record<string, unknown> = {}) {
   const request = j.socket.frames(read).at(-1);
@@ -69,7 +69,13 @@ test('queued text survives restart under its original authority and stops on rea
   try {
     await flush();
     expect(fresh.socket.sends()).toEqual([]);
+    expect(fresh.socket.frames(read)).toHaveLength(0);
+    expect(fresh.stream.getPentacleStreamState().optimisticSends?.[id]).toMatchObject({
+      status: 'failed', failure_reason: unknown, text: 'queued' });
+    const retry = fresh.stream.retryOptimisticSend(id);
+    await flush();
     answer(fresh, { lead_qualifies: false });
+    await retry.catch(() => undefined);
     await flush();
     expect(fresh.socket.sends()).toEqual([]);
     expect(fresh.stream.getPentacleStreamState().optimisticSends?.[id]).toMatchObject({

@@ -1,4 +1,4 @@
-import { takeSendTurn } from './sendOrder';
+import { orderedDestination, takeSendTurn } from './sendOrder';
 import { registeredDraftKey } from './threadSendProtocol';
 import { normalizeWorkLanesInventory, parseWorkLaneUpdatesReply, parseWorkLaneUpdatesRequest, type WorkLaneUpdatesRequest, type WorkLaneUpdatesReply } from 'pentacle-chat-core';
 import { refreshChatTimeZone } from './chatTimeZone';
@@ -2212,6 +2212,18 @@ function failOldWaitingTexts() {
   armWaitingTextTimer();
 }
 
+// The shared reducer retracts the bubble when the provider returns a message to
+// its prompt. On the phone keep a failed row. Never prefill the native input.
+function withReturnedText(next: PhoneState, row: OptimisticSendState): PhoneState {
+  const {optimistic_id:id, stream_id:streamId, request_id:requestId} = row;
+  const visible = reduceSendOptimisticMessage(next, {
+    streamId, requestId, optimisticId:id, text:row.text, createdAt:row.created_at,
+    beginTurn:false, replyToMessageId:row.reply_to_message_id,
+  });
+  queuedOptimisticDispatchRequests.delete(id);
+  return markOptimisticFailedByOptimisticId({...visible, optimisticSends:{...visible.optimisticSends, [id]:row}}, id, 'not_landed');
+}
+
 function setState(next: PhoneState, notify = true) {
   if (!next.connected || next.connecting) {
     if (assistantInventory) {
@@ -2229,6 +2241,9 @@ function setState(next: PhoneState, notify = true) {
     if (notifications !== next.notifications) next = { ...next, notifications };
   }
   if (next.optimisticSends !== state.optimisticSends) {
+    for (const row of Object.values(next.optimisticSends ?? {})) {
+      if (row.status === 'returned_to_prompt' && isPlainText(row)) next = withReturnedText(next, row);
+    }
     for (const row of Object.values(state.optimisticSends ?? {})) {
       const current = next.optimisticSends?.[row.optimistic_id];
       // Dropped because a list came without its chat, not by a tap and not by a delivery.
@@ -7155,11 +7170,12 @@ function releaseSubscription() {
 function voiceScopeHashForOutbox(scope: { serverIdentity: string; credentialId: string }) {
   return voiceJsonHash([scope.serverIdentity, scope.credentialId]);
 }
-const registeredSends = new Map<string, { binding: ChatRegistration; scope: number; draftRevision?: string }>();
+const registeredSends = new Map<string, { binding: ChatRegistration; scope: number; draftRevision?: string; current?: () => boolean }>();
 // Keep the revision with this registration across checks and retries.
-export function onRegisteredAdmission(id: string, stored: () => void, submitted?: string, inBox?: () => boolean) {
+export function onRegisteredAdmission(id: string, stored: () => void, submitted?: string, inBox?: () => boolean, current?: () => boolean) {
   const bound = registeredSends.get(id);
   if (!bound) throw registrationFailure();
+  bound.current = current;
   bound.draftRevision = submitted ?? (state.optimisticSends?.[id]?.text
     ? outboxStore.draftRevision(registeredDraftKey(bound.binding)) : undefined);
   onComposerSaved(id, stored, inBox);
@@ -7198,7 +7214,7 @@ export function onTextAdmission(id: string, submitted: string) {
 }
 export function chatRegistrationError(code: string) {
   if (code === 'chat_agent_changed') return 'The thread’s agent changed.';
-  if (code === 'chat_agent_unknown') return 'Couldn’t verify the thread’s agent. Your draft is saved.';
+  if (code === 'chat_agent_unknown') return 'Couldn’t verify the thread’s agent.';
 }
 function registrationFailure(code: 'chat_agent_unknown' | 'chat_agent_changed' = 'chat_agent_unknown') {
   return Object.assign(new Error(chatRegistrationError(code)), { code });
@@ -7256,26 +7272,23 @@ function withFailure(e: OutboxEntry, error: string, id: string): OutboxEntry {
 const returningSends = new Set<string>();
 // In the box again, by the account's scope. Their records go once the draft can be saved.
 const handedBack = new Map<string, number>();
-/**
- * While a thread is open without the chat of the agent a message was for, nobody sees that message's row there.
- * One that certainly was not sent goes back into the thread's draft with its photos, its row and its record go.
- * One that was written and has no answer stays: it could go out twice.
- */
+// Only known-unsent photos and their captions return on a change of agent.
+// Typed messages remain on their original rows and cannot move to a new agent.
 export function returnUnsentMessages(threadId: string, openChat: string | undefined,
   toDraft: (words: string, images: ProcessedAsset[]) => Promise<unknown>): () => void {
   let ended = false;
-  const waiting = () => outboxStore.snapshot().entries.filter((e): e is OutboxText | OutboxPhoto => {
-    if ((e.kind !== 'text' && e.kind !== 'photo') || e.registration?.threadId !== threadId || e.registration.streamId === openChat) return false;
+  const waiting = () => outboxStore.snapshot().entries.filter((e): e is OutboxPhoto => {
+    if (e.kind !== 'photo' || e.registration?.threadId !== threadId || e.registration.streamId === openChat) return false;
     const id = String(e.frame.optimistic_id), row = state.optimisticSends?.[id];
     return (e.unsent || certainlyUnsent(id)) && (row ? row.status === 'failed' : chatMissing(e.streamId))
       && !returningSends.has(id) && !photoRetries.has(id) && !outboxPhotoSaves.has(id);
   });
-  const giveBack = async (e: OutboxText | OutboxPhoto) => {
+  const giveBack = async (e: OutboxPhoto) => {
     const id = String(e.frame.optimistic_id), scope = outboxStore.scopeHash();
     returningSends.add(id);
     try {
       if (handedBack.get(id) !== voiceScopeGeneration) {
-        const images = e.kind === 'photo' ? await outboxStore.copyImages(e) : [];
+        const images = await outboxStore.copyImages(e);
         if (scope !== outboxStore.scopeHash() || !outboxStore.get(e.id)) return;
         await toDraft(String(e.frame.text ?? e.frame.message ?? ''), images);
         handedBack.set(id, voiceScopeGeneration);
@@ -7283,7 +7296,6 @@ export function returnUnsentMessages(threadId: string, openChat: string | undefi
       // The words are saved before their record goes, and the record before its row.
       await outboxStore.saveDrafts();
       if (scope !== outboxStore.scopeHash()) return;
-      if (e.kind === 'text') await outboxStore.remove(e.id);
       await discardFailedOptimisticSend(id);
       await outboxStore.remove(e.id);
       handedBack.delete(id);
@@ -7306,7 +7318,7 @@ function sendCommand<T>(
     return sendCommandOnSocket<T>(payload, requestPrefix, options);
   const row = options.optimisticId ? state.optimisticSends?.[options.optimisticId] : undefined;
   if (row?.request_id.startsWith('photo-')) return Promise.resolve(true as T);
-  const bound = options.optimisticId && registeredSends.get(options.optimisticId);
+  const bound = options.optimisticId ? registeredSends.get(options.optimisticId) : undefined;
   const draftRevision = bound ? bound.draftRevision : options.optimisticId ? textSubmissions.get(options.optimisticId) : undefined;
   if (bound && bound.scope !== voiceScopeGeneration) return Promise.reject(registrationFailure());
   const registration = bound ? bound.binding : undefined;
@@ -7314,6 +7326,8 @@ function sendCommand<T>(
   const scope = currentOutboxScope();
   if (!scope && row && unsavedComposers.has(row.optimistic_id)) return Promise.reject(voiceError('auth_needed'));
   if (!scope) return sendCommandOnSocket<T>(payload, requestPrefix, { ...options, registration, threadAccess: access });
+  // An explicit Home reply must be offered on this connection at the tap.
+  const offlineReply = row && isHomeReply(row) && unsavedComposers.has(row.optimistic_id) && homeReplyGate() !== 'open';
   const scopeGeneration = voiceScopeGeneration;
   const request_id = options.requestId ?? requestId(requestPrefix);
   const originGeneration = registration?.generation ?? row?.origin_generation ??
@@ -7344,6 +7358,11 @@ function sendCommand<T>(
       id: options.optimisticId ?? request_id,
       createdAt: row?.created_at ?? Date.now(),
       streamId, originGeneration, registration, draftRevision,
+      // The write may reach the service before the process can record its reply.
+      ...(draftRevision && serviceAccepted() && {checkReceipt:true as const}),
+      // A crash during the registration check must leave Retry, never a reconnect dispatch.
+      ...(registration && certainlyUnsent(options.optimisticId!) && {error: chatRegistrationError('chat_agent_unknown'), unsent: true as const}),
+      ...(offlineReply && {error: HOME_REPLY_REFUSED, unsent:true as const}),
       frame: { ...payload, request_id },
     }, outboxScope).catch((error) => {
       // Delivered or sent anew in the meantime: the write below ends without an error.
@@ -7357,7 +7376,12 @@ function sendCommand<T>(
       throw error;
     });
     checkAccount();
-    if (options.optimisticId) composerSaved(options.optimisticId);
+    if (options.optimisticId && !bound?.current) composerSaved(options.optimisticId);
+    if (offlineReply && row) {
+      queuedOptimisticDispatchRequests.delete(row.optimistic_id);
+      markOptimisticFailed(row.optimistic_id, HOME_REPLY_REFUSED);
+      return false as T;
+    }
     if (turn.before) {
       // Saved, so its box is free. Everything the write depends on is checked after the wait.
       await turn.before;
@@ -7405,7 +7429,17 @@ function sendCommandOnSocket<T>(
     }
     try {
       const access = options.threadAccess ?? threadAccess(registration.threadId);
-      await verifyChatRegistration(registration, access);
+      const text = !/^(voice-send|photo)-/.test(options.requestId ?? '');
+      if (text) {
+        const checked = await orderedDestination(registeredDraftKey(registration), () => verifyChatRegistration(registration, access));
+        const bound = registeredSends.get(optimisticId);
+        if (!checked || bound?.current && !bound.current()) throw registrationFailure();
+        const saved = outboxStore.get(optimisticId);
+        if (scope === voiceScopeGeneration && saved?.kind === 'text' && saved.unsent && saved.frame.request_id === options.requestId)
+          await outboxStore.update(optimisticId, entry =>
+            entry.kind === 'text' && entry.frame.request_id === options.requestId ? {...entry, error:undefined, unsent:undefined} : entry);
+        if (bound?.current && !bound.current()) throw registrationFailure();
+      } else await verifyChatRegistration(registration, access);
       const current = state.optimisticSends?.[optimisticId];
       const target = state.sessions.find(s => s.stream_id === registration.streamId);
       if (!access.current() || socket !== ws || scope !== voiceScopeGeneration || !voiceTransportSnapshot().ready
@@ -7415,6 +7449,8 @@ function sendCommandOnSocket<T>(
         || payload.session_name !== target.session_name || payload.optimistic_id !== optimisticId)
         throw registrationFailure('chat_agent_changed');
     } catch (error) {
+      const bound = registeredSends.get(optimisticId);
+      if (bound) bound.current = undefined;
       const current = state.optimisticSends?.[optimisticId];
       if (current && !isVoiceOwnedSend(current) && isDelivered(current)) return true as T;
       if (scope === voiceScopeGeneration && current && current.request_id === options.requestId
@@ -7423,6 +7459,11 @@ function sendCommandOnSocket<T>(
         markOptimisticFailed(optimisticId, (error as Error).message);
       }
       throw error;
+    }
+    if (registeredSends.get(optimisticId)?.current) {
+      const bound = registeredSends.get(optimisticId)!;
+      bound.current = undefined;
+      composerSaved(optimisticId);
     }
     return write(expectedChatSupported
       ? { ...payload, expected_chat: { thread_id: registration.threadId, generation: registration.generation } } : payload);
@@ -9807,7 +9848,9 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
   // A scoped, already observed same-generation echo wins before the reducer
   // can replace its event with a client-origin row for the same logical ID.
   if (e.kind === 'text' && restoresFailed && hasObservedAuthoritativeUser(e, scopeHash, state)) return false;
-  if (e.registration) registeredSends.set(id, { binding: e.registration, scope: voiceScopeGeneration });
+  const checkReceipt = e.kind === 'text' && e.checkReceipt && !restoresFailed;
+  if (e.registration) registeredSends.set(id, { binding: e.registration, scope: voiceScopeGeneration, draftRevision:e.draftRevision });
+  else if (e.kind === 'text' && e.draftRevision) textSubmissions.set(id, e.draftRevision);
   if (!unansweredWrites.has(id)) unansweredWrites.set(id, e.unsent ? 0 : Infinity);
   const attachments =
     hasDocument ? rowAttachments(e as OutboxPhoto)
@@ -9846,6 +9889,7 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
             ? { reply_to_question_id: String(e.frame.reply_to_question_id) }
             : {}),
           ...(e.originGeneration !== undefined ? { origin_generation: e.originGeneration } : {}),
+          ...(checkReceipt && {status:'indeterminate' as const}),
           ...(restoresFailed
             ? { status: 'failed' as const, failure_reason: hasDocument && e.error ? documentRefusalText(e.error) ?? e.error : e.registration && e.error || DELIVERY_UNCONFIRMED }
             : {}),
@@ -9873,7 +9917,8 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
   }
   const folded = e.kind === 'text' && rememberColdRestoredFailure(e, scopeHash, state, next, now);
   setState(next);
-  if (e.kind === 'text' && !e.error) queuedOptimisticDispatchRequests.add(id);
+  if (checkReceipt) queueSendReceiptQuery(String(e.frame.request_id));
+  else if (e.kind === 'text' && !restoresFailed) queuedOptimisticDispatchRequests.add(id);
   return folded;
 }
 async function restoreOutboxOnConnection() {

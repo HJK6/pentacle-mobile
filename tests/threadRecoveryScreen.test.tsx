@@ -122,21 +122,19 @@ test('an uncertain submitted turn stays visible while a new draft can be sent in
 });
 
 
-test('Resume restores an unstarted draft without transport; explicit Send uses the original intent', async () => {
+test('an unstarted message stays on its own row and only Retry uses the original intent', async () => {
   mockEntries = [entry({ transportStarted: false })];
   mockResume.mockResolvedValue({ kind: 'admitted' });
   await open();
-  await waitFor(() => expect(screen.getByLabelText('Resume message “First message”')).toBeTruthy());
+  const retry = await screen.findByLabelText('Retry message “First message”');
+  expect(screen.getByLabelText('draft').props.children).toBe('');
   expect(mockSend).not.toHaveBeenCalled(); expect(mockResume).not.toHaveBeenCalled();
-  fireEvent.press(screen.getByLabelText('Resume message “First message”'));
-  await waitFor(() => expect(screen.getByLabelText('draft').props.children).toBe('First message'));
-  expect(mockSend).not.toHaveBeenCalled(); expect(mockResume).not.toHaveBeenCalled();
-  fireEvent.press(screen.getByLabelText('send'));
-  // An open thread resumes with no closed decision.
-  await waitFor(() => expect(mockResume).toHaveBeenCalledWith(mockEntries[0].intent, expect.any(Function), expect.any(Function), undefined));
+  fireEvent.press(retry);
+  await waitFor(() => expect(mockResume).toHaveBeenCalledWith(mockEntries[0].intent, expect.any(Function), undefined, undefined));
   expect(mockSend).not.toHaveBeenCalled();
+  expect(mockRestoreDraft).not.toHaveBeenCalled();
+  expect(screen.getByLabelText('draft').props.children).toBe('');
 });
-
 
 test('refresh distinguishes two independently failed turns and does not silently retry', async () => {
   const first = entry({ state: 'admitted', dispatchId: 'dispatch-a' });
@@ -181,20 +179,23 @@ test('the composer stays disabled until submitted draft recovery completes', asy
 });
 
 
-test('Resume never overwrites a newer draft and sends nothing', async () => {
+test('Retry never overwrites a newer draft', async () => {
   mockEntries = [entry({ transportStarted: false })]; mockDraft = 'Newer draft'; mockRevision = 'newer-revision';
   await open();
-  fireEvent.press(screen.getByLabelText('Resume message “First message”'));
-  await waitFor(() => expect(mockRestoreDraft).toHaveBeenCalled());
+  mockResume.mockResolvedValue({ kind: 'admitted' });
+  fireEvent.press(screen.getByLabelText('Retry message “First message”'));
+  await waitFor(() => expect(mockResume).toHaveBeenCalledTimes(1));
+  expect(mockRestoreDraft).not.toHaveBeenCalled();
   expect(screen.getByLabelText('draft').props.children).toBe('Newer draft');
-  expect(mockSend).not.toHaveBeenCalled(); expect(mockResume).not.toHaveBeenCalled();
+  expect(mockSend).not.toHaveBeenCalled();
 });
 
 
-test('editing a resumed draft creates a separate intent and never dispatches the original', async () => {
+test('editing beside an unstarted message creates a separate intent and never dispatches the original', async () => {
   mockEntries = [entry({ transportStarted: false })]; mockSend.mockResolvedValue({ kind: 'admitted' });
-  await open(); fireEvent.press(screen.getByLabelText('Resume message “First message”'));
-  await waitFor(() => expect(screen.getByLabelText('draft').props.children).toBe('First message'));
+  await open();
+  await screen.findByLabelText('Retry message “First message”');
+  expect(screen.getByLabelText('draft').props.children).toBe('');
   await act(async () => { fireEvent.press(screen.getByLabelText('edit')); await Promise.resolve(); });
   fireEvent.press(screen.getByLabelText('send'));
   await waitFor(() => expect(mockSend).toHaveBeenCalled());
@@ -203,13 +204,14 @@ test('editing a resumed draft creates a separate intent and never dispatches the
   expect(mockResume).not.toHaveBeenCalled();
 });
 
-test('Resume is local even after lead replacement, while Send remains disabled for the old target', async () => {
+test('a replacement lead cannot receive an earlier unsent message', async () => {
   mockShow = { ...mockWire.show, append_target: { ...mockWire.show.append_target, generation: 'replacement-generation' } };
   mockEntries = [entry({ transportStarted: false })];
   await open();
-  fireEvent.press(screen.getByLabelText('Resume message “First message”'));
-  await waitFor(() => expect(screen.getByLabelText('draft').props.children).toBe('First message'));
-  expect(screen.getByLabelText('send').props.accessibilityState.disabled).toBe(true);
+  const retry = await screen.findByLabelText('Retry message “First message”');
+  expect(retry.props.accessibilityState.disabled).toBe(true);
+  fireEvent.press(retry);
+  expect(screen.getByLabelText('draft').props.children).toBe('');
   expect(mockSend).not.toHaveBeenCalled(); expect(mockResume).not.toHaveBeenCalled();
 });
 

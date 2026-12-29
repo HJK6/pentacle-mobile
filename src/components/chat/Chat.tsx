@@ -21,7 +21,7 @@ import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
 import { selectSessionDetail, decodeThreadTimelineKey, QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart, type ThreadTimelineKey } from 'pentacle-chat-core';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
 import { useChatTimeZone } from '../../../src/services/chatTimeZone';
-import { useComposerDraft, draftText, draftRevision, savedDraftRevision, submitSelection, unclaimedDraft, assetLeaving, releaseDraft, restoreDraft, submitDraft, settleDraft } from '../../../src/services/composerDrafts';
+import { useComposerDraft, draftText, draftRevision, savedDraftRevision, takeTypedDraft, submitSelection, unclaimedDraft, assetLeaving, restoreDraft, submitDraft, settleDraft } from '../../../src/services/composerDrafts';
 import { consumeStagedAttachments, stagingGeneration, useStagedAttachments } from '../../../src/services/composerAttachments';
 import { countWaitingRows, getPentacleStreamState, holdPentacleChatRows, olderReadRoomIn, requestStatusLog, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
 import { presentEarlierLocalMessages } from '../../../src/services/coldOutboxPresentation';
@@ -1050,7 +1050,7 @@ type ChatFeed = {
   linkedEntries?: readonly ThreadTimelineEntry[];
   events?: readonly ThreadRow[];
   ledger?: Pick<LedgerSource, 'pages' | 'messages' | 'intents' | 'coveredConfirmed' | 'readOnly' | 'sourceDetail' | 'inlineHome'>
-    & { home?: readonly PentacleTranscriptItem[]; preview?: ThreadMessageView };
+    & { home?: readonly PentacleTranscriptItem[]; preview?: ThreadMessageView; submitting?: Delivery['source']['submitting'] };
   takes?: readonly VoiceTake[];
   authoritative?: ReturnType<typeof resolvedDurableQuestionProjections>;
   projections?: Record<string, SessionQuestionAnswerProjection>;
@@ -1087,7 +1087,7 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
   // or a successful head requested after confirmation covers the receipt.
   const provisional: ThreadRow[] = [], confirmed: ThreadRow[] = [];
   let upload = ledger?.preview;
-  for (const receipt of ledgerReceipts(ledger?.intents ?? [])) {
+  for (const receipt of ledgerReceipts(ledger?.intents ?? [], ledger?.submitting)) {
     const id = receiptKey(receipt.row);
     if (id === upload?.requestId) upload = undefined;
     if (!id || echoes.has(id) || (receipt.confirmed && covered?.has(id))) continue;
@@ -1305,7 +1305,6 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recoveryLastDispatchRef = useRef(0);
   const recoveryFetchStreamsRef = useRef<Set<string>>(new Set());
-  const restoredReturnedDraftIdsRef = useRef<Set<string>>(new Set());
   // B1: latest busy-turn state for the (closure-captured) send handler — a send is
   // queued vs. dispatched based on the turn state at the moment of the tap.
   const isWorkingRef = useRef(false);
@@ -1316,7 +1315,6 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const escLatchRef = useRef<string | null>(null);
   const [composerNotice, setComposerNotice] = useState<string | null>(null);
   const [interruptRetryIdentity, setInterruptRetryIdentity] = useState<string | null>(null);
-  const [returnedDraftPrefill, setReturnedDraftPrefill] = useState<{ text: string; token: number } | null>(null);
   const [historyRetryToken, setHistoryRetryToken] = useState(0);
   const [recoveryTick, setRecoveryTick] = useState(0);
   // FEAT-LOAD-RECONNECTING-HINT: true once the loading state has been showing
@@ -1498,7 +1496,6 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     workingState,
     sending,
     sendingImmediate,
-    returnedToPromptDraft,
     earlierLocalMessageIds,
     earlierLocalScope,
     earlierLocalRows,
@@ -1633,16 +1630,6 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       setInterruptRetryIdentity(null);
     }
   }, [interruptRetryIdentity, showWorking, workingIdentity]);
-  useEffect(() => {
-    if (!returnedToPromptDraft?.optimisticId) return;
-    if (restoredReturnedDraftIdsRef.current.has(returnedToPromptDraft.optimisticId)) return;
-    restoredReturnedDraftIdsRef.current.add(returnedToPromptDraft.optimisticId);
-    setReturnedDraftPrefill({
-      text: returnedToPromptDraft.text,
-      token: Date.now(),
-    });
-  }, [returnedToPromptDraft?.optimisticId, returnedToPromptDraft?.text]);
-
   // B1 (multi-ESC debounce, D4): issue exactly one `send.interrupt` per working
   // turn. The latch is keyed to the working turn's identity (optimisticId+sentAt),
   // so repeat presses in the same turn no-op and a new working turn re-arms it. A
@@ -2825,8 +2812,6 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     setQuestionSubmitting(false);
     setQuestionSubmitError(null);
     setQuestionAnswerProjections({});
-    setReturnedDraftPrefill(null);
-    restoredReturnedDraftIdsRef.current.clear();
     if (recoveryTimerRef.current) {
       clearTimeout(recoveryTimerRef.current);
       recoveryTimerRef.current = null;
@@ -3232,8 +3217,9 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     owner: {settle: boolean},
   ) => {
     const showSent = afterAdmission();
-    if (address.target && (!registration || !address.current())) throw new Error('Choose the thread again.');
-    if (registration) {
+    const typed = !!onAdmitted && !upload && !optimisticAttachments?.length;
+    if (!typed && address.target && (!registration || !address.current())) throw new Error('Choose the thread again.');
+    if (registration && !typed) {
       try {
         const verified = await address.checkDestination(registeredDraftKey(registration), () => pentacleStreamRuntime.verifyChatRegistration(registration));
         if (!verified) return;
@@ -3244,13 +3230,13 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       }
       if ((current && !current('destination')) || (address.target && !address.current())) return;
     }
-    if (address.replyTo && address.held()) return;
+    if (!typed && address.replyTo && address.held()) return;
     const live = pentacleStreamRuntime.getPentacleStreamState();
     const streamId = replyStreamId;
     const liveSession = live.sessions
       .find((item) => item.stream_id === streamId);
     const target = address.target ? liveSession : session;
-    if (!target || !isPentacleSessionSendEligible(liveSession)) {
+    if (!typed && (!target || !isPentacleSessionSendEligible(liveSession))) {
       throw new Error('Chat session is not ready');
     }
     if (!address.target) probeFocusedLiveness('send');
@@ -3263,7 +3249,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       working: isWorkingRef.current,
     });
     const afterSend = () => {
-      onAdmitted?.();
+      if (!typed) onAdmitted?.();
       if (address.target) address.taken(optimisticId);
       else {
         actions.clearDraft(streamId);
@@ -3309,30 +3295,41 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     setComposerNotice(null);
     address.dismiss();
     const replyMetadata = address.replyTo ? { replyToMessageId: address.replyTo } : undefined;
-    // An unchanged draft that the outbox refused stays in its box, without a second Retry owner.
+    // Only an attachment still in the box can reclaim a failed save.
     const giveBack = (id: string) => {
       if (!onAdmitted || !pentacleStreamRuntime.dropUnsavedComposer(id)) return false;
       owner.settle = true;
       return true;
     };
-    const queued = address.target
+    let queued = address.target
       ? ['pending', 'working'].includes(selectStreamSlice(live, streamId, { visibleCount: 1, includeDraft:false }).turn.phase)
       : isWorkingRef.current;
-    const optimisticId = queued
-      ? registration ? actions.enqueueTurn(streamId, text, optimisticRowAttachments, undefined, { registration })
-        : replyMetadata ? actions.enqueueTurn(streamId, text, optimisticRowAttachments, replyMetadata)
-          : actions.enqueueTurn(streamId, text, optimisticRowAttachments)
-      : registration ? actions.sendTurn(streamId, text, optimisticRowAttachments, undefined, registration)
+    const enqueue = () => registration ? actions.enqueueTurn(streamId, text, optimisticRowAttachments, undefined, { registration })
+      : replyMetadata ? actions.enqueueTurn(streamId, text, optimisticRowAttachments, replyMetadata)
+        : actions.enqueueTurn(streamId, text, optimisticRowAttachments);
+    let optimisticId = queued ? enqueue() : registration ? actions.sendTurn(streamId, text, optimisticRowAttachments, undefined, registration)
         : replyMetadata ? actions.sendTurn(streamId, text, optimisticRowAttachments, replyMetadata)
           : hasAttachments ? actions.sendTurn(streamId, text, optimisticRowAttachments) : actions.sendTurn(streamId, text);
+    // The turn can start between the last render and the tap.
+    if (!queued && typed && !optimisticId) {
+      queued = true;
+      optimisticId = enqueue();
+    }
     if (!optimisticId) return;
+    // A text row owns the tap immediately. The socket and storage never read or edit the next input.
+    if (typed) {
+      onAdmitted();
+      if (address.target) address.started(optimisticId);
+    }
     if (!address.target) isWorkingRef.current = true;
     const trace = {stream_id: streamId, optimistic_id: optimisticId, attachment_count: optimisticRowAttachments?.length ?? 0};
     logHarnessUiTrace(queued ? 'send_optimistic_queued' : 'send_optimistic_inserted', trace);
-    if (registration) pentacleStreamRuntime.onRegisteredAdmission(optimisticId, afterSend, submitted, upload ? undefined : current);
+    const inBox = typed ? () => false : upload || replyMetadata ? undefined : current;
+    if (registration) pentacleStreamRuntime.onRegisteredAdmission(optimisticId, afterSend, submitted, inBox,
+      typed && address.target ? address.chosen : undefined);
     else {
       if (submitted) pentacleStreamRuntime.onTextAdmission(optimisticId, submitted);
-      if (onAdmitted) pentacleStreamRuntime.onComposerSaved(optimisticId, afterSend, replyMetadata || upload ? undefined : current);
+      if (onAdmitted) pentacleStreamRuntime.onComposerSaved(optimisticId, afterSend, inBox);
       else afterSend();
     }
     owner.settle = false;
@@ -3360,6 +3357,11 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       });
     } catch (error) {
       if (giveBack(optimisticId)) throw error;
+      if (typed && address.replyTo) address.taken(optimisticId);
+      if (typed && address.target) {
+        address.failed(optimisticId);
+        if ((error as {code?: string})?.code === 'chat_agent_changed') address.lock();
+      }
       // Send leg only (the upload leg settled above): a transport rejection is
       // either pre-dispatch — the row is still `queued`, registered by
       // sendPentacleMessage, and `dispatchOfflineQueuedSends` resubmits it once
@@ -3379,6 +3381,10 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         if (address.target) address.timedOut(optimisticId);
         return;
       }
+      if (typed) {
+        actions.markOptimisticFailed(optimisticId, error instanceof Error ? error.message : 'send_error');
+        return;
+      }
       markFailedAndThrow(optimisticId, error);
     }
   }, [actions, isFocused, afterAdmission, session, replyStreamId, registration, address]);
@@ -3392,9 +3398,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     current?: DraftCheck,
     submitted?: string,
   ) => {
-    // Until a row takes the submitted words, this send returns them when it ends.
-    // A row keeps them through Retry; they come back only on a cold start.
-    const owner = {settle: !!submitted};
+    // Only staged media still owns a provisional caption before admission.
+    const owner = {settle: !!submitted && !!upload};
     try { await sendComposerText(text, optimisticAttachments, thumbs, upload, onAdmitted, current, submitted, owner); }
     finally { if (owner.settle && submitted) settleDraft(submitted); }
   }, [sendComposerText]);
@@ -3846,8 +3851,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           voiceOriginLabel: address.target?.title ?? title, host: hostTitle, conversationVisible,
           disabled: !!(address.target || address.replyTo) && !address.valid,
           submissionDisabled: address.target ? !address.valid : !sessionSendEligible || !!address.replyTo && !address.valid,
-          refocusToken: 0, guardedPrefillText: address.target ? undefined : returnedDraftPrefill?.text,
-          guardedPrefillToken: address.target ? undefined : returnedDraftPrefill?.token, onFocus: handleComposerFocus,
+          refocusToken: 0, onFocus: handleComposerFocus,
           onSend: handleComposerSend, onError: presentSendError,
           onRecording: address.recording, secondTap: address.secondTap, replyTo: address.replyTo,
         }}
@@ -5387,10 +5391,11 @@ function LedgerChat({source, actions, extras, history}: LedgerConversation & His
   }, [voice, threadId, readOnly]);
   const home = usePentacleStreamSelectorWhen(!!source.inlineHome, state => source.inlineHome
     ? selectSessionDetail(state, ASSISTANT_STREAM_ID, {visibleCount: 'all', includeDraft: false})?.transcriptItems : undefined);
+  const submitting = source.delivery?.submitting;
   const feed = useMemo<ChatFeed>(() => ({
-    ledger: {pages, messages, home, preview, inlineHome:source.inlineHome, readOnly, sourceDetail, intents, coveredConfirmed},
+    ledger: {pages, messages, home, preview, submitting, inlineHome:source.inlineHome, readOnly, sourceDetail, intents, coveredConfirmed},
     takes:retainedTakes,
-  }), [pages, messages, home, preview, source.inlineHome, retainedTakes, readOnly, sourceDetail, intents, coveredConfirmed]);
+  }), [pages, messages, home, preview, submitting, source.inlineHome, retainedTakes, readOnly, sourceDetail, intents, coveredConfirmed]);
   const transcriptData = useChatTranscript(feed, sourceNavigation?.exact);
   const nextKey = pages?.at(-1)?.next_key;
   const paging = earlierHistory(pages?.at(-1), nextKey && onLoadEarlier ? () => onLoadEarlier(nextKey) : undefined);
@@ -5476,18 +5481,21 @@ function withLinkedHistory(native: ThreadRow[], entries: readonly ThreadTimeline
   return rows.concat(linked.reverse());
 }
 
-function ledgerReceipts(turns: readonly ThreadTurn[]) {
+function ledgerReceipts(turns: readonly ThreadTurn[], submitting?: Delivery['source']['submitting']) {
   const superseded = new Set(turns.map(turn => turn.intent.retryOf));
   const receipts: {row: ThreadRow; confirmed: boolean}[] = [];
   for (const turn of turns) {
-    if (turn.kind !== 'thread_intent' || !turn.transportStarted || turn.refusalCode) continue;
+    if (turn.kind !== 'thread_intent') continue;
     const {intent, state, createdAt} = turn, id = intent.requestId;
+    const typed = !!intent.draftRevision && !intent.attachments && !intent.voice;
+    if (!typed && (!turn.transportStarted || turn.refusalCode)) continue;
     if (superseded.has(id) || (isThreadVoiceRequestId(id) && !state)) continue;
     if (intent.protocol !== 'composite_v2' && state && state !== 'admitted' && state !== 'delivered') continue;
     const saved = threadTurnAccepted(turn);
     const time = new Date(createdAt);
     receipts.push({confirmed:saved, row:ledgerMessage({kind:'input', id:inputKey(id), requestId:id, author:'You',
       text:intent.input, localIntent:true, ...threadMedia(intent),
+      ...(typed && !saved && submitting?.some(send => send.requestId === id) && {label:'Sending'}),
       timestamp: !saved && Number.isFinite(time.getTime()) ? time.toISOString() : undefined})});
   }
   return receipts;
@@ -6417,16 +6425,19 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
     if (!record) {
       const text = claim?.ownsWords === false ? '' : value.trim();
       const sameWords = () => epoch === stagingGeneration() && (!streamId || draftRevision(streamId) === revision);
-      // An edit during a destination check normally cancels it. A second explicit
-      // submission keeps both snapshots, in order, under the same destination.
+      // Only media still depends on the selected files and caption during validation.
       const authorized: DraftCheck = purpose => epoch === stagingGeneration()
         && (sameWords() || (purpose === 'destination' && (claim?.ownsWords === false || !!claim?.followed())))
         && assets.every(asset => selection().includes(asset));
       try {
-        const submitted = streamId && send && text ? submitDraft(streamId, text) : undefined;
+        const submitted = streamId && send && text
+          ? assets.length ? submitDraft(streamId, text) : savedDraftRevision(streamId) : undefined;
         await send?.(text, optimistic, assets.length ? thumbs : undefined, assets.length ? beginStagedUpload(assets) : undefined, () => {
           claim?.release();
-          if (claim?.ownsWords !== false && sameWords()) { edit(''); admitted(); }
+          if (!assets.length) {
+            if (streamId) takeTypedDraft(streamId); else edit('');
+            admitted();
+          } else if (claim?.ownsWords !== false && sameWords()) { edit(''); admitted(); }
           if (epoch === stagingGeneration() && assets.length) setSelected(now => now.filter(asset => !assets.includes(asset)));
           saved?.();
         }, authorized, submitted);
@@ -6474,8 +6485,6 @@ export function ComposerBar({
   submissionDisabled = false,
   dismissToken,
   refocusToken,
-  guardedPrefillText,
-  guardedPrefillToken,
   onFocus,
   onSend,
   onError,
@@ -6497,8 +6506,6 @@ export function ComposerBar({
   submissionDisabled?: boolean;
   dismissToken: number;
   refocusToken: number;
-  guardedPrefillText?: string;
-  guardedPrefillToken?: number;
   onFocus: () => void;
   onSend?: Send;
   onError: (message: string) => void;
@@ -6621,12 +6628,6 @@ export function ComposerBar({
       inputRef.current?.focus();
     }
   }, [refocusToken]);
-
-  useEffect(() => {
-    if (!guardedPrefillToken || guardedPrefillText === undefined) return;
-    if (!composer && (!streamId || releaseDraft(streamId))) setComposer(guardedPrefillText);
-    inputRef.current?.focus();
-  }, [guardedPrefillText, guardedPrefillToken]);
 
   const pick = async (source: 'camera' | 'library' | 'files') => {
     if (!mediaEnabled || picking || mediaSending.current) return;

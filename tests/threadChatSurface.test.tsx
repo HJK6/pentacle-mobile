@@ -253,8 +253,9 @@ test.each(['send', 'resume', 'edited', 'refused', 'moved'])('native input retire
     await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
     expect(resume ? resumeUnstarted : send).toHaveBeenCalledTimes(1);
     if (kind === 'refused') {
-      expect(input().props.value).toBe('My original');
-      expect(dismiss).not.toHaveBeenCalled();
+      act(() => staleIME('stale commit'));
+      expect(input().props.value).toBe('');
+      expect(dismiss).toHaveBeenCalledTimes(1);
       return;
     }
     if (kind === 'edited') await act(async () => { fireEvent.changeText(input(), 'New draft'); });
@@ -280,7 +281,7 @@ test.each(['send', 'resume', 'edited', 'refused', 'moved'])('native input retire
     if (!resume) act(() => prepared());
     if (kind === 'edited') {
       expect(input().props.value).toBe('New draft');
-      expect(dismiss).not.toHaveBeenCalled();
+      expect(dismiss).toHaveBeenCalledTimes(1);
       return;
     }
     expect(input().props.value).toBe('');

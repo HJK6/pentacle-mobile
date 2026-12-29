@@ -315,7 +315,7 @@ const unsentRetries: Record<string, {registration?: typeof binding; reason: stri
   },
   'the thread cannot be read': {
     registration:binding,
-    reason:'Couldn’t verify the thread’s agent. Your draft is saved.',
+    reason:'Couldn’t verify the thread’s agent.',
     before: () => sessionList(bound),
     fail: () => answerThreadRead({type:'thread_ledger.thread.show.error', error_code:'thread_ledger_unavailable'}),
     after: async () => undefined,

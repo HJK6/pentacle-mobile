@@ -27,6 +27,7 @@ type Base = {
 };
 export type OutboxText = Base & {
   kind: 'text';
+  checkReceipt?: true;
   // Retry can consume a later proof of delivery without writing the refused text again.
   refusal?: { landed: boolean };
   registration?: import('./pentacleStream').ChatRegistration;
@@ -168,6 +169,9 @@ const leaf = (v: string) => {
 export class OutboxStore {
   private scope: string | null = null;
   private records = new Map<string, OutboxEntry>();
+  // A typed message is visible from the tap, even if the first disk write fails.
+  // Only records on disk can be claimed for transport.
+  private unsavedThreads = new Map<string, ThreadIntentEntry>();
   private listeners = new Set<() => void>();
   private writes = new Map<string, Promise<unknown>>();
   private pendingDrafts = new Map<string, Extract<OutboxEntry, { kind: 'draft' }>>();
@@ -252,7 +256,7 @@ export class OutboxStore {
     return this.io.root + this.key(e.scopeHash, e.id) + '/';
   }
   private publish(draftReturns?: Record<string, string>) {
-    const visible = [...this.records.values()].filter(
+    const visible = [...this.records.values(), ...this.unsavedThreads.values()].filter(
       (e) => !e.removed && e.scopeHash === this.scope,
     );
     const held = [...this.records.values()].filter(e => !e.removed && e.scopeHash !== this.scope &&
@@ -313,6 +317,7 @@ export class OutboxStore {
       await this.io.write(dir + 'manifest.json', json);
       await this.io.remove(dir + 'manifest.tmp.json').catch(() => undefined);
     } else await this.io.move(dir + 'manifest.tmp.json', dir + 'manifest.json');
+    this.unsavedThreads.delete(this.key(e.scopeHash, e.id));
     this.records.set(this.key(e.scopeHash, e.id), immutable(value));
     this.publish();
     // Storage works again for this account. Retry any restore that failed.
@@ -429,6 +434,9 @@ export class OutboxStore {
     // A crash between writing the send and clearing its input leaves both on disk.
     // Only the exact claimed revision was consumed, even after identical retyping.
     for (const entry of this.records.values()) {
+      if (entry.kind === 'thread_draft' && !entry.removed && entry.text && !entry.resumeRequestId && !entry.media
+        && entry.revision && this.durable(entry.scopeHash, entry.revision))
+        await this.commit({...entry, text: '', revision: 'cleared-' + entry.revision});
       if ((entry.kind !== 'text' && entry.kind !== 'photo') || !entry.draftRevision) continue;
       // An earlier version kept the words of a thread under its agent.
       for (const owner of new Set([entry.registration ? registeredDraftKey(entry.registration) : entry.streamId, entry.streamId])) {
@@ -462,7 +470,12 @@ export class OutboxStore {
         }
       }
       const saved = (await this.commit(value)) as T;
-      const drop = 'draftRevision' in saved && saved.draftRevision ? this.dropSubmitted(scopeHash, saved.draftRevision) : undefined;
+      // Text already left the screen at the tap. Only its own draft may be cleared on disk.
+      const owner = saved.kind === 'text' && (saved.registration ? registeredDraftKey(saved.registration) : saved.streamId);
+      const drop = 'draftRevision' in saved && saved.draftRevision
+        ? this.dropSubmitted(scopeHash, saved.draftRevision) ??
+          (owner && scopeHash === this.scope && this.draftRevision(owner) === saved.draftRevision ? this.setDraft(owner, '') : undefined)
+        : undefined;
       if (drop) {
         this.drops.set(key, drop);
         void drop.then(() => { if (this.drops.get(key) === drop) this.drops.delete(key); }, () => undefined);
@@ -697,6 +710,13 @@ export class OutboxStore {
   private draftId(streamId: string) {
     return 'draft-' + voiceScopeHash({ serverIdentity: streamId, credentialId: 'draft' });
   }
+  // A background flush must still save the last edit until the outbox owns it.
+  // Only the live composer (including a returning voice prefix) has let go.
+  private takenDrafts = new Map<string, string>();
+  takeDraft(streamId: string) {
+    const revision = this.draftRevision(streamId);
+    if (this.scope && revision) this.takenDrafts.set(this.key(this.scope, this.draftId(streamId)), revision);
+  }
   draftRevision(streamId: string) {
     if (!this.scope) return;
     const id = this.draftId(streamId);
@@ -734,8 +754,9 @@ export class OutboxStore {
         // put the prefix ahead of whatever words still belong in this box.
         if (returning && source && submitted?.some(s => s.revision === source.revision))
           return {...source, submitted: [prefix, ...submitted], voiceReturns};
-        const text = !returning ? '' : original && source === current ? current.text
-          : joinReturned([prefix.text, source?.text ?? '']);
+        const remaining = source && this.takenDrafts.get(key) !== (source.revision ?? 'legacy') ? source.text : '';
+        const text = !returning ? '' : original && source === current ? remaining
+          : joinReturned([prefix.text, remaining]);
         return {kind: 'draft', streamId, scopeHash, id, createdAt: this.io.now(),
           revision: this.io.uuid(), text, submitted, voiceReturns};
       };
@@ -779,6 +800,7 @@ export class OutboxStore {
     if (!scopeHash) throw new VoiceStorageError('auth_needed');
     const id = this.draftId(streamId);
     const key = this.key(scopeHash, id);
+    this.takenDrafts.delete(key);
     // Start saving immediately, but let the next serial write take the latest
     // edit. Saving every obsolete keystroke can leave the visible tail queued
     // for seconds after typing stops. An in-flight atomic write still finishes.
@@ -878,6 +900,12 @@ export class OutboxStore {
     if (frozen.retryOf !== undefined) throw new Error('Retry requires confirmed non-delivery');
     const id = leaf(`thread-intent-${frozen.requestId}`);
     const key = this.key(scopeHash, id);
+    const row: ThreadIntentEntry = { kind:'thread_intent', id, scopeHash, createdAt:this.io.now(), intent:frozen };
+    const display = !!frozen.draftRevision && !frozen.attachments && !frozen.voice && !this.records.has(key);
+    if (display) {
+      this.unsavedThreads.set(key, row);
+      this.publish();
+    }
     await this.restore();
     const saved = await this.serial(this.key(scopeHash, 'thread-intent-admission'), async () => {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
@@ -886,10 +914,16 @@ export class OutboxStore {
         if (previous.removed || previous.kind !== 'thread_intent' || !sameThreadIntent(previous.intent, frozen)) throw new Error('Thread intent conflict');
         return previous;
       }
-      const saved = await this.commit({ kind: 'thread_intent', id, scopeHash, createdAt: this.io.now(), intent: frozen }) as ThreadIntentEntry;
+      const saved = await this.commit(row) as ThreadIntentEntry;
       onPersisted?.();
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       return saved;
+    }).catch(error => {
+      if (this.unsavedThreads.get(key) === row) {
+        this.unsavedThreads.set(key, {...row, error:'not_saved'});
+        this.publish();
+      }
+      throw error;
     });
     // Dispatch follows the drop. If it fails the intent stays unsent with its control, and the
     // next draft write of the composer carries the reduced list.

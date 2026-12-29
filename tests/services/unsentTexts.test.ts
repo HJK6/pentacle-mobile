@@ -1,5 +1,5 @@
 // A text never stays unsent without a word: it goes out once, or its row says it did not and Retry sends it.
-import {MockWebSocket, authenticate, connect, flush, image, origin} from '../helpers/outboxTransport';
+import {MockWebSocket, authenticate, connect, flush, image, mockDisk, origin} from '../helpers/outboxTransport';
 import {getAssistantStreamId} from '../../src/config/local';
 
 type Journey = Awaited<ReturnType<typeof connect>>;
@@ -916,4 +916,88 @@ describe('the chat disappears from the list', () => {
     expect(rows(j.stream)).toEqual([]);
     j.cleanup();
   });
+});
+
+test('background draft flush cannot erase the only saved copy before outgoing admission', async () => {
+  const j = await connect(sessions);
+  try {
+    const drafts = require('../../src/services/composerDrafts') as typeof import('../../src/services/composerDrafts');
+    drafts.setDraft(chat, words);
+    await outbox().saveDrafts();
+    drafts.takeTypedDraft(chat);
+    expect(drafts.draftText(chat)).toBe('');
+    await outbox().saveDrafts();
+    expect(outbox().snapshot().drafts[chat]).toBe(words);
+  } finally { j.cleanup(); }
+});
+
+describe('a typed send accepted just before process death', () => {
+  test.each(['before clear', 'after clear', 'newer draft', 'same words', 'after reconnect'])(
+    'checks the original receipt before any new write (%s)', async cut => {
+      const j = await connect(sessions);
+      const drafts = require('../../src/services/composerDrafts') as typeof import('../../src/services/composerDrafts');
+      drafts.setDraft(chat, words);
+      await outbox().saveDrafts();
+      const revision = drafts.savedDraftRevision(chat)!;
+      const id = j.stream.sendTurn(chat, words)!;
+      drafts.takeTypedDraft(chat);
+      j.stream.onTextAdmission(id, revision);
+      const disk = mockDisk;
+      let frozen: Map<string, Buffer> | undefined;
+      const stop = outbox().subscribe(() => {
+        if (!frozen && saved().some(e => e.id === id)) frozen = new Map(disk);
+      });
+      void j.stream.sendPentacleMessage({streamId:chat, text:words, optimisticId:id}).catch(() => undefined);
+      await flush();
+      stop();
+      expect(texts()).toHaveLength(1);
+      const [{request_id}] = texts();
+      const newer = cut === 'before clear' || cut === 'after clear' ? '' : cut === 'same words' ? words : 'Fresh typing';
+      if (newer) {
+        drafts.setDraft(chat, newer);
+        await outbox().saveDrafts();
+      }
+      if (cut !== 'before clear') frozen = new Map(disk);
+      expect(frozen).toBeDefined();
+      // Preserve the actual process-loss image, without cleanup writes.
+      await lose(); j.cleanup(); await flush();
+      disk.clear();
+      frozen!.forEach((data, path) => disk.set(path, data));
+      const fresh = await connect(sessions);
+      try {
+        await flush();
+        expect(texts().map(f => f.request_id)).toEqual([request_id]);
+        expect(latest().frames('send.receipt.get')).toContainEqual(expect.objectContaining({request_id, to_stream_id:chat}));
+        expect(outbox().snapshot().drafts[chat] ?? '').toBe(newer);
+        expect(rows(fresh.stream)).toMatchObject([{optimistic_id:id, request_id, text:words}]);
+        if (cut === 'after reconnect') {
+          await lose();
+          await goodConnection();
+          expect(texts().map(f => f.request_id)).toEqual([request_id]);
+          expect(latest().frames('send.receipt.get')).toContainEqual(expect.objectContaining({request_id, to_stream_id:chat}));
+        }
+        latest().message({type:'send.receipt.get.ok', request_id, found:true,
+          receipts:[{request_id, to_stream_id:chat, state:'landed'}]});
+        await flush();
+        expect(saved()).toHaveLength(0);
+        expect(outbox().snapshot().drafts[chat] ?? '').toBe(newer);
+        expect(rows(fresh.stream)).toMatchObject([{status:'acked'}]);
+        if (cut === 'newer draft') {
+          await lose();
+          await goodConnection();
+          expect(texts().map(f => f.request_id)).toEqual([request_id]);
+          expect(outbox().snapshot().drafts[chat]).toBe(newer);
+        }
+        if (newer === words) {
+          const next = fresh.stream.enqueueTurn(chat, words);
+          const revision = outbox().draftRevision(chat)!;
+          outbox().takeDraft(chat);
+          fresh.stream.onTextAdmission(next, revision);
+          void fresh.stream.sendPentacleMessage({streamId:chat, text:words, optimisticId:next}).catch(() => undefined);
+          await flush();
+          expect(next).not.toBe(id);
+          expect(new Set(texts().map(f => f.request_id)).size).toBe(2);
+        }
+      } finally { fresh.cleanup(); }
+    });
 });
