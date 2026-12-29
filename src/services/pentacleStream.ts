@@ -1001,7 +1001,7 @@ let resumePendingAfterClose = false;
 let harnessForcedReconnectIssued = false;
 let harnessForcedHistoryFetchFailureIssued = false;
 let pendingReconnectSurvivorGeneration: number | null = null;
-type SendReceiptLookup = { toStreamId: string; requestId: string; originalRequest?: VoiceOriginalRequest };
+type SendReceiptLookup = { toStreamId: string; requestId: string; handoff?: true; originalRequest?: VoiceOriginalRequest };
 let receiptQueryInFlight: SendReceiptLookup | null = null;
 // Of this connection: the requests tapped for Retry or written, those without a receipt, the chats whose newest history was read.
 const attempted = new Set<string>(), withoutReceipt = new Set<string>(), historyRead = new Set<string>();
@@ -2228,6 +2228,18 @@ function withReturnedText(next: PhoneState, row: OptimisticSendState): PhoneStat
     beginTurn:false, replyToMessageId:row.reply_to_message_id,
   });
   queuedOptimisticDispatchRequests.delete(id);
+  unansweredWrites.set(id, 0);
+  // An acknowledgement may already have retired the original outbox entry.
+  // Stop returned the words. Persist that result under the same local row.
+  const scope = currentOutboxScope();
+  const session = next.sessions.find(item => item.stream_id === streamId);
+  const registration = registeredSends.get(id)?.binding;
+  if (scope) void outboxStore.put<OutboxText>({
+    kind:'text', id, streamId, createdAt:row.created_at, error:'not_landed', unsent:true, registration,
+    originGeneration:registration?.generation ?? row.origin_generation ?? session?.session_generation,
+    frame:{type:'send', request_id:requestId, optimistic_id:id, text:row.text,
+      host:session?.host, session_name:session?.session_name, reply_to_message_id:row.reply_to_message_id},
+  }, voiceScopeHashForOutbox(scope)).catch(() => undefined);
   return markOptimisticFailedByOptimisticId({...visible, optimisticSends:{...visible.optimisticSends, [id]:row}}, id, 'not_landed');
 }
 
@@ -7177,7 +7189,7 @@ function releaseSubscription() {
 function voiceScopeHashForOutbox(scope: { serverIdentity: string; credentialId: string }) {
   return voiceJsonHash([scope.serverIdentity, scope.credentialId]);
 }
-const registeredSends = new Map<string, { binding: ChatRegistration; scope: number; draftRevision?: string; current?: () => boolean }>();
+const registeredSends = new Map<string, { binding: ChatRegistration; scope: number; draftRevision?: string; replacesTextId?: string; current?: () => boolean }>();
 // Keep the revision with this registration across checks and retries.
 export function onRegisteredAdmission(id: string, stored: () => void, submitted?: string, inBox?: () => boolean, current?: () => boolean) {
   const bound = registeredSends.get(id);
@@ -7279,8 +7291,48 @@ function withFailure(e: OutboxEntry, error: string, id: string): OutboxEntry {
 const returningSends = new Set<string>();
 // In the box again, by the account's scope. Their records go once the draft can be saved.
 const handedBack = new Map<string, number>();
+// An unresolved text stays with its thread. A handoff never dispatches it.
+// Only a tap on a known refusal creates a new message at the current destination.
+export type RetryInRecord = (threadId: string, text: string, replacesTextId: string, saved: () => void) => Promise<unknown>;
+export async function recoverThreadText(entry: OutboxText, threadId: string, destination: ChatRegistration | RetryInRecord) {
+  const {id, registration, frame} = entry;
+  if (registration?.threadId !== threadId || outboxStore.get(id) !== entry || returningSends.has(id)) return;
+  if (!voiceTransportSnapshot().ready) throw new Error(NOT_CONNECTED);
+  if (!entry.unsent) {
+    enqueueReceiptLookup({toStreamId:entry.streamId, requestId:String(frame.request_id), handoff:true});
+    return;
+  }
+  const row = state.optimisticSends?.[id];
+  if (row && (row.status !== 'failed' || row.request_id !== frame.request_id || refusalFor(row)?.landed)
+    || entry.refusal?.landed || outboxTextWork.has(`${voiceScopeGeneration}:${frame.request_id}`)) return;
+  const text = String(frame.text ?? '').trim();
+  if (!text) return;
+  returningSends.add(id);
+  const saved = () => {
+    if (outboxStore.get(id) !== entry) return;
+    if (state.optimisticSends?.[id]?.status === 'failed') void discardFailedOptimisticSend(id);
+    else void outboxStore.remove(id).catch(() => undefined);
+  };
+  try {
+    if (typeof destination === 'function') {
+      await destination(threadId, text, id, saved);
+    } else if (destination.threadId === threadId && state.sessions.some(s =>
+      s.stream_id === destination.streamId && s.session_generation === destination.generation)) {
+      const streamId = destination.streamId;
+      const optimisticId = enqueueTurn(streamId, text, undefined, undefined, {registration:destination});
+      if (!optimisticId) return;
+      registeredSends.get(optimisticId)!.replacesTextId = id;
+      onComposerSaved(optimisticId, saved);
+      try { await sendPentacleMessage({streamId, text, optimisticId}); }
+      catch (error) {
+        // A refused first save leaves the original as the only Retry control.
+        dropUnsavedComposer(optimisticId);
+        throw error;
+      }
+    }
+  } finally { returningSends.delete(id); }
+}
 // Only known-unsent photos and their captions return on a change of agent.
-// Typed messages remain on their original rows and cannot move to a new agent.
 export function returnUnsentMessages(threadId: string, openChat: string | undefined,
   toDraft: (words: string, images: ProcessedAsset[]) => Promise<unknown>): () => void {
   let ended = false;
@@ -7364,9 +7416,9 @@ function sendCommand<T>(
       kind: 'text',
       id: options.optimisticId ?? request_id,
       createdAt: row?.created_at ?? Date.now(),
-      streamId, originGeneration, registration, draftRevision,
+      streamId, originGeneration, registration, draftRevision, replacesTextId:bound?.replacesTextId,
       // The write may reach the service before the process can record its reply.
-      ...(draftRevision && serviceAccepted() && {checkReceipt:true as const}),
+      ...((draftRevision || bound?.replacesTextId) && serviceAccepted() && {checkReceipt:true as const}),
       // A crash during the registration check must leave Retry, never a reconnect dispatch.
       ...(registration && certainlyUnsent(options.optimisticId!) && {error: chatRegistrationError('chat_agent_unknown'), unsent: true as const}),
       ...(offlineReply && {error: HOME_REPLY_REFUSED, unsent:true as const}),
@@ -8451,7 +8503,9 @@ function queueSendReceiptQuery(requestId: string) {
   const optimisticId = state.optimisticByRequestId?.[requestId];
   const send = optimisticId ? state.optimisticSends?.[optimisticId] : undefined;
   if (!send || isVoiceOwnedSend(send) || !['queued', 'dispatched', 'indeterminate'].includes(send.status)) return;
-  const lookup = { toStreamId: send.stream_id, requestId: send.request_id };
+  enqueueReceiptLookup({toStreamId:send.stream_id, requestId:send.request_id});
+}
+function enqueueReceiptLookup(lookup: SendReceiptLookup) {
   if (
     receiptQueryInFlight?.requestId === lookup.requestId ||
     queuedReceiptQueries.some((item) => item.requestId === lookup.requestId)
@@ -8506,7 +8560,7 @@ function retireLandedPhoto(requestId: string) {
 }
 function applyDurableSendReceipt(
   receipt: Record<string, unknown>,
-  lookup: { toStreamId: string; requestId: string },
+  lookup: SendReceiptLookup,
   event?: PentacleEvent,
 ) {
   if (activeVoiceIntent(lookup.requestId)) {
@@ -8519,12 +8573,24 @@ function applyDurableSendReceipt(
   if (String(receipt.state || receipt.receipt_state || '') === 'landed') retireLandedPhoto(requestId);
   const optimisticId = state.optimisticByRequestId?.[requestId];
   const send = optimisticId ? state.optimisticSends?.[optimisticId] : undefined;
-  if (!optimisticId || !send || send.stream_id !== toStreamId) return false;
-
   const receiptState = String(receipt.state || receipt.receipt_state || '');
+  // The old agent may have closed. Its thread still has the saved request.
+  if (!optimisticId || !send) {
+    const saved = outboxStore.snapshot().entries.find(e => e.kind === 'text' && e.registration
+      && e.frame.request_id === requestId && e.streamId === toStreamId);
+    if (saved?.kind !== 'text' || saved.unsent) return false;
+    if (receiptState === 'landed') void outboxStore.remove(saved.id).catch(() => undefined);
+    else if (receiptState === 'not_landed') void outboxStore.update(saved.id, e =>
+      e.kind !== 'text' || e.frame.request_id !== requestId ? e : {...e, unsent:true, error:'not_landed'}).catch(() => undefined);
+    else return false;
+    return true;
+  }
+  if (send.stream_id !== toStreamId) return false;
+
   const acceptance = sendAcceptanceFromFrame(receipt);
   if (receiptState === 'landed') {
-    if (!event && handleLateTextProof(requestId, receipt)) return true;
+    // Check delivery is itself the person's explicit request to settle the old row.
+    if (!event && !lookup.handoff && handleLateTextProof(requestId, receipt)) return true;
     const acceptedState = recordOptimisticSendAcceptanceByRequestId(state, requestId, { ...acceptance, ...providerQueueAcceptance(receipt) });
     setState(event
       ? reconcileOptimisticSendWithServerEvent(acceptedState, optimisticId, event)
@@ -9856,7 +9922,7 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
   // A scoped, already observed same-generation echo wins before the reducer
   // can replace its event with a client-origin row for the same logical ID.
   if (e.kind === 'text' && restoresFailed && hasObservedAuthoritativeUser(e, scopeHash, state)) return false;
-  if (e.registration) registeredSends.set(id, { binding: e.registration, scope: voiceScopeGeneration, draftRevision:e.draftRevision });
+  if (e.registration) registeredSends.set(id, { binding: e.registration, scope: voiceScopeGeneration, draftRevision:e.draftRevision, replacesTextId:e.replacesTextId });
   else if (e.kind === 'text' && e.draftRevision) textSubmissions.set(id, e.draftRevision);
   if (!unansweredWrites.has(id)) unansweredWrites.set(id, e.unsent ? 0 : Infinity);
   const attachments =
@@ -9898,7 +9964,7 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
           ...(e.originGeneration !== undefined ? { origin_generation: e.originGeneration } : {}),
           ...(checkReceipt && {status:'indeterminate' as const}),
           ...(restoresFailed
-            ? { status: 'failed' as const, failure_reason: hasDocument && e.error ? documentRefusalText(e.error) ?? e.error : e.registration && e.error || DELIVERY_UNCONFIRMED }
+            ? { status: 'failed' as const, failure_reason: hasDocument && e.error ? documentRefusalText(e.error) ?? e.error : (e.registration || e.error === 'not_landed') && e.error || DELIVERY_UNCONFIRMED }
             : {}),
         },
       },

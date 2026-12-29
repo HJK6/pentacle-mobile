@@ -7949,8 +7949,26 @@ describe('ordinary desk thread reading and sending', () => {
       await act(async () => { socket.message({ type: 'snapshot', sessions, events: [] }); await jest.advanceTimersByTimeAsync(0); });
     }
 
+    // Simulate closing the app between the replacement write and the old row's removal.
+    function cutAtRetry() {
+      const copy = disk();
+      const stop = mockStore.subscribe(() => {
+        if (messages().length + mockStore.snapshot().threadIntents.length !== 2) return;
+        storage.files.forEach((value, path) => copy.files.set(path, value));
+        storage.dirs.forEach(path => copy.dirs.add(path));
+        stop();
+      });
+      return async () => {
+        const cold = new Store(copy.io);
+        const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+        await cold.setScope({serverIdentity, credentialId});
+        const saved: ReturnType<OutboxStore['snapshot']> = cold.snapshot();
+        expect([...saved.entries, ...saved.threadIntents]).toHaveLength(1);
+        expect(saved.entries.some(e => e.kind === 'text' && e.streamId === lead.stream_id)).toBe(false);
+      };
+    }
     test.each(['check', 'service'].flatMap(when => ['open', 'left', 'opened later', 'agent closed'].map(how => [when, how])))(
-      'stays with the original agent after a handoff (%s, %s)', async (when, how) => {
+      'shows the unsent text in the thread after a handoff (%s, %s)', async (when, how) => {
         await mountJourney('registered');
         fireEvent.changeText(input(), line);
         await tick(300);
@@ -7971,6 +7989,30 @@ describe('ordinary desk thread reading and sending', () => {
         expect(messages()).toMatchObject([{registration:expect.objectContaining({streamId:lead.stream_id}), frame:expect.objectContaining({text:line})}]);
         expect(rows().every(row => row.status === 'failed')).toBe(true);
         expect(frames('send')).toHaveLength(when === 'check' ? 0 : 1);
+        expect(screen.getByText(line)).toBeTruthy();
+        expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+        expect(frames(append)).toHaveLength(0);
+        if (how !== 'agent closed') return;
+        const write = storage.io.write;
+        let release!: () => void;
+        const blocked = new Promise<void>(resolve => { release = resolve; });
+        storage.io.write = async (path, contents) => {
+          if (contents.includes('"thread_intent"')) await blocked;
+          return write(path, contents);
+        };
+        fireEvent.press(screen.getByLabelText('Retry sending'));
+        await tick(300);
+        expect(messages()).toHaveLength(1);
+        expect(frames(append)).toHaveLength(0);
+        fireEvent.press(screen.getByLabelText('Retry sending'));
+        const checkCold = cutAtRetry();
+        await act(async () => release());
+        await tick(1000);
+        await checkCold();
+        expect(frames(append)).toMatchObject([{thread_id, input:line}]);
+        expect(frames(append)[0].request_id).not.toBe(frame.request_id);
+        expect(messages()).toHaveLength(0);
+        expect(input().props.value).toBe(kept);
       });
 
     test.each([true, false])('a refusal never restores the draft, with or without a non-delivery proof (%s)', async said => {
@@ -7985,17 +8027,75 @@ describe('ordinary desk thread reading and sending', () => {
       expect(input().props.value).toBe('');
       expect(messages()).toHaveLength(1);
       expect(!!messages()[0].unsent).toBe(said);
+      await cleanupAsync();
+      await openAgentChat();
+      await tick(500);
+      expect(screen.getByText(line)).toBeTruthy();
+      if (!said) {
+        expect(screen.queryByLabelText('Retry sending')).toBeNull();
+        fireEvent.press(screen.getByLabelText('Check delivery'));
+        const {request_id} = frame;
+        expect(frames('send.receipt.get')).toContainEqual(expect.objectContaining({request_id, to_stream_id:lead.stream_id}));
+        await act(async () => socket.message({type:'send.receipt.get.ok', request_id, found:true,
+          receipts:[{request_id, to_stream_id:lead.stream_id, state:'not_landed'}]}));
+        await tick(300);
+      }
+      expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+      expect(frames(append)).toHaveLength(0);
       expect(frames('send')).toHaveLength(1);
     });
 
-    test('does not follow the next agent after restart', async () => {
+    test.each(['closed', 'open'].flatMap(chat => ['landed', 'not_landed'].map(state => [chat, state])))(
+      'an old chat needs its original receipt after handoff (%s, %s)', async (chat, state) => {
+      await mountJourney('registered');
+      fireEvent.changeText(input(), line);
+      const {request_id, optimistic_id} = await sendUntil('service');
+      await cleanupAsync();
+      show = ledBy(agentB, swapped);
+      await act(async () => socket.message({type:'send.error', request_id, optimistic_id, ok:false, error_code:'host_offline'}));
+      await tick(500);
+      if (chat === 'closed') await act(async () => socket.message({type:'session.inventory', sessions:[]}));
+      await openAgentChat();
+      await tick(500);
+      expect(rows()).toHaveLength(chat === 'closed' ? 0 : 1);
+      expect(screen.getByText(line)).toBeTruthy();
+      expect(screen.queryByLabelText('Retry sending')).toBeNull();
+      fireEvent.press(screen.getByLabelText('Check delivery'));
+      await act(async () => socket.message({type:'send.receipt.get.ok', request_id, found:true,
+        receipts:[{request_id, to_stream_id:lead.stream_id, state}]}));
+      await tick(500);
+      if (state === 'landed') {
+        expect(messages()).toHaveLength(0);
+        expect(screen.queryByText(line)).toBeNull();
+      } else expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+      expect(frames('send')).toHaveLength(1);
+      expect(frames(append)).toHaveLength(0);
+    });
+
+    test.each(['offline', 'upgrade'])('handoff after %s requires a tap and a new message to the current chat', async how => {
       await mountJourney('registered');
       fireEvent.changeText(input(), line);
       await tick(300);
-      const frame = await sendUntil('service');
+      const frame = await sendUntil(how === 'offline' ? 'check' : 'service');
+      if (how === 'offline') {
+        await act(async () => socket.close());
+        await tick(1000);
+        expect(frames('send')).toHaveLength(0);
+      }
       await cleanupAsync();
-      show = ledBy(agentB, { chat: agentB });
-      await refuse('service', frame);
+      const next = { ...agentB, stream_id:'hostc:next' };
+      show = ledBy(next, { chat:next });
+      if (how === 'upgrade') await refuse('service', frame);
+      else await tick(1000);
+      const [original] = messages();
+      expect(original).toMatchObject({unsent:true});
+      if (how === 'upgrade') {
+        // A prior version saved a refused registered text without the new receipt flag.
+        await mockStore.update(original.id, entry => {
+          if (entry.kind === 'text') delete entry.checkReceipt;
+          return entry;
+        });
+      }
       const cold = new Store(storage.io);
       const { serverIdentity, credentialId } = stream.voiceTransportSnapshot();
       await cold.setScope({ serverIdentity, credentialId });
@@ -8004,10 +8104,36 @@ describe('ordinary desk thread reading and sending', () => {
       stream.setPentacleAuthToken(null);
       installStore(storage.io);
       connect();
+      socket.message({type:'snapshot', sessions:[{...session(), stream_id:next.stream_id, session_generation:next.generation, session_name:'next'}], events:[]});
       await openAgentChat();
       await tick(1000);
       expect(mockStore.snapshot().drafts[chatKey] ?? '').toBe('');
       expect(messages()).toMatchObject([{unsent:true, frame:expect.objectContaining({text:line})}]);
+      expect(frames('send')).toHaveLength(0);
+      expect(screen.getByText(line)).toBeTruthy();
+      fireEvent.changeText(input(), 'New words');
+      if (how === 'upgrade') {
+        const write = storage.io.write;
+        storage.io.write = async (path, contents) => {
+          if (contents.includes('"registered_text"')) throw new Error('Out of space');
+          return write(path, contents);
+        };
+        fireEvent.press(screen.getByLabelText('Retry sending'));
+        await tick(500);
+        expect(frames('send')).toHaveLength(0);
+        expect(mockStore.get(original.id)).toBeDefined();
+        expect(screen.getByText(line)).toBeTruthy();
+        storage.io.write = write;
+      }
+      const checkCold = cutAtRetry();
+      fireEvent.press(screen.getByLabelText('Retry sending'));
+      await tick(1000);
+      await checkCold();
+      expect(frames('send')).toMatchObject([{host:'hostc', session_name:'next', text:line}]);
+      expect(frames('send')[0].request_id).not.toBe(original.frame.request_id);
+      expect(frames('send')[0].optimistic_id).not.toBe(original.id);
+      expect(mockStore.get(original.id)).toBeUndefined();
+      expect(input().props.value).toBe('New words');
     });
 
     test.each(['no answer', 'refused the second time'])('stays with its first agent when it may have arrived (%s)', async how => {

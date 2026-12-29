@@ -5,7 +5,7 @@ import { RecordRow } from '../threads/ThreadStatusViews';
 import { ThreadFilingCards, filingRows, type FilingTarget, type RowFilings } from '../threads/ThreadFilingCards';
 import { useThreadLabels } from './useThreadLabels';
 import { useThreadReply } from './useThreadReply';
-import { DeliveryControls, type Delivery } from './Delivery';
+import { DeliveryControls, PriorChatTexts, type Delivery } from './Delivery';
 import { isLinkedMessage, useLinkedHistory, type LinkedHistorySource } from '../threads/useLinkedHistory';
 import type { ThreadMessageView } from '../threads/ThreadBrowser';
 import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
@@ -3781,7 +3781,11 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         }}
         onLatest={() => probeFocusedLiveness('tap')}
         homeQuestions={streamId === ASSISTANT_STREAM_ID && questionsInHeader}
-        bottomContent={earlierLocalScope && earlierLocalMessageIds ? (
+        bottomContent={<>
+          {confirmed && threadBinding && <PriorChatTexts threadId={threadBinding.threadId} destination={{
+            threadId:threadBinding.threadId, streamId:threadBinding.stream_id, generation:threadBinding.generation,
+          }} />}
+          {earlierLocalScope && earlierLocalMessageIds ? (
           <Pressable
             testID="earlier-local-messages"
             accessibilityRole="button"
@@ -3794,7 +3798,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
               {'Earlier local messages (' + earlierLocalMessageIds.size + ')'}
             </Text>
           </Pressable>
-        ) : null}
+        ) : null}</>}
         renderPlaceholder={shouldRenderTranscript || hasAddedRows || linkedEarlier ? undefined : () => chatOpenLoadState.shell === 'preview' && shellSlice.preview ? (
             <View
               key={shellSlice.preview.key}
@@ -5404,7 +5408,10 @@ function LedgerChat({source, actions, extras, history}: LedgerConversation & His
       promises={source.inlineHome ? {kind: 'home', id: ASSISTANT_STREAM_ID} : threadId ? {kind: 'thread', id: threadId} : undefined}
       loadEarlier={paging.loadEarlier} dragEarlier={paging.dragEarlier}
       bottomContent={!readOnly && source.delivery && actions.delivery
-        ? <DeliveryControls source={source.delivery} actions={actions.delivery} navigate={actions.onSource} /> : null}
+        ? <>
+          {threadId && actions.delivery.retryText && <PriorChatTexts threadId={threadId} destination={actions.delivery.retryText} />}
+          <DeliveryControls source={source.delivery} actions={actions.delivery} navigate={actions.onSource} />
+        </> : null}
       intents={readOnly ? undefined : intents} remote={readOnly ? undefined : source.remote}
       composer={readOnly ? null : {
         host: chrome.title, conversationVisible: source.conversationVisible,

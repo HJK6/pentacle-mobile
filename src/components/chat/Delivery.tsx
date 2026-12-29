@@ -3,7 +3,8 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
 import { threadIntentStatus, threadIntentDetail } from '../../services/threadTurnPresentation';
-import type { ThreadIntentEntry } from '../../services/outboxStore';
+import { outboxStore, type ThreadIntentEntry, type OutboxText } from '../../services/outboxStore';
+import { recoverThreadText, usePentacleStreamSelectorWhen, type ChatRegistration, type RetryInRecord } from '../../services/pentacleStream';
 import Bevel from '../Bevel';
 
 type Action = (entry: ThreadIntentEntry) => void;
@@ -13,8 +14,39 @@ export type Delivery = {
     submitting?: readonly { requestId: string }[];
     threadTitle: string; linkedFrom?: string; busy: boolean;
   };
-  actions: { resume: Action; checkStatus: Action; retry: Action };
+  actions: { resume: Action; checkStatus: Action; retry: Action; retryText?: RetryInRecord };
 };
+
+// These rows belong to a different chat, so the open transcript cannot draw them.
+export function PriorChatTexts({threadId, destination}: {threadId: string; destination: ChatRegistration | RetryInRecord}) {
+  const {palette} = useActiveTheme();
+  const {entries} = React.useSyncExternalStore(outboxStore.subscribe, outboxStore.snapshot);
+  const prior = entries.filter((entry): entry is OutboxText => entry.kind === 'text' && entry.registration?.threadId === threadId
+    && (typeof destination === 'function' || entry.streamId !== destination.streamId || entry.registration.generation !== destination.generation));
+  const rows = usePentacleStreamSelectorWhen(prior.length > 0, state => state.optimisticSends);
+  const [failed, setFailed] = React.useState('');
+  return <>{prior.map(entry => {
+    const row = rows?.[entry.id];
+    if (row && !['failed','queued','dispatched','indeterminate'].includes(row.status)) return null;
+    const sending = row && row.status !== 'failed';
+    const retry = entry.unsent && !entry.refusal?.landed;
+    const check = () => {
+      setFailed('');
+      void recoverThreadText(entry, threadId, destination).catch(() => setFailed(entry.id));
+    };
+    return <View key={entry.id} style={[styles.recovery, {borderColor:palette.line}]}>
+      <View style={styles.recoveryText}>
+        <Text selectable style={[styles.recoveryTitle, {color:palette.text}]}>{String(entry.frame.text ?? '')}</Text>
+        <Text style={[styles.recoveryDetail, {color:palette.dim}]}>{sending ? 'Sending' : failed === entry.id
+          ? 'Could not send. Try again.' : retry ? 'Not sent' : 'Delivery unconfirmed'}</Text>
+      </View>
+      {!sending && <Pressable accessibilityRole="button" accessibilityLabel={retry ? 'Retry sending' : 'Check delivery'}
+        onPress={check} style={styles.recoveryButton}>
+        <Text style={[styles.recoveryButtonText, {color:palette.amber}]}>{retry ? 'Retry' : 'Check delivery'}</Text>
+      </Pressable>}
+    </View>;
+  })}</>;
+}
 
 export function DeliveryControls({source, actions, navigate}: Delivery & {navigate?: (id: string) => void}) {
   const {palette} = useActiveTheme();

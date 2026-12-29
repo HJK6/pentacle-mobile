@@ -28,6 +28,7 @@ type Base = {
 export type OutboxText = Base & {
   kind: 'text';
   checkReceipt?: true;
+  replacesTextId?: string;
   // Retry can consume a later proof of delivery without writing the refused text again.
   refusal?: { landed: boolean };
   registration?: import('./pentacleStream').ChatRegistration;
@@ -64,6 +65,7 @@ export type OutboxPhoto = Omit<OutboxText, 'kind'> & {
   }>;
 };
 export type ThreadOutboxIntent = ThreadMedia & {
+  replacesTextId?: string;
   closedDecision?: ClosedDecision;
   threadId: string;
   requestId: string;
@@ -430,6 +432,15 @@ export class OutboxStore {
       // An older refusal can coexist with a newer saved send whose draft clear was interrupted.
       const base = draft.revision && this.durable(draft.scopeHash, draft.revision) ? {...rest, text: ''} : rest;
       await this.commit(back.length ? this.returned(base, back.map((s) => s.text)) : rest);
+    }
+    // A retry after handoff writes its successor first. Finish an interrupted
+    // removal by local identity, within the same account and thread only.
+    for (const entry of this.records.values()) {
+      const id = entry.kind === 'text' ? entry.replacesTextId : entry.kind === 'thread_intent' ? entry.intent.replacesTextId : undefined;
+      const thread = entry.kind === 'text' ? entry.registration?.threadId : entry.kind === 'thread_intent' && entry.intent.threadId;
+      if (!id || !thread || id === entry.id) continue;
+      const prior = this.records.get(entry.scopeHash + '/' + id);
+      if (prior?.kind === 'text' && prior.unsent && prior.registration?.threadId === thread) await this.cleanup(prior);
     }
     // A crash between writing the send and clearing its input leaves both on disk.
     // Only the exact claimed revision was consumed, even after identical retyping.

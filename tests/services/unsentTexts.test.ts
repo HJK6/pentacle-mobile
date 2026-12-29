@@ -710,6 +710,25 @@ describe('a written text the service has no receipt for', () => {
   }
   const echo = (id: string) => ({event_id:'event-1', stream_id:chat, host:'hosta', session_name:'chat', provider:'codex', kind:'USER', text:words,
     timestamp:new Date(Date.now()).toISOString(), daemon_seq:5, optimistic_id:id});
+  test('a landed text returned by Stop survives closing the app as a failed row', async () => {
+    const j = await connect(sessions);
+    const id = write(j); await flush();
+    const {request_id} = texts()[0];
+    landed(request_id); await flush();
+    expect(saved()).toHaveLength(0);
+    latest().message({type:'chat.event', event:{...echo(id), raw:{returned_to_prompt:true}}});
+    await flush();
+    expect(rows(j.stream)).toMatchObject([{status:'failed', text:words}]);
+    expect(saved()).toMatchObject([{kind:'text', unsent:true, error:'not_landed'}]);
+    const cold = await restart(j);
+    expect(rows(cold.stream)).toMatchObject([{status:'failed', text:words}]);
+    expect(texts()).toHaveLength(0);
+    void cold.stream.retryOptimisticSend(id).catch(() => undefined);
+    await flush();
+    expect(texts()).toMatchObject([{text:words}]);
+    expect(texts()[0].request_id).not.toBe(request_id);
+    cold.cleanup();
+  });
   test('and that is not in the history asks; a later line replaces its row', async () => {
     const j = await connect(sessions);
     const id = write(j); await flush();

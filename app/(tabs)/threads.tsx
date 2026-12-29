@@ -719,7 +719,19 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
           && (!entry.intent.closedDecision || entry.intent.closedDecision.route === 'reopen') ? recordEnabled : targetMatches(entry)};
       }),
     },
-    actions: { resume, retry, checkStatus },
+    actions: { resume, retry, checkStatus, retryText: async (id, input, replacesTextId, saved) => {
+      const current = bindingRef.current, target = showRef.current;
+      if (id !== selectedRef.current || !current?.isCurrent() || !target || target.show.chat) throw new Error('Thread unavailable');
+      const revision = closedRevision(target.show, id);
+      const record = !!revision || canWriteThreadRecord(target.show, id, true);
+      if (!record && !hasThreadAppendTarget(target.show, id, true)) throw new Error('Thread unavailable');
+      // The current draft and its attachments have no part in this Retry.
+      const intent: ThreadOutboxIntent = {threadId:id, input, replacesTextId, requestId:newId(),
+        ...(revision && {closedDecision:{route:'reopen' as const, expected_revision:revision}}),
+        ...(record ? {protocol:'composite_v2' as const} : {expectedLead:{...target.show.append_target!}})};
+      try { await current.coordinator.send(intent, () => updateIntents(current, id), saved); }
+      finally { if (current.isCurrent() && bindingRef.current === current) updateIntents(current, id); }
+    } },
   } : undefined;
   return <View style={{ flex: 1 }}>
     {alertLine}
