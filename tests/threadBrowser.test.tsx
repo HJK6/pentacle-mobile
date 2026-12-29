@@ -54,7 +54,7 @@ test('opens the selected existing thread and returns to the list', () => {
   expect(screen.queryByText('The plants are ready.')).toBeNull();
 });
 
-test('a message sent while the agent changes has no line of its own: the row above the composer says it', () => {
+test('a message sent while the agent changes waits for the new agent, as in the approved picture', () => {
   const messages = [{ id: 'mine', kind: 'input' as const, author: 'You', text: 'Is this on time?', requestId: 'request-1' }];
   const op = { id: 'op', state: 'running' as const, name: 'Astra', start: performance.now() };
   render(<ThreadBrowser threads={[{ ...threads[0], messages }]} selectedThreadId="thread-a"
@@ -62,7 +62,7 @@ test('a message sent while the agent changes has no line of its own: the row abo
     manage={{} as any} replace={{ op, canStart: false } as any} />);
   expect(screen.getByText('Is this on time?')).toBeTruthy();
   expect(screen.getByTestId('thread-replace-row')).toHaveTextContent(/^Starting Astra/);
-  expect(screen.queryByText(/Waiting for/)).toBeNull();
+  expect(screen.getByText('Waiting for Astra')).toBeTruthy();
 });
 
 test('stops displaying a thread removed by its caller, and a chosen lane without threads stays chosen', () => {

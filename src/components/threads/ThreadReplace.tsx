@@ -87,6 +87,9 @@ export function ReplaceRow({ replace, current }: { replace: ThreadReplaceActions
 /** Chat draws this row in the place of its own Working row. */
 export const ComposerStatusRow = React.createContext<React.ReactNode>(null);
 
+/** Messages saved during a change wait for the agent that will answer them. */
+export const WaitingForAgent = React.createContext<{ name: string; requests: ReadonlySet<string> } | null>(null);
+
 const styles = StyleSheet.create({
   off: { opacity: 0.45 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 9, minHeight: 16, paddingHorizontal: 4 },

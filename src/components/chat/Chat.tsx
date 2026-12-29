@@ -113,7 +113,7 @@ import { localizeInlineNodes } from '../../../src/utils/localizeInlineNodes';
 import RenameChatModal from '../../../src/components/RenameChatModal';
 import { AgentThreadHistoryModal, type AgentThreadHistoryTarget } from '../../../src/components/AgentThreadHistoryModal';
 import { Spinner } from '../../../src/components/ArcaneAtoms';
-import { ComposerStatusRow } from '../threads/ThreadReplace';
+import { ComposerStatusRow, WaitingForAgent } from '../threads/ThreadReplace';
 import { AttachmentBubble } from '../../../src/components/AttachmentBubble';
 import { threadFilmMedia } from '../../../src/services/chatFilm';
 import { fileType, FILE_ATTACHMENT_MAX_BYTES, isImageAttachment } from '../../../src/services/fileAttachmentShare';
@@ -6345,6 +6345,7 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, fil
   // Saved facts read as lines after their source message.
   const lines = statusMarkers?.filter(entry => entry.kind === 'check' || entry.kind === 'held' || threadFactLabel(entry));
   const content = <TranscriptRowWithFetchedAttachments {...props} />;
+  const waiting = React.useContext(WaitingForAgent);
   return (
     <View style={[styles.machineGroup, expanded && styles.harnessExpandedRow,
       sourceHighlighted && { borderColor: props.chrome.accent, borderWidth: 1, borderRadius: 5 }]}
@@ -6354,6 +6355,8 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, fil
       {notice ? <Text {...NON_SELECTABLE_TEXT} testID={notice === OVERDUE ? `check-in-${props.item.id}` : undefined}
         style={styles.machineTimestamp}>{notice}</Text> : null}
       {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty}>{content}</ThreadOriginRow> : content}
+      {waiting && props.item.isUser && waiting.requests.has((props.item as ThreadRow).threadRequestId ?? '')
+        ? <Text {...NON_SELECTABLE_TEXT} style={[styles.machineTimestamp, styles.waitingForAgent]}>Waiting for {waiting.name}</Text> : null}
       {lines?.map(entry => <ThreadEventLine key={markerKey(entry)}
         entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} />)}
       {!!filings?.below && !!onOpenFiling && <ThreadFilingCards cards={filings.below} onOpen={onOpenFiling} />}
@@ -8690,6 +8693,7 @@ const styles = themedStyles(() => ({
     fontVariant: ['tabular-nums'],
   },
   // C (working indicator): chrome-less row above the composer.
+  waitingForAgent: { alignSelf: 'flex-end' },
   workingIndicatorRow: {
     flexDirection: 'row',
     alignItems: 'center',
