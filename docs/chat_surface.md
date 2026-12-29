@@ -74,6 +74,11 @@ changed lead and a closed or merged thread remove the answer and take an
 unconfirmed chat off the screen. When the account cannot be established, the
 chat waits for the service.
 
+After a merge, the live chat includes the other chat’s earlier messages in
+time order. Use **Load earlier messages** to read older turns. The phone shows
+these read-only rows only while the service supplies their full text for the
+current thread. Sending still targets the live chat.
+
 ## Thread links in assistant chat
 
 Home accepts a live publication name only on its authenticated primary stream

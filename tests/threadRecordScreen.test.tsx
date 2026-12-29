@@ -3976,6 +3976,59 @@ describe('ordinary desk thread reading and sending', () => {
     const native = ['Planner response', 'Planner input'];
     const load = () => act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
 
+    const absorbed = (n: number, text: string, kind = 'direct_message', stream = 'local:earlier') => ({
+      ...entry(n, text), subject_kind: kind, entry_kind: kind, subject_stream: stream, subject_id: '42',
+      author: kind === 'direct_reply' ? stream : 'operator', opening_words: 'Same opening', pointer: {},
+    });
+
+    test('merged history shows only proven foreign turns once and drops them on denial', async () => {
+      const question = absorbed(1, 'Same opening\nLake');
+      const answer = absorbed(4, 'A boat.', 'direct_reply');
+      const other = absorbed(5, 'Same opening\nForest', 'direct_message', 'local:other');
+      timeline = asPage([prompt(6, 'From Home'), other, answer, question,
+        { ...absorbed(0, 'Compact'), subject_id: 'a', full_text: false },
+        { ...absorbed(-1, 'Missing'), subject_id: 'b', source_missing: true },
+        { ...absorbed(-2, 'Mismatched'), subject_id: 'c', entry_kind: 'publication' },
+        absorbed(-3, 'Unattributed', 'direct_reply', ''),
+        absorbed(-4, 'Native duplicate', 'direct_message', lead.stream_id)]);
+      const {events} = await mountJourney('registered');
+      await tick(100);
+      expect(texts()).toEqual(['From Home', other.text, answer.text, ...native, question.text]);
+      expect(new Set(rows().map(row => row.id)).size).toBe(6);
+      expect(rows()[2]).toMatchObject({label: answer.author, threadRequestId: undefined});
+      timelineReply = () => ({type: history + '.error', error_code: 'thread_not_found'});
+      await liveFor(15_000, events);
+      expect(screen.queryByText(/Same opening|A boat|From Home/)).toBeNull();
+      expect(frames('send')).toHaveLength(0);
+    });
+
+    test('merged history rechecks a clipped direct-only page during a pending send', async () => {
+      const head = withEarlier([prompt(4, 'Latest')]);
+      const question = absorbed(0, 'Earlier input');
+      const answer = absorbed(1, 'Older reply', 'direct_reply');
+      let older: ThreadTimelineEntry[] = [answer, question];
+      timelineReply = frame => frame.after_key ? {...asPage(older), has_more: false} : head;
+      const {session, events} = await mountJourney('registered');
+      await tick(100);
+      expectHistoryReads(undefined, undefined, head.next_key);
+      reachEarlierButton();
+      await load();
+      expect(texts()).toEqual(['Latest', ...native, answer.text, question.text]);
+      expect(frames('send')).toHaveLength(0);
+      await liveFor(13_000, events);
+      storage.io.now = () => Date.now();
+      fireEvent.changeText(input(), 'Keep going');
+      fireEvent.press(sendButton());
+      await tick(100);
+      older = [{...answer, source_missing: true}, question];
+      await liveFor(2_000, events);
+      expect(texts()).toEqual(['Keep going', 'Latest', ...native, question.text]);
+      expect(frames('send')).toEqual([expect.objectContaining({
+        host: session.host, session_name: session.session_name, text: 'Keep going',
+      })]);
+      expect(frames(append)).toHaveLength(0);
+    });
+
     test.each([false, true])('earlier history evidence for a registered linked page with has_more %s', async more => {
       const first = asPage([prompt(1, 'Linked input')]);
       // Opening reads the newest page twice for one thread and scope. The first read

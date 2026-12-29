@@ -989,7 +989,7 @@ export function orderChatRows(
   sourceItems: readonly PentacleTranscriptItem[] = detailItems,
   eventTimestamps: ReadonlyMap<string, string> = new Map(),
   cursorOrder = false,
-  linkedPages?: readonly ThreadTimeline[],
+  linkedEntries?: readonly ThreadTimelineEntry[],
   voiceKeys?: ReadonlyMap<string, string>,
 ): ThreadRow[] {
   const rowTimestamp = (item: PentacleTranscriptItem) => item.timestamp ?? eventTimestamps.get(item.id)
@@ -1036,7 +1036,7 @@ export function orderChatRows(
   // Timestamped rows share one order, including late echoes and retained takes.
   // Keep legacy untimed anchor slots without inventing a timestamp for them.
   const rows = chatRows(ordered, cursorOrder ? undefined : rowTimestamp);
-  const transcript = linkedPages?.length ? withLinkedHistory(rows, linkedPages) : rows;
+  const transcript = linkedEntries?.length ? withLinkedHistory(rows, linkedEntries) : rows;
   // Retain the mounted cell only after sorting and linking by the original IDs.
   if (!voiceKeys?.size) return transcript;
   return transcript.map(row => {
@@ -1046,7 +1046,7 @@ export function orderChatRows(
 }
 
 type ChatFeed = {
-  linkedPages?: readonly ThreadTimeline[];
+  linkedEntries?: readonly ThreadTimelineEntry[];
   events?: readonly ThreadRow[];
   ledger?: Pick<LedgerSource, 'pages' | 'messages' | 'intents' | 'coveredConfirmed' | 'readOnly' | 'sourceDetail' | 'inlineHome'>
     & { home?: readonly PentacleTranscriptItem[]; preview?: ThreadMessageView };
@@ -1150,7 +1150,7 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
       || (item.source === 'pane' && inputs.has(item.text))) continue;
     answers.push(sessionQuestionProjectionItem(item));
   }
-  return orderChatRows(visible, answers, entries, timestamps, !!ledger, source.linkedPages, ledger ? undefined : voiceKeys);
+  return orderChatRows(visible, answers, entries, timestamps, !!ledger, source.linkedEntries, ledger ? undefined : voiceKeys);
 }
 
 function useChatTranscript(feed: ChatFeed, exact?: ThreadTimelineEntry, voiceKeys?: ReadonlyMap<string, string>) {
@@ -2203,10 +2203,12 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     }
     return oldest;
   }, [includeLinked, feed.events]);
-  const linked = useLinkedHistory(linkedSource, oldestNative);
+  const linked = useLinkedHistory(linkedSource, oldestNative, streamId);
+  const linkedEntries = useMemo(() => mergeThreadTimelinePages(linked.pages)
+    .filter(entry => isLinkedMessage(entry, streamId)), [linked.pages, streamId]);
   const conversationFeed = useMemo<ChatFeed>(() => ({
-    ...feed, events: withPromiseReceipts(feed.events ?? [], threadBinding?.threadId, props.promiseReceipts), linkedPages: linked.pages,
-  }), [feed, linked.pages, threadBinding?.threadId, props.promiseReceipts]);
+    ...feed, events: withPromiseReceipts(feed.events ?? [], threadBinding?.threadId, props.promiseReceipts), linkedEntries,
+  }), [feed, linkedEntries, threadBinding?.threadId, props.promiseReceipts]);
   const voiceScope = voiceTransportSnapshot?.()?.scopeGeneration;
   const voiceKeys = useMemo(() => new Map<string, string>(), [streamId, voiceScope]);
   const transcriptData = useChatTranscript(conversationFeed, sourceNavigation?.exact, voiceKeys);
@@ -5434,11 +5436,10 @@ const LINKED_ROW = 'linked:';
 
 // Keep native order, including untimed rows. The viewport is newest first.
 // The service cursor orders linked ties by identity, even across a page break.
-function withLinkedHistory(native: ThreadRow[], pages: readonly ThreadTimeline[]): ThreadRow[] {
+function withLinkedHistory(native: ThreadRow[], entries: readonly ThreadTimelineEntry[]): ThreadRow[] {
   const linked: ThreadRow[] = [];
   const inline = new Set<string>(), seen = new Set<string>();
-  for (const entry of mergeThreadTimelinePages(pages)) {
-    if (!isLinkedMessage(entry)) continue;
+  for (const entry of entries) {
     const row = ledgerEvent(entry, inline, seen, true, true);
     if (row) linked.push({ ...row, id: LINKED_ROW + row.id, linkedHome: true, threadRequestId: undefined });
   }
