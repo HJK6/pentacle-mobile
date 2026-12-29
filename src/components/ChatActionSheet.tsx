@@ -9,10 +9,7 @@ type Props = {
   visible: boolean;
   title?: string;
   subject?: 'chat' | 'thread';
-  reportCount?: number;
-  reportUnreadCount?: number;
   onSelectText?: () => void;
-  onReports?: () => void;
   changeAgent?: { disabled: boolean; onPress: () => void };
   onRename?: () => void;
   onDelete?: () => void;
@@ -24,7 +21,7 @@ type Props = {
  * Matches the SummonModal slide-up aesthetic. The caller owns what each
  * action does (rename modal, delete confirm) and is responsible for closing.
  */
-export default function ChatActionSheet({ visible, subject = 'chat', reportCount = 0, reportUnreadCount = 0, onSelectText, onReports, changeAgent, onRename, onDelete, onClose }: Props) {
+export default function ChatActionSheet({ visible, subject = 'chat', onSelectText, changeAgent, onRename, onDelete, onClose }: Props) {
   useVoiceSurface({ page_id: 'other', title: subject === 'chat' ? 'Chat actions' : 'Thread actions' }, visible, { priority: 2, bottom: 24 });
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -40,31 +37,12 @@ export default function ChatActionSheet({ visible, subject = 'chat', reportCount
               accessibilityLabel="Select text across messages"
             >
               <Text style={[styles.glyph, { color: Tokens.palette.green }]}>☰</Text>
-              <View style={styles.reportLabelWrap}>
+              <View style={styles.rowLabelWrap}>
                 <Text style={styles.rowLabel}>Select text</Text>
-                <Text style={styles.reportMeta}>Copy across several messages</Text>
+                <Text style={styles.rowMeta}>Copy across several messages</Text>
               </View>
             </Pressable>
           ) : null}
-          {reportCount > 0 && onReports ? (
-            <Pressable
-              testID="chat-action-reports"
-              style={[styles.row, { borderColor: `${Tokens.palette.green}55` }]}
-              onPress={onReports}
-              accessibilityRole="button"
-              accessibilityLabel={`Reports, ${reportUnreadCount} unread`}
-            >
-              <View style={styles.reportGlyphWrap}>
-                <Text style={[styles.glyph, { color: Tokens.palette.green }]}>▤</Text>
-                {reportUnreadCount > 0 ? <View style={styles.unreadDot} /> : null}
-              </View>
-              <View style={styles.reportLabelWrap}>
-                <Text style={styles.rowLabel}>Reports</Text>
-                <Text style={styles.reportMeta}>{reportCount} from child agents · {reportUnreadCount} unread</Text>
-              </View>
-            </Pressable>
-          ) : null}
-
           {subject === 'thread' && changeAgent && (
             <Pressable testID="chat-action-change-agent" accessibilityRole="button" accessibilityLabel="Change agent"
               disabled={changeAgent.disabled} accessibilityState={{ disabled: changeAgent.disabled }} onPress={changeAgent.onPress}
@@ -156,10 +134,8 @@ const styles = themedStyles(() => ({
     width: 22,
     textAlign: 'center',
   },
-  reportGlyphWrap: { position: 'relative' },
-  unreadDot: { position: 'absolute', right: -2, top: -2, width: 7, height: 7, borderRadius: 4, backgroundColor: Tokens.palette.green },
-  reportLabelWrap: { flex: 1 },
-  reportMeta: { marginTop: 1, fontFamily: Fonts.rajdhani.medium, fontSize: 12, color: Tokens.palette.muted },
+  rowLabelWrap: { flex: 1 },
+  rowMeta: { marginTop: 1, fontFamily: Fonts.rajdhani.medium, fontSize: 12, color: Tokens.palette.muted },
   rowLabel: {
     fontFamily: Fonts.rajdhani.bold,
     fontSize: 17,

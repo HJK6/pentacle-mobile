@@ -123,11 +123,7 @@ import { refreshDashboardCatalog, useInAppDashboard } from '../../../src/feature
 import { designDashboardHref } from '../../../src/features/dashboards/designEmbed';
 import { createImageGallery, type ImageGallery } from '../../../src/services/imageGallery';
 import ReportViewerModal from '../../../src/components/ReportViewerModal';
-import {
-  listReports,
-  reportUnreadCount as getReportUnreadCount,
-  useSessionReports,
-} from '../../../src/services/pentacleAssets';
+import { listReports } from '../../../src/services/pentacleAssets';
 import {
   pickImagesFromLibrary,
   pickImageFromFiles,
@@ -1326,8 +1322,6 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const [historyBackfillReadyKey, setHistoryBackfillReadyKey] = useState('');
   const [showToolActions] = useUserPreference('showToolActions');
   const [showTurnDuration] = useUserPreference('showTurnDuration');
-  const sessionReports = useSessionReports(streamId);
-  const reportUnread = getReportUnreadCount(streamId);
   const reportsDeepLinkConsumedRef = useRef(false);
 
   useEffect(() => {
@@ -3648,37 +3642,23 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         <Pressable
           testID="session-header-menu-button"
           style={styles.headerMoreButton}
-          onPress={() => {
-            setMenuVisible(true);
-            void listReports(streamId).catch(() => undefined);
-          }}
+          onPress={() => setMenuVisible(true)}
           hitSlop={10}
           accessibilityLabel="Chat options"
           accessibilityRole="button"
         >
           <Text {...NON_SELECTABLE_TEXT} style={styles.headerMoreGlyph}>⋯</Text>
-          {reportUnread > 0 ? (
-            <View testID="session-report-unread-badge" style={styles.headerReportBadge}>
-              <Text {...NON_SELECTABLE_TEXT} style={styles.headerReportBadgeText}>{reportUnread}</Text>
-            </View>
-          ) : null}
         </Pressable>
       </View>}
       <ChatActionSheet
         visible={menuVisible}
         title={currentTitle}
-        reportCount={sessionReports.length}
-        reportUnreadCount={reportUnread}
         onSelectText={() => {
           setMenuVisible(false);
           setSelectionOverlayOpen(true);
         }}
-        onReports={() => {
-          setMenuVisible(false);
-          setReportsVisible(true);
-        }}
-          onRename={threadManagementProtected ? undefined : openRename}
-          onDelete={threadManagementProtected ? undefined : handleDelete}
+        onRename={threadManagementProtected ? undefined : openRename}
+        onDelete={threadManagementProtected ? undefined : handleDelete}
         onClose={() => setMenuVisible(false)}
       />
       <ConversationSelectionOverlay
@@ -8072,23 +8052,6 @@ const styles = themedStyles(() => ({
     justifyContent: 'center',
     backgroundColor: 'transparent',
     position: 'relative',
-  },
-  headerReportBadge: {
-    position: 'absolute',
-    right: -5,
-    top: 1,
-    minWidth: 17,
-    height: 17,
-    paddingHorizontal: 4,
-    borderRadius: 9,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: Tokens.palette.green,
-  },
-  headerReportBadgeText: {
-    color: Tokens.palette.ink,
-    fontFamily: Fonts.jetBrainsMono.bold,
-    fontSize: 9,
   },
   headerMoreGlyph: {
     color: P.muted,
