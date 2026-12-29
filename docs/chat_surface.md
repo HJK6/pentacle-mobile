@@ -529,6 +529,11 @@ answer does:
   before a cut, it stores nothing and marks no start of history.
 - It lies wholly below the position: it stores nothing and counts as failed.
 
+The answer comes in pieces, the newest first, and its last one can be a minute behind the
+first on a busy service. A chat does not wait for it: once the pieces so far reach its
+newest row held, they join by the first point above and the chat is decided. The later
+pieces are stored with the end of the answer.
+
 The rows that waited are stored next, in the order they came. A live row below the
 position that the chat lacks is dropped, because Load earlier brings it. An answer
 is valid when it is complete, not limited, had no piece ignored, holds only numbered

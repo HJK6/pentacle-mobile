@@ -11,6 +11,8 @@ type Row = Frame & {daemon_seq: number; text: string; noise?: boolean; earlier?:
 type Asked = {frame: Frame; chat: string; before?: number; frames?: Frame[]; page?: Row[]; fault?: string; at: number;
   /** A later read of the same kind was asked: the phone may have given this one up. */
   passed?: boolean;
+  /** Given up by the phone, whatever else is wrong with it. */
+  late?: boolean;
   /** The newest number of the service when it worked the page out. */
   upTo?: number};
 /** What a chat may hold. `lo` and `hi` are the ends of its run, rows without a text counted. */
@@ -246,15 +248,27 @@ class Model {
     // This one only labels rows of the front desk.
     if (String(asked.frame.request_id).startsWith('assistant-origins')) return;
     const {chat, before, page} = asked, id = asked.frame.request_id as string, limit = asked.frame.limit as number | undefined;
-    const last = frame.type !== 'request_stream_events.chunk', wrong = frame.stream_id !== chat || asked.fault === 'late';
+    const last = frame.type !== 'request_stream_events.chunk', wrong = frame.stream_id !== chat || asked.late;
     const oldest = page![0]?.daemon_seq, newest = page!.at(-1)?.daemon_seq;
     this.happens(chat, held => {
       const others = asked.passed && !held.ignored.includes(id) ? [{...held, ignored: [...held.ignored, id]}] : [];
       if (wrong) held.ignored.push(id);
       const ignored = held.ignored.includes(id);
       if (!last) {
-        if (before !== undefined || ignored || !frame.events.length || (held.hi !== undefined && held.filledBy !== id)) return [held, ...others];
+        if (before !== undefined || ignored || !frame.events.length) return [held, ...others];
         const numbers = frame.events.map((event: Frame) => event.daemon_seq) as number[];
+        if (held.undecided) {
+          // The pieces up to this one are every row of the service from its first one on. They join when they reach the run.
+          const reached = Math.min(...numbers), {hi, cutAbove, thrownOut} = held;
+          if (frame.session_generation !== session(chat).session_generation || reached > (cutAbove ?? hi)! || newest! < held.lo! || (cutAbove !== undefined && newest! < hi!)
+            || (thrownOut !== undefined && newest! < thrownOut)) return [held, ...others];
+          held.lo = Math.min(held.lo!, held.position ? held.lo! : reached);
+          held.hi = Math.max(hi!, newest!);
+          held.filledBy = undefined;
+          this.decide(held);
+          return [held, ...others];
+        }
+        if (held.hi !== undefined && held.filledBy !== id) return [held, ...others];
         // Only an opened chat takes the first pieces of its rows as they come, any other read counts at its end.
         const first = held.hi === undefined, later = first ? {...held} : undefined;
         if (first && newest !== Math.max(...numbers)) return [held, ...others];
@@ -355,10 +369,10 @@ class Model {
   }
   deliver(asked: Asked, count = Infinity) {
     // After 30 seconds without a piece the phone has given the read up.
-    if (Date.now() - asked.at >= 30_000) asked.fault ??= 'late';
+    if (Date.now() - asked.at >= 30_000) { asked.late = true; asked.fault ??= 'late'; }
     for (; count > 0 && asked.frames?.length && this.connected(); count--) {
       const frame = asked.frames.shift()!;
-      if (asked.fault !== 'late') asked.at = Date.now();
+      if (!asked.late) asked.at = Date.now();
       this.answers(asked, frame);
       socket.message(frame);
       this.check(`a frame of a page of ${asked.page!.length} up to ${asked.page!.at(-1)?.daemon_seq}, asked ${asked.before ? `before ${asked.before}` : `for ${asked.frame.limit}`}${asked.fault ? ', ' + asked.fault : ''}`);

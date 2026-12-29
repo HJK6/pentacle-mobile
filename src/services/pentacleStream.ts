@@ -3472,6 +3472,24 @@ function decideChat(streamId: string, oldest = -Infinity, held = Infinity) {
   noteChatBehind();
 }
 
+// Pieces come newest first. Once they reach a row held nothing is missing between, so the new rows do not wait for the
+// older pieces behind.
+function decideByPieces(streamId: string, pending: PendingRequest) {
+  const rows = pending.streamEvents ?? [];
+  if (pending.streamEventsHadResumeCursor || !rows.length || !chatRun(streamId).undecided || refusedAnswer(pending, rows, streamId)) return;
+  const numbers = rows.map((event) => event.daemon_seq);
+  const position = streamEventsResumeBeforeByStream.get(streamId);
+  // Without a limit only pieces that reach the run join it.
+  if (judgeNewestAnswer(chatRun(streamId), position,
+    { oldest: Math.min(...numbers), newest: Math.max(...numbers), count: numbers.length }, undefined) !== 'merge') return;
+  // Rows below the position come with the end of the answer, which moves it.
+  const taken = onceEach(rows).filter((event) => event.daemon_seq >= (position ?? -Infinity));
+  applyRequestStreamEvents(rowsBeyondHeld(streamId, historyRows(taken, pending.assistantOrigins)), 'request_stream_events.chunk', false);
+  noteTakenRows(taken);
+  decideChat(streamId);
+  emit();
+}
+
 // Nothing hides new rows for long: without an answer they are shown, and the older ones wait behind Load earlier.
 function showWaitingRows(streamId: string) {
   const run = chatRun(streamId);
@@ -6514,6 +6532,7 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
     }
     refreshPendingRequestTimeout(message.request_id);
     pending.streamEvents = [...(pending.streamEvents || []), ...events];
+    decideByPieces(token.streamId, pending);
     return;
   }
 
