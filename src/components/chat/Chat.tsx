@@ -5708,9 +5708,13 @@ function ChatViewport({
     if (Platform.OS !== 'ios') return;
     if (raw !== undefined) pastNewest.current = raw < 0;
     clearTimeout(edgeTimer.current);
-    if (!isFocused || !pastNewest.current || scroll.phase.current || scroll.fingers.current) return;
+    if (!isFocused || !pastNewest.current || scroll.phase.current === 'drag' || scroll.fingers.current) return;
     edgeTimer.current = setTimeout(() => {
-      if (!followingBottom(isAtBottomRef, gestureRef) || history.linkReturn.away) return;
+      if (scroll.fingers.current || scroll.phase.current === 'drag' || history.linkReturn.away) return;
+      // A native layout change can interrupt the rebound without a momentum end.
+      // Each scroll sample restarts the wait, so a moving list keeps its gesture.
+      if (scroll.phase.current === 'momentum') endGesture({ nativeEvent: { contentOffset: { y: 0 } } }, 'momentum');
+      if (!followingBottom(isAtBottomRef, gestureRef)) return;
       pastNewest.current = false;
       transcriptRef.current?.scrollToOffset({ offset: 0, animated: false });
     }, RETURN_LAYOUT_QUIET_MS);
@@ -6233,12 +6237,13 @@ function ChatViewport({
             viewabilityConfigCallbackPairs={viewabilityConfigCallbackPairs}
             scrollEventThrottle={32}
             onScrollEndDrag={event => endGesture(event, 'drag')}
-            onMomentumScrollBegin={() => {
+            onMomentumScrollBegin={event => {
               clearTimeout(scroll.handoff.current);
               scroll.handoff.current = undefined;
               scroll.phase.current = 'momentum';
               gestureRef.current = true;
               reader.runOutStarted();
+              checkNewest(event?.nativeEvent?.contentOffset?.y);
             }}
             onMomentumScrollEnd={event => endGesture(event, 'momentum')}
             // A tap on the status bar is the reader's own way to the newest message, and sends no drag.

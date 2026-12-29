@@ -925,6 +925,25 @@ describe('a drag is never pulled back to the bottom', () => {
     expect(scrolledToBottomCalls()).toHaveLength(1);
   });
 
+  test.each([false, true])('momentum stops past the newest reply without an end event, finger down: %s', async touching => {
+    const socket = await mountAtBottom();
+    await list('onScrollBeginDrag', at(420));
+    await list('onScrollEndDrag', at(140));
+    await list('onMomentumScrollBegin', at(140));
+    await list('onScroll', at(-220));
+    if (touching) await list('onTouchStart', { nativeEvent: { touches: [{}] } });
+    await settle();
+    if (touching) {
+      expect(scrolledToBottomCalls()).toHaveLength(0);
+      await list('onTouchEnd', { nativeEvent: { touches: [] } });
+      await settle();
+    }
+    expect(scrolledToBottomCalls()).toEqual([[{ offset: 0, animated: false }]]);
+    mockScrollToOffset.mockClear();
+    await append(socket, 4);
+    expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
+  });
+
   test('a drag that ends at the bottom without momentum resumes following', async () => {
     await mountAtBottom();
     await act(async () => { drag('onScrollBeginDrag'); drag('onScrollEndDrag', 0); });

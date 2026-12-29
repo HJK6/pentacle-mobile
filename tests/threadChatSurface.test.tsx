@@ -98,8 +98,11 @@ test('a swipe past the newest reply returns to the edge only after scrolling sto
     expect(scroll).not.toHaveBeenCalled();
     phase('onScrollEndDrag', -220);
     phase('onMomentumScrollBegin', -220);
-    settle();
-    expect(scroll).not.toHaveBeenCalled();
+    for (const y of [-200, -160, -120]) {
+      act(() => { jest.advanceTimersByTime(120); });
+      phase('onScroll', y);
+      expect(scroll).not.toHaveBeenCalled();
+    }
     phase('onMomentumScrollEnd', -110);
     settle();
     expect(scroll).toHaveBeenCalledTimes(1);
