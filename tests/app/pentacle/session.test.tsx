@@ -74,6 +74,8 @@ jest.mock('expo-clipboard', () => ({
   setStringAsync: (text: string) => mockSetStringAsync(text),
 }));
 jest.mock('../../../src/services/pentacleStream', () => ({
+  onComposerSaved: (_id: string, saved: () => void) => saved(),
+  dropUnsavedComposer: () => false,
   usePentacleStreamActions: jest.fn(),
   usePentacleStreamSelectorWhen: jest.fn(),
   selectOptimisticQuestionAnswerIdentities: jest.fn(() => []),

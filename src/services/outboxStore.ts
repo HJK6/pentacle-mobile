@@ -172,6 +172,8 @@ export class OutboxStore {
   private pendingThreadDrafts = new Map<string, Extract<OutboxEntry, { kind: 'thread_draft' }>>();
   // Every draft write of a composer carries these, so a newer edit never replaces them.
   private submissions = new Map<string, Submitted[]>();
+  // A refused submission stays beside a later pending one until that draft has an owner.
+  private refused = new WeakSet<Submitted>();
   private drops = new Map<string, Promise<void>>();
   // Words returned in this run lead the composer until its next edit, so later returns follow them.
   private returnedLead = new Map<string, { revision: string; text: string }>();
@@ -416,7 +418,9 @@ export class OutboxStore {
       if ((draft.kind !== 'draft' && draft.kind !== 'thread_draft') || draft.removed || !draft.submitted) continue;
       const back = draft.submitted.filter((s) => !this.durable(draft.scopeHash, s.revision) && s.revision !== draft.revision);
       const { submitted: _submitted, ...rest } = draft;
-      await this.commit(back.length ? this.returned(rest, back.map((s) => s.text)) : rest);
+      // An older refusal can coexist with a newer saved send whose draft clear was interrupted.
+      const base = draft.revision && this.durable(draft.scopeHash, draft.revision) ? {...rest, text: ''} : rest;
+      await this.commit(back.length ? this.returned(base, back.map((s) => s.text)) : rest);
     }
     // A crash between writing the send and clearing its input leaves both on disk.
     // Only the exact claimed revision was consumed, even after identical retyping.
@@ -624,6 +628,7 @@ export class OutboxStore {
         this.pendingThreadDrafts.set(key, { ...cleared, text: '', revision: `cleared-${revision}` });
       }
     }
+    if (rest.some(s => this.refused.has(s))) this.returnRefused(key);
     return this.queueDraftWrite(key, scopeHash);
   }
   /**
@@ -662,17 +667,26 @@ export class OutboxStore {
     const key = scopeHash && this.findSubmitted(scopeHash, revision);
     if (!scopeHash || !key) return;
     if (this.durable(scopeHash, revision)) { void this.dropSubmitted(scopeHash, revision)?.catch(() => undefined); return; }
-    const list = this.submissions.get(key)!, entry = list.find((s) => s.revision === revision)!;
+    const entry = this.submissions.get(key)!.find(s => s.revision === revision)!;
+    this.refused.add(entry);
+    const back = this.returnRefused(key);
+    if (back) void this.restore().then(() => this.writeDraft(key, scopeHash)).catch(() => undefined);
+    return back;
+  }
+  private returnRefused(key: string) {
+    const list = this.submissions.get(key)!;
     const latest = this.latestDraft(key);
-    if (!latest) return;
-    const rest = list.filter((s) => s !== entry);
+    const rest = list.filter(s => !this.refused.has(s));
+    // Replacing a still-submitted revision would restore its words twice on
+    // failure, or keep them in the box after a successful save.
+    if (!latest || rest.some(s => s.revision === latest.revision)) return;
     if (rest.length) this.submissions.set(key, rest); else this.submissions.delete(key);
+    const words = list.filter(s => this.refused.has(s) && s.revision !== latest.revision).map(s => s.text);
     const lead = this.returnedLead.get(key);
     const ahead = lead && lead.revision === latest.revision && latest.text.startsWith(lead.text) ? lead.text : '';
-    const next = latest.revision === revision ? latest : this.returned(latest, [entry.text], ahead);
-    if (next !== latest) this.returnedLead.set(key, { revision: next.revision!, text: joinReturned([ahead, entry.text]) });
+    const next = words.length ? this.returned(latest, words, ahead) : latest;
+    if (next !== latest) this.returnedLead.set(key, { revision: next.revision!, text: joinReturned([ahead, ...words]) });
     this.pendingFor(key).set(key, next);
-    void this.restore().then(() => this.writeDraft(key, scopeHash)).catch(() => undefined);
     this.publish(next.kind === 'draft' && next !== latest ? { [next.streamId]: next.text } : undefined);
     return { text: next.text, revision: next.revision! };
   }

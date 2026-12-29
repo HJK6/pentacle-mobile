@@ -55,9 +55,9 @@ function holdFile(step: 'readAsStringAsync' | 'writeAsStringAsync', when: (uri: 
 const holdUploadRead = () => holdFile('readAsStringAsync', uri => uri.endsWith('.asset') && saved().length > 0);
 const uploads = () => MockWebSocket.instances.flatMap(socket => socket.sent.filter(frame => String(frame.type).startsWith('upload_blob')));
 /** A connected phone whose service takes documents. */
-async function connected() {
+async function connected(serverOwned = false) {
   const j = await connect(both);
-  latest().message({type:'snapshot', sessions:both, events:[], capabilities:{operator_documents_v1:true}});
+  latest().message({type:'snapshot', sessions:both, events:[], capabilities:{operator_documents_v1:true, outbound_commit_v1:serverOwned}});
   withUploadIds(latest());
   return j;
 }
@@ -118,6 +118,42 @@ async function goesOutOnce(sessions = both) {
 }
 
 describe.each(Object.keys(kinds))('a waiting %s', kind => {
+  test.each([true, false])('restart keeps a mixed queue in tap order (text first %s)', async textFirst => {
+    const j = await connected();
+    await lose();
+    const text = 'Plain message';
+    for (const plain of [textFirst, !textFirst]) {
+      const id = j.stream.enqueueTurn(chat, plain ? text : words, plain ? undefined : [{key:'local', mime:kinds[kind].mimeType}]);
+      const result = plain ? j.stream.sendPentacleMessage({streamId:chat, text, optimisticId:id})
+        : j.stream.sendPhotoOutbox(id, [kinds[kind]]);
+      await result.catch(() => undefined);
+      await jest.advanceTimersByTimeAsync(5);
+    }
+    expect(saved()).toHaveLength(2);
+    const again = await restart(j, both);
+    expect(sends().map(frame => frame.text)).toEqual(textFirst ? [text, words] : [words, text]);
+    again.cleanup();
+  });
+  test.each([false, true])('a following text saves during upload and waits for the attachment (outbound_commit_v1=%s)', async serverOwned => {
+    const j = await connected(serverOwned);
+    const read = holdUploadRead();
+    send(j.stream, kinds[kind]);
+    await settle();
+    expect(read.reached()).toBe(true);
+    const text = 'Next message';
+    const id = j.stream.enqueueTurn(chat, text);
+    void j.stream.sendPentacleMessage({streamId:chat, text, optimisticId:id}).catch(() => undefined);
+    await settle();
+    expect(saved()).toHaveLength(2);
+    const during = sends().map(frame => frame.text);
+    await read.release();
+    expect(during).toEqual([]);
+    const delegated = serverOwned && kind === 'photo';
+    expect(commits().map(frame => frame.send_mandate.text)).toEqual(delegated ? [words] : []);
+    expect(uploads().length).toBeGreaterThan(0);
+    expect(sends().map(frame => frame.text)).toEqual(delegated ? [text] : [words, text]);
+    j.cleanup();
+  });
   test('a list without its chat, then one with it', async () => {
     const j = await waiting(kinds[kind]);
     const [{id}] = saved();
@@ -275,6 +311,25 @@ describe.each(Object.keys(kinds))('a waiting %s', kind => {
   });
 });
 
+test('a stalled server photo upload releases the following text after ten seconds', async () => {
+  const j = await connected(true);
+  const read = holdUploadRead();
+  send(j.stream, kinds.photo);
+  await settle();
+  expect(read.reached()).toBe(true);
+  const text = 'Next message';
+  const id = j.stream.enqueueTurn(chat, text);
+  void j.stream.sendPentacleMessage({streamId:chat, text, optimisticId:id}).catch(() => undefined);
+  await jest.advanceTimersByTimeAsync(9900);
+  expect(sends()).toEqual([]);
+  await jest.advanceTimersByTimeAsync(200);
+  expect(sends().map(frame => frame.text)).toEqual([text]);
+  await read.release();
+  expect(sends()).toHaveLength(1);
+  expect(commits()).toHaveLength(1);
+  j.cleanup();
+});
+
 test('a photo the service sends itself is handed over once', async () => {
   const j = await connect(both, true);
   latest().holdImageUploads = true;
@@ -331,7 +386,7 @@ describe.each(['reply', 'thread'])('the chat goes away during the save of a phot
     const id = j.stream.sendTurn(chat, words, [{key:'local', mime:image.mimeType}], undefined, binding)!;
     const emptied = jest.fn();
     if (binding) j.stream.onRegisteredAdmission(id, emptied, revision);
-    else { j.stream.onTextAdmission(id, revision); j.stream.onReplySaved(id, emptied); }
+    else { j.stream.onTextAdmission(id, revision); j.stream.onComposerSaved(id, emptied); }
     const release = holdOnce(outbox(), 'put');
     void j.stream.sendPhotoOutbox(id, [image as ProcessedAsset]).catch(() => undefined); await settle();
     minutes(2);

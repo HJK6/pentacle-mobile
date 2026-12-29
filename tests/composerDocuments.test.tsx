@@ -76,6 +76,8 @@ jest.mock('expo-file-system/legacy', () => ({
   makeDirectoryAsync: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('../src/services/pentacleStream', () => ({
+  onComposerSaved: (_id: string, saved: () => void) => saved(),
+  dropUnsavedComposer: () => false,
   uploadBlobBase64: (...args: unknown[]) => mockUploadBlobBase64(...args),
   fetchBlobBase64: (...args: unknown[]) => mockFetchBlobBase64(...args),
   sendPhotoOutbox: (_id: string, assets: unknown[]) => require('../src/services/attachmentUpload').uploadStagedAttachments(assets),
@@ -493,7 +495,7 @@ describe('documents from Files', () => {
     expect(screen.queryByTestId('message-image-0-file-pending')).toBeNull();
   });
 
-  test('a document message keeps its words beside the draft until the outbox holds it; a photo-only message as before', async () => {
+  test('document and photo captions stay beside the draft until the outbox holds them', async () => {
     const submit = jest.spyOn(require('../src/services/composerDrafts'), 'submitDraft');
     imageCapture.pickImageFromFiles.mockResolvedValueOnce(documentAsset('Fixture plan.pdf', 'application/pdf', 25));
     const first = render(<SessionScreen />);
@@ -514,7 +516,7 @@ describe('documents from Files', () => {
     await act(async () => {
       fireEvent.press(screen.getByTestId('composer-send-button'));
     });
-    expect(submit).not.toHaveBeenCalled();
+    expect(submit).toHaveBeenCalledWith('hostc:codex:one', 'Synthetic photo');
     submit.mockRestore();
   });
 

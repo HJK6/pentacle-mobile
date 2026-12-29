@@ -26,6 +26,7 @@ let mockJourney = false;
 jest.mock('../src/hooks/usePentacleToken', () => ({__esModule:true, default: () => ({isReady: true, token: 'fixture'})}));
 const mockImage = {key: 'a'.repeat(64), mime: 'image/jpeg', bytes: 123, width: 10, height: 10};
 const mockUpload = jest.fn();
+const mockPhotoBytes = jest.fn(async () => Buffer.from('x'.repeat(123)).toString('base64'));
 let mockRouteParams: Record<string, string> = {};
 jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock({ getParams: () => mockRouteParams }));
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
@@ -39,7 +40,8 @@ jest.mock('../src/services/imageCapture', () => ({
   pickImagesFromLibrary: async () => [{uri:'file:///example.jpg'}],
   compressForUpload: async () => ({uri:'file:///example.jpg',bytes:123,mimeType:'image/jpeg',width:10,height:10}),
 }));
-jest.mock('../src/services/attachmentUpload', () => ({ uploadStagedAttachments: (...args: unknown[]) => mockUpload(...args) }));
+jest.mock('../src/services/attachmentUpload', () => ({ uploadStagedAttachments: (...args: unknown[]) => mockUpload(...args),
+  readAttachmentBase64: () => mockPhotoBytes() }));
 jest.mock('../app/pentacle/session/[streamId]', () => {
   const React = require('react');
   const { Text, View } = require('react-native');
@@ -159,7 +161,7 @@ function respond(frame: Record<string, any>) {
     }
     case 'upload_blob_chunk': return { type: 'upload_blob.ok', protocol: 2, upload_id: frame.upload_id,
       next_offset: frame.offset + Buffer.from(frame.data_b64, 'base64').length, complete: frame.final,
-      ...(frame.final ? { blob_sha: voiceUploads.get(frame.upload_id) } : {}) };
+      ...(frame.final ? { blob_sha: frame.upload_id ? voiceUploads.get(frame.upload_id) : mockImage.key } : {}) };
     case 'transcribe_blob': return holdVoiceTranscript ? undefined : { type: 'transcribe_blob.ok', text:'Voice note', duration_s:2.5 };
     case 'prompt.list': return {type: 'prompt.list.ok', ok: true, questions: [otherQuestion, question].filter(Boolean)};
     case 'prompt.status': return questionStatusReply?.(frame) ??
@@ -6641,6 +6643,20 @@ describe('ordinary desk thread reading and sending', () => {
       expect(drafts[ASSISTANT_STREAM_ID] ?? '').toBe(box);
     });
 
+    test('two refused reply saves return each draft once', async () => {
+      await mountOffered();
+      await openReply();
+      const save = holdSave();
+      await sendReply('First');
+      await sendReply('Newer');
+      expect(ownRow()).toHaveLength(2);
+      await save(new Error('Storage full'));
+      await tick(600);
+      expect(input().props.value).toBe('First\n\nNewer');
+      expect(frames('send')).toEqual([]);
+      expect(ownRow()).toEqual([]);
+    });
+
     test('newer words typed while a photo reply cannot be saved stay behind its caption', async () => {
       await mountOffered();
       await openReply();
@@ -6657,25 +6673,20 @@ describe('ordinary desk thread reading and sending', () => {
       expect(mockStore.snapshot().entries).toEqual([]);
     });
 
-    test('newer words can leave once the reply is saved, and two taps send them once', async () => {
+    test('two taps queue newer words once while the first reply is still saving', async () => {
       await mountOffered();
       await openReply();
       const save = holdSave();
       await sendReply('First');
       fireEvent.changeText(input(), 'Newer');
-      fireEvent.press(sendButton());
-      await tick(150);
-      expect(alert).toHaveBeenCalledWith('Pentacle', 'A message is already sending. Please wait.');
-      expect(ownRow()).toHaveLength(1);
-      expect(frames('send')).toEqual([]);
-      await save();
-      await tick(300);
-      expect(frames('send')).toEqual([linked('First')]);
-      expect(input().props.value).toBe('Newer');
-      expect(replyLabel()).toBeTruthy();
       const send = sendButton();
       fireEvent.press(send);
       fireEvent.press(send);
+      await tick(150);
+      expect(alert).not.toHaveBeenCalled();
+      expect(input().props.value).toBe('Newer');
+      expect(frames('send')).toEqual([]);
+      await save();
       await tick(300);
       expect(frames('send')).toEqual([linked('First'), linked('Newer')]);
       expect(ownRow()).toHaveLength(2);
@@ -6693,15 +6704,60 @@ describe('ordinary desk thread reading and sending', () => {
       expect(frames('send').map(frame => [frame.message, frame.reply_to_message_id])).toEqual([['First', line], ['Second', undefined]]);
     });
 
-    test('an ordinary message leaves its box at once, before it is saved', async () => {
+    test('a new photo alone queues separately while the previous selection is saving', async () => {
+      await mountOffered();
+      await stagePhoto();
+      const save = holdSave();
+      await sendReply('First caption');
+      await stagePhoto();
+      expect(screen.getByTestId('composer-attachment-thumb-1')).toBeTruthy();
+      const button = sendButton();
+      fireEvent.press(button);
+      fireEvent.press(button);
+      await tick(100);
+      await save();
+      await tick(500);
+      expect(alert).not.toHaveBeenCalled();
+      expect(frames('send').map(frame => frame.message)).toEqual(['First caption', '']);
+      for (const frame of frames('send')) expect(frame.attachments).toEqual([mockImage]);
+      expect(input().props.value).toBe('');
+      expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+    });
+
+    test('a second draft saves once without the photo still being copied for the first', async () => {
+      await mountOffered();
+      await stagePhoto();
+      const save = holdSave();
+      await sendReply('Photo caption');
+      fireEvent.changeText(input(), 'Text only');
+      const button = sendButton();
+      fireEvent.press(button);
+      fireEvent.press(button);
+      await tick(150);
+      expect(input().props.value).toBe('Text only');
+      await save();
+      await tick(400);
+      expect(alert).not.toHaveBeenCalled();
+      expect(frames('send').map(frame => frame.message)).toEqual(['Photo caption', 'Text only']);
+      expect(frames('send')[1]).not.toHaveProperty('attachments');
+      expect(mockStore.snapshot().entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({kind:'photo', frame:expect.objectContaining({message:'Photo caption'})}),
+        expect.objectContaining({kind:'text', frame:expect.objectContaining({message:'Text only'})}),
+      ]));
+      expect(mockStore.snapshot().entries).toHaveLength(2);
+      expect(input().props.value).toBe('');
+    });
+
+    test('an ordinary message leaves its box only when it is saved', async () => {
       await mountOffered();
       const save = holdSave();
       await sendReply('Ordinary');
-      expect(input().props.value).toBe('');
+      expect(input().props.value).toBe('Ordinary');
       expect(frames('send')).toEqual([]);
       await save();
       await tick(150);
       expect(frames('send').map(frame => frame.message)).toEqual(['Ordinary']);
+      expect(input().props.value).toBe('');
     });
 
     test('a reply under way waits for the new session list and then leaves once with its link', async () => {
@@ -6801,6 +6857,53 @@ describe('ordinary desk thread reading and sending', () => {
       const landHere = (frame: Record<string, unknown>) => act(async () => {
         socket.message({type:'send.result', request_id:frame.request_id, delivery:'landed', to_stream_id:ASSISTANT_STREAM_ID});
       });
+      async function headerHome() {
+        mockRealVoice = true;
+        const { setVoiceLifecycle, voiceDelivery, resetVoicePresentationForTests } = voiceServices();
+        await act(async () => {
+          resetVoicePresentationForTests();
+          setVoiceLifecycle({ foreground: true, unlocked: true });
+          await voiceDelivery.initialize();
+        });
+        await mountOffered();
+      }
+      async function headerStart() {
+        await act(async () => { await voiceServices().pressVoiceHeader(); });
+        await tick(200);
+      }
+      test('voice prefix reply releases the label before the next ordinary message', async () => {
+        await headerHome();
+        await openReply();
+        fireEvent.changeText(input(), 'Prefix');
+        await tick(150);
+        await headerStart();
+        expect(voiceServices().voiceRecorder.isActive()).toBe(true);
+        await act(async () => { await voiceServices().voiceRecorder.send(); });
+        await waitFor(() => expect(frames('send')).toEqual([linked('Prefix\nVoice note')]));
+        expect(input().props.value).toBe('');
+        expect(replyLabel()).toBeNull();
+        await landHere(frames('send')[0]);
+        await tick(1200);
+        expect(replyLabel()).toBeNull();
+        expect(input().props.value).toBe('');
+        await sendReply('Next');
+        expect(frames('send')[1].message).toBe('Next');
+        expect(frames('send')[1]).not.toHaveProperty('reply_to_message_id');
+      });
+
+      test('voice prefix cannot take words already claimed by a pending text', async () => {
+        await headerHome();
+        const save = holdSave();
+        await sendReply('Original');
+        await headerStart();
+        expect(voiceServices().voiceRecorder.isActive()).toBe(true);
+        await save();
+        await tick(300);
+        await act(async () => { await voiceServices().voiceRecorder.send(); });
+        await tick(1200);
+        expect(frames('send').map(f => f.message)).toEqual(['Original','Voice note']);
+      });
+
       async function record(reply = true) {
         mockRealVoice = true;
         await mountOffered();
@@ -7381,7 +7484,7 @@ describe('ordinary desk thread reading and sending', () => {
     expect(frames(append)).toHaveLength(0);
   });
 
-  test.each(['home', 'agent'])('%s keeps the next draft while the first send awaits a receipt', async route => {
+  test.each(['home', 'agent', 'registered'])('%s queues the next message while the first send awaits a receipt', async route => {
     await mountJourney(route);
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
     try {
@@ -7390,9 +7493,9 @@ describe('ordinary desk thread reading and sending', () => {
         fireEvent.press(sendButton());
         await tick(120);
       }
-      expect(frames('send').map(frame => frame.text ?? frame.message)).toEqual(['First']);
-      expect(input().props.value).toBe('Second');
-      expect(alert).toHaveBeenCalledWith('Pentacle', 'A message is already sending. Please wait.');
+      expect(alert).not.toHaveBeenCalled();
+      expect(frames('send').map(frame => frame.text ?? frame.message)).toEqual(['First', 'Second']);
+      expect(input().props.value).toBe('');
     } finally { alert.mockRestore(); }
   });
 
@@ -7689,6 +7792,10 @@ describe('ordinary desk thread reading and sending', () => {
 
     test('brings its photo back with the words', async () => {
       await mountJourney('registered');
+      // Change the destination after the first check but before the upload completes.
+      let resume!: () => void;
+      const reading = new Promise<void>(resolve => { resume = resolve; });
+      mockPhotoBytes.mockImplementationOnce(async () => { await reading; return Buffer.from('x'.repeat(123)).toString('base64'); });
       storage.files.set('file:///example.jpg', 'x'.repeat(123));
       fireEvent.press(await screen.findByTestId('composer-plus-button'));
       fireEvent.press(await screen.findByTestId('composer-photo-button'));
@@ -7708,6 +7815,7 @@ describe('ordinary desk thread reading and sending', () => {
         storage.files.set(to, 'part');
         throw new Error('Storage full');
       };
+      await act(async () => resume());
       await tick(25_000);
       expect(messages()).toHaveLength(1);
       for (let i = 0; i < 3; i++) {
@@ -7802,7 +7910,130 @@ describe('ordinary desk thread reading and sending', () => {
       };
       return {cuts, release: () => release(), held: () => held, dropFailed: () => dropFailed, restore: () => { storage.io.write = write; release(); }};
     }
+    test.each(['registered','addressedSaved','addressedRegistered'])(
+      '%s retires an overtaken destination check and keeps the original for retry', async route => {
+        await mountRoute(route);
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        holdNextShow = true;
+        fireEvent.press(sendButton());
+        await tick(150);
+        expect(heldShowFrame?.thread_id).toBe(thread_id);
+        fireEvent.changeText(input(), edit);
+        fireEvent.press(sendButton());
+        await tick(11300);
+        const early = sent();
+        await act(async () => socket.message({...show, request_id:heldShowFrame!.request_id}));
+        await tick(1200);
+        const cold = await coldRead(storage);
+        expect(early).toEqual([edit]);
+        expect(sent()).toEqual([edit]);
+        expect(cold.composer).toEqual([line]);
+        if (route.startsWith('addressed') && !replyLabel()) await openReply();
+        expect(input().props.value).toBe(line);
+        fireEvent.press(sendButton());
+        await tick(600);
+        expect(sent()).toEqual([edit, line]);
+      });
+
     const sent = () => [...frames('send'), ...frames(append)].map(frame => frame.text ?? frame.message ?? frame.input);
+
+    test.each(['ledger', 'addressedSaved'])('%s saves the next message while the first transport claim waits', async route => {
+      await mountRoute(route);
+      const begin = mockStore.beginThreadDispatch.bind(mockStore);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const claim = jest.spyOn(mockStore, 'beginThreadDispatch')
+        .mockImplementationOnce(async (...args) => { await gate; return begin(...args); });
+      try {
+        fireEvent.changeText(input(), line);
+        fireEvent.press(sendButton());
+        await tick(300);
+        expect(claim).toHaveBeenCalledTimes(1);
+        fireEvent.changeText(input(), edit);
+        fireEvent.press(sendButton());
+        await tick(300);
+        const early = sent();
+        expect(mockStore.snapshot().threadIntents.map(entry => entry.intent.input)).toEqual([line, edit]);
+        await act(async () => release());
+        await tick(300);
+        expect(early).toEqual([]);
+        expect(sent()).toEqual([line, edit]);
+      } finally { release(); claim.mockRestore(); }
+    });
+
+    test.each(['agent', 'registered'])('%s leaves a refused unchanged draft in one place for another Send', async route => {
+      await mountRoute(route);
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const writes = instrument(route, {failOutgoing:true});
+      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+      try {
+        fireEvent.press(sendButton());
+        await tick(250);
+        expect(writes.held()).toBe(true);
+        await act(async () => writes.release());
+        await tick(300);
+        expect(sent()).toEqual([]);
+        expect(input().props.value).toBe(line);
+        expect(screen.queryByLabelText('Retry sending')).toBeNull();
+        const button = sendButton();
+        fireEvent.press(button);
+        fireEvent.press(button);
+        await tick(400);
+        expect(sent()).toEqual([line]);
+        expect(input().props.value).toBe('');
+        expect((await coldRead(storage)).outgoing).toEqual([line]);
+      } finally { writes.restore(); alert.mockRestore(); }
+    });
+
+    test.each(['registered', 'addressedRegistered', 'addressedSaved'])(
+      '%s keeps tap order when the second destination check finishes first', async route => {
+        await mountRoute(route);
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        holdNextShow = true;
+        fireEvent.press(sendButton());
+        await tick(150);
+        expect(heldShowFrame?.thread_id).toBe(thread_id);
+        fireEvent.changeText(input(), edit);
+        const button = sendButton();
+        fireEvent.press(button);
+        fireEvent.press(button);
+        await tick(300);
+        const early = sent();
+        await act(async () => socket.message({...show, request_id:heldShowFrame!.request_id}));
+        await tick(600);
+        expect(early).toEqual([]);
+        expect(sent()).toEqual([line, edit]);
+        expect(input().props.value).toBe(route.startsWith('addressed') ? unrelated : '');
+      });
+
+    test.each(['registered', 'agent', 'home', 'ledger', 'addressedRegistered', 'addressedSaved'])(
+      '%s queues the next revision once during a held outgoing write', async route => {
+        await mountRoute(route);
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        const writes = instrument(route);
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        try {
+          fireEvent.press(sendButton());
+          await tick(250);
+          expect(writes.held()).toBe(true);
+          expect(input().props.value).toBe(line);
+          fireEvent.changeText(input(), edit);
+          const send = sendButton();
+          fireEvent.press(send);
+          fireEvent.press(send);
+          await tick(250);
+          expect(sent()).toEqual([]);
+          await act(async () => writes.release());
+          await tick(600);
+          expect(alert).not.toHaveBeenCalled();
+          expect(sent()).toEqual([line, edit]);
+          expect(input().props.value).toBe(route.startsWith('addressed') ? unrelated : '');
+        } finally { writes.restore(); alert.mockRestore(); }
+      });
 
     test.each(['registered', 'agent', 'home', 'ledger', 'addressedRegistered', 'addressedSaved'])(
       '%s keeps the sent words and the newer edit at every cut', async route => {
