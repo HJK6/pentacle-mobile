@@ -101,7 +101,7 @@ export default function ReportEntry({ reject, disabled, onCancel, onSend, inline
       await latest.current.onSend(words);
     } catch (failure) {
       if (alive.current) {
-        setError(take.current ? dictationMessage(failure) : failure instanceof Error ? failure.message : 'Please try again.');
+        setError(take.current ? dictationMessage(failure) : failure instanceof Error ? failure.message : 'Try again.');
         take.current = null;
       }
     } finally {

@@ -44,7 +44,7 @@ function reviewFailure(cause: unknown) {
   const code = (cause as { errorCode?: string })?.errorCode ?? (cause instanceof Error ? cause.message : '');
   console.warn('Report review write failed', /^[a-z0-9_]+$/.test(code) ? code : 'unknown');
   return new Error(Object.prototype.hasOwnProperty.call(refusals, code)
-    ? refusals[code] : 'The review could not be saved. Try again.');
+    ? refusals[code] : 'Try again.');
 }
 
 type Snapshot = { key: string; legacy?: boolean; report?: PentacleReport; v2?: Publication; comments: AssetComment[]; loading: boolean; error?: string };
@@ -175,7 +175,7 @@ export function useReportReview(questionKey: string | undefined, ref: ReportRefe
   const run = async (operation: () => Promise<void>) => {
     try { await operation(); }
     catch (cause) {
-      if (active.current === key) setFailure(cause instanceof Error ? cause.message : 'Please try again.');
+      if (active.current === key) setFailure(cause instanceof Error ? cause.message : 'Try again.');
     }
   };
   const submit = () => run(() => change(async () => {

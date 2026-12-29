@@ -348,7 +348,7 @@ function DashboardsScreen() {
           <Text style={styles.catalogVersion}>{catalogResult.catalog.catalog_version}</Text>
         </View> : null}
         {catalogResult.cached && !designSelection ? <Text style={styles.catalogVersion} testID="dashboard-catalog-cached">catalog cached {cacheAge(catalogResult.age ?? 0)}</Text> : null}
-        {catalogBusy && !designSelection ? <Text style={styles.catalogVersion}>Loading dashboard catalog…</Text> : null}
+        {catalogBusy && !designSelection ? <Text style={styles.catalogVersion}>Loading…</Text> : null}
         {designSelection ? (
           <>
             <InReviewRow tiles={reviewTiles} now={now} onOpen={(tile) => router.push(reviewDesignHref(tile))} />

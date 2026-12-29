@@ -62,7 +62,7 @@ export default function SecretCard({ secret, controls, declineLabel, accent, dis
           <Text testID={`${testPrefix}-secret-used-by`} style={styles.rowValue}>{secret.used_by}</Text>
         </View>
       </View>
-      <Text style={styles.rowLabel}>For questions, use the chat. Keep credentials out of chat.</Text>
+      <Text style={styles.rowLabel}>Keep credentials out of chat.</Text>
       <View style={styles.chips}>
         <Pressable testID={`${testPrefix}-secret-decline`} accessibilityRole="button" accessibilityState={{ disabled: !!off }} disabled={off}
           onPress={onDecline} style={styles.chip}>

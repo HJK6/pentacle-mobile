@@ -23,7 +23,7 @@ export type SecretPut = (args: { question_id: string; values: Record<string, str
 
 // What the card says when Save does not go through: fixed words per daemon rule (the web's words),
 // never a reply's or an error's own text.
-const NO_REPLY = 'No reply came back, so it may or may not be saved. If the card stays open, try again.';
+const NO_REPLY = 'It may or may not be saved. If the card stays open, try again.';
 const SECRET_ERRORS: ReadonlyMap<string, string> = new Map([
   ['secret_unauthorized', 'Saving a secret needs the operator’s own connection.'],
   ['secret_disabled', 'Secret cards are not turned on yet.'],
@@ -31,7 +31,7 @@ const SECRET_ERRORS: ReadonlyMap<string, string> = new Map([
   ['secret_not_secret_card', 'This card is no longer known.'],
   ['secret_question_closed', 'This card is no longer open.'],
   ['secret_values_invalid', 'Each field needs one line of text, up to 4096 bytes.'],
-  ['secret_write_failed', 'The secret store did not take it. Nothing was saved; try again.'],
+  ['secret_write_failed', 'Nothing was saved. Try again.'],
   ['secret_record_failed', 'It was saved but the card could not be answered. Try again.'],
 ]);
 export const secretErrorWords = (code: unknown) => (typeof code === 'string' && SECRET_ERRORS.get(code)) || NO_REPLY;

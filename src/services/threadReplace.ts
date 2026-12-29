@@ -52,15 +52,15 @@ export function dismissReplaceRequest(threadId: string, operationId: string) {
 }
 
 const REASONS: Readonly<Record<string, string>> = {
-  thread_replacement_unchanged: 'This agent already runs with that choice. Pick another model, account, effort or machine.',
+  thread_replacement_unchanged: 'This agent already runs with that choice.',
   thread_replacement_pending: 'This thread is already changing its agent.',
   thread_replacement_unavailable: 'The agent of this thread cannot be changed here.',
-  thread_revision_conflict: 'The agent of this thread just changed. Close this and check the thread.',
-  spawn_catalog_version_conflict: 'The models changed. Check the selection and try again.',
+  thread_revision_conflict: 'The agent of this thread just changed.',
+  spawn_catalog_version_conflict: 'The models changed.',
 };
 export function replaceMessage(error: unknown) {
   const code = threadManageRefusal(error);
-  return code ? REASONS[code] ?? 'The agent could not be changed. Check the selection and try again.'
+  return code ? REASONS[code] ?? 'The agent could not be changed.'
     : 'Could not confirm the change. Try again to check.';
 }
 /** The picker keeps its request only while the outcome is open. */

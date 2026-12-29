@@ -175,7 +175,7 @@ test.each(['secret_view_no_key', 'secret_view_connection_refused', 'secret_view_
     await complete({ kind: 'refused', code });
     expect(screen.getByRole('button', { name: 'See', disabled: false })).toBeTruthy();
     expect(screen.queryByText(/Could not get this secret/)).toBeNull();
-    expect(screen.queryAllByText('Could not start. Try again.').length).toBe(1);
+    expect(screen.queryAllByText('Try again.').length).toBe(1);
     expect(reveal).toHaveBeenCalledTimes(1);
     expect(releaseGuard).not.toHaveBeenCalled();
   },
@@ -346,7 +346,7 @@ test('an earlier display bound on the reply hides the value at that elapsed time
 test.each(['cancelled', 'busy', 'reconnect', 'secret_view_closed', 'secret_view_failed', 'secret_view_no_key',
   'secret_view_connection_refused', 'thrown'] as const)(
   'a refused or failed try shows one plain retry line that the next tap clears (%s)', async outcome => {
-    const line = () => screen.queryAllByText('Could not start. Try again.').length;
+    const line = () => screen.queryAllByText('Try again.').length;
     render(cards());
     expect(line()).toBe(0);
     if (outcome === 'thrown') {
@@ -376,9 +376,9 @@ test('a durable failure replaces the retry line', async () => {
   const { rerender } = render(cards());
   fireEvent.press(screen.getByRole('button', { name: 'See' }));
   await complete({ kind: 'refused', code: 'secret_view_failed' });
-  expect(screen.queryAllByText('Could not start. Try again.').length).toBe(1);
+  expect(screen.queryAllByText('Try again.').length).toBe(1);
   rerender(cards([{ ...pending, status: 'failed', resolvedAt: new Date(clock).toISOString() }]));
-  expect(screen.queryAllByText('Could not start. Try again.').length).toBe(0);
+  expect(screen.queryAllByText('Try again.').length).toBe(0);
   expect(screen.queryAllByText(/Could not get this secret/).length).toBe(1);
 });
 

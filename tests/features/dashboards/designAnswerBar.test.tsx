@@ -145,7 +145,7 @@ describe('U1 the route', () => {
     await settle();
     expect(revisionFetch).toHaveBeenCalledWith(REVISION_URL, expect.objectContaining({ signal: expect.anything() }));
     expect(screen.queryByTestId('design-answer-approve')).toBeNull();
-    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('Waiting for the saved review to load…');
+    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('Loading review…');
     finishDesignLoad();
     await settle();
     expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
@@ -157,14 +157,14 @@ describe('U1 the route', () => {
     await settle();
     expect(revisionFetch).not.toHaveBeenCalled();
     expect(screen.queryByTestId('design-answer-approve')).toBeNull();
-    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('The review has no recorded revision.');
+    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('No recorded revision.');
   });
   it('keeps review actions unavailable when the archived revision is missing despite a loaded viewer', async () => {
     revisionFetch.mockResolvedValueOnce({ ok: false, status: 404 });
     openDesign();
     await settle();
     expect(screen.queryByTestId('design-answer-approve')).toBeNull();
-    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('The saved review revision or screens are unavailable.');
+    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('The saved review is unavailable.');
     expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
   });
   it('keeps actions unavailable for a partial archived set', async () => {
@@ -172,7 +172,7 @@ describe('U1 the route', () => {
     openDesign();
     await settle();
     expect(screen.queryByTestId('design-answer-approve')).toBeNull();
-    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('The saved review revision or screens are unavailable.');
+    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('The saved review is unavailable.');
   });
   it('withdraws review actions when the viewer opens the named current board', async () => {
     openDesign();
@@ -180,7 +180,7 @@ describe('U1 the route', () => {
     expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
     fireEvent(screen.getByTestId('design-webview'), 'navigationStateChange', { url: `${ORIGIN}/next/embed/design/altum/govcon`, loading: false });
     expect(screen.queryByTestId('design-answer-approve')).toBeNull();
-    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('The saved review revision and screens are no longer on screen.');
+    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('The saved review is no longer on screen.');
     expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
   });
   it('waits for the pinned return to finish after requesting navigation from the current board', async () => {
@@ -194,7 +194,7 @@ describe('U1 the route', () => {
     fireEvent(viewer, 'shouldStartLoadWithRequest', { url, isTopFrame: true, hasTargetFrame: true });
     await settle();
     expect(screen.queryByTestId('design-answer-approve')).toBeNull();
-    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('Waiting for the saved review to load…');
+    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('Loading review…');
     fireEvent(viewer, 'loadStart', { nativeEvent: { url, loading: true } });
     fireEvent(viewer, 'navigationStateChange', { url, loading: true });
     expect(screen.queryByTestId('design-answer-approve')).toBeNull();

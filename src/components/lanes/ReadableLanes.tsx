@@ -493,7 +493,7 @@ function UpdatesScreen({ laneId, lane, feed, laneOpen, onOpen, onBack, onClose, 
   const header = (opened: number) => <Header hero={lane ? <LaneBadge lane={lane} size={34} /> : <Badge kind="home" tone={p.green} />} title="Updates" crumb={lane ? lane.title : 'All lanes'}
     sub={opened ? `${opened} new` : null} subTone={p.green} onBack={onBack} onClose={onClose} onHero={onHero} heroHidden={heroHidden} />;
   // The connection stopped advertising the feed while the list was open: keep the way out.
-  if (!feed) return <>{header(0)}<Text testID="updates-unavailable" style={{ ...body, marginTop: 18, paddingHorizontal: 16 }}>Updates are unavailable right now.</Text></>;
+  if (!feed) return <>{header(0)}<Text testID="updates-unavailable" style={{ ...body, marginTop: 18, paddingHorizontal: 16 }}>Updates are unavailable.</Text></>;
   return <UpdatesList feed={feed} laneId={laneId} laneOpen={laneOpen} header={header}
     onGoal={(row, e) => onOpen({ kind: 'goal', laneId: row.lane_id, goalId: row.goal_id }, e)}
     onLane={(row, e) => onOpen({ kind: 'lane', laneId: row.lane_id }, e)} />;

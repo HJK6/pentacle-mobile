@@ -39,7 +39,6 @@ export default function ChatActionSheet({ visible, subject = 'chat', onSelectTex
               <Text style={[styles.glyph, { color: Tokens.palette.green }]}>☰</Text>
               <View style={styles.rowLabelWrap}>
                 <Text style={styles.rowLabel}>Select text</Text>
-                <Text style={styles.rowMeta}>Copy across several messages</Text>
               </View>
             </Pressable>
           ) : null}

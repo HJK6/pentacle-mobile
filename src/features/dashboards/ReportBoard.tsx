@@ -142,7 +142,7 @@ export default function ReportBoard({ board, active = true, refreshKey = 0 }: Pr
     <View style={styles.card} testID={`dashboard-board-${board.id}`} accessibilityValue={{ text: state }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><Text numberOfLines={1} style={[styles.title, { flexShrink: 1 }]}>{board.name}</Text><HeaderVoiceMic /></View>
       {board.description ? <Text style={styles.muted}>{board.description}</Text> : null}
-      {loading ? <Text style={styles.muted}>Loading reports…</Text> : null}
+      {loading ? <Text style={styles.muted}>Loading…</Text> : null}
       {error ? <Text style={styles.error} testID="dashboard-board-error">Board failed to load: {error}</Text> : null}
       {outcome?.state === 'error' ? <Text style={styles.error} testID="dashboard-board-error">{outcome.notice}</Text> : null}
       {outcome?.state === 'empty' ? <Text style={styles.muted} testID="dashboard-report-empty">No {board.name} yet (last checked {lastChecked})</Text> : null}
@@ -170,7 +170,7 @@ export default function ReportBoard({ board, active = true, refreshKey = 0 }: Pr
         {outcome.truncated ? <Text style={styles.muted} testID="dashboard-report-truncated">{outcome.notice}</Text> : null}
         {viewer ? <View style={styles.viewer} testID="dashboard-report-viewer">
           <Text style={styles.sectionTitle}>{titleFor(descriptor, viewer.entry)}</Text>
-          {viewer.loading ? <Text style={styles.muted}>Loading report…</Text> : null}
+          {viewer.loading ? <Text style={styles.muted}>Loading…</Text> : null}
           {viewer.error ? <Text style={styles.error} testID="dashboard-board-error">Board failed to load: {viewer.error}</Text> : null}
           {viewer.body ? <BodyBoundary key={viewer.request} onError={reportError}><Body body={viewer.body} /></BodyBoundary> : null}
         </View> : null}

@@ -103,7 +103,7 @@ export function UpdatesList({ feed, laneId, onGoal, onLane, header, now, laneOpe
       contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 56 }}>
       <View testID={laneId ? `updates-list-${laneId}` : 'updates-list-all'}>
         {visit.state === 'loading' ? <LeafLoading id="updates-loading" text="Loading updates" />
-          : visit.state === 'error' ? <Text testID="updates-error" style={{ ...body, marginTop: 18 }}>Updates are unavailable right now.</Text>
+          : visit.state === 'error' ? <Text testID="updates-error" style={{ ...body, marginTop: 18 }}>Updates are unavailable.</Text>
           : !visit.rows.length ? <Text testID="updates-empty" style={{ ...body, fontSize: 15, marginTop: 18 }}>No updates yet.</Text>
           : groupByDay(visit.rows, now).map(group => <View key={group.day} testID={`updates-day-${group.day}`}>
             <Text style={{ ...label, color: p.muted, marginTop: 24, marginBottom: 4 }}>{group.day}</Text>

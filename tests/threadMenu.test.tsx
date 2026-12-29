@@ -139,12 +139,12 @@ test('an agent that changed after the person asked is never closed', async () =>
   service.lead = { ...lead, generation: 'two' };
   await act(async () => { alert.mock.calls.at(-1)![2]![1].onPress!(); });
   expect(mockManage).not.toHaveBeenCalled();
-  expect(alert).toHaveBeenLastCalledWith('Thread not deleted', 'This thread just changed. Check it, then try again.');
+  expect(alert).toHaveBeenLastCalledWith('Thread not deleted', 'This thread just changed.');
   expect(screen.getByText('Existing')).toBeTruthy();
 });
 
 test.each([
-  ['thread_pending_reply', 'still waits for its answer'], ['thread_question_pending', 'Answer it first'],
+  ['thread_pending_reply', 'still waits for its answer'], ['thread_question_pending', 'still waits for your answer'],
   ['thread_replacement_pending', 'changing its agent'], ['thread_accountable_lane_open', 'open work'],
   ['thread_close_unsettled', 'points of this thread to settle'],
   ['server_overloaded', 'right now. Nothing changed'],
@@ -163,7 +163,7 @@ test('after a lost answer the same request is asked again while the thread is un
   await open();
   mockManage.mockRejectedValueOnce(new Error('Pentacle command timed out')).mockResolvedValueOnce(undefined);
   await confirm();
-  await waitFor(() => expect(alert).toHaveBeenLastCalledWith('Delete not confirmed', expect.stringContaining('Could not confirm')));
+  await waitFor(() => expect(alert).toHaveBeenLastCalledWith('Delete not confirmed', expect.stringContaining('Try again to check')));
   await confirm();
   const [first, second] = requests();
   expect(second).toEqual(first);

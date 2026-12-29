@@ -667,7 +667,7 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
           >
             {reportControls ? (
               <ReportCard key={reportControls.review.key} question={current.question} controls={reportControls} error={error} sending={pendingReview?.phase === 'sending'}
-                result={pendingReview?.phase === 'sending' ? 'Sending…' : pendingReview?.queued ? 'Queued until you are back online' : pendingReview?.receipt} />
+                result={pendingReview?.phase === 'sending' ? 'Sending…' : pendingReview?.queued ? 'Queued' : pendingReview?.receipt} />
             ) : typedCard ? (
               <TypedCardBody
                 question={current.question}

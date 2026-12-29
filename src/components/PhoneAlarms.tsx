@@ -91,7 +91,7 @@ function AlarmPanel({ initial, input, close }: { initial: AlarmMode; input?: str
         </View>
         {list?.status === 'unsupported' && <Text style={s.text}>Alarms require iOS 26 or later and an updated Pentacle app.</Text>}
         {list?.status === 'denied' && <>
-          <Text style={s.text}>Alarm access is off. Allow alarms in Settings before relying on a wake-up.</Text>
+          <Text style={s.text}>Alarm access is off.</Text>
           <Pressable accessibilityRole="button" style={s.button} onPress={() => void Linking.openSettings().catch(() => setMessage('Open Settings and choose Pentacle.'))}>
             <Text style={s.action}>Open Settings</Text>
           </Pressable>
@@ -99,7 +99,7 @@ function AlarmPanel({ initial, input, close }: { initial: AlarmMode; input?: str
         {error && <Pressable accessibilityRole="button" onPress={refresh} style={s.button}><Text style={s.action}>Couldn’t read alarms · Retry</Text></Pressable>}
         {!list && !error && <Text style={s.text}>Checking alarms…</Text>}
         {(list?.status === 'ready' || list?.status === 'new') && <>
-          <Text style={s.text}>Rings through Silent mode and Focus on this iPhone.</Text>
+          <Text style={s.text}>Rings through Silent mode and Focus.</Text>
           <View style={s.row}>
             {(['nap', 'once', 'daily'] as const).map(key =>
               <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: mode === key }}

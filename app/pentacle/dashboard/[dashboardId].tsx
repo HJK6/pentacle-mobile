@@ -141,13 +141,13 @@ function DesignEmbed({ answer, thread, goBack, answerBack, ...target }: Omit<Rou
 
   const manifestState = manifest?.source === source ? manifest?.state : undefined;
   const currentPage = page?.source === source ? page : null;
-  const reason = !answer ? undefined : !source ? 'Design did not load. Review actions unavailable.'
-    : !review?.revisionId ? 'The review has no recorded revision.'
-    : currentPage && !isPinnedReviewAddress(source.origin, currentPage.url, review) ? 'The saved review revision and screens are no longer on screen.'
-    : manifestState === 'missing' ? 'The saved review revision or screens are unavailable.'
-    : manifestState === 'failed' ? 'Could not verify the saved review revision.'
-    : !manifestState ? 'Checking the saved review revision…'
-    : !currentPage?.loaded ? 'Waiting for the saved review to load…'
+  const reason = !answer ? undefined : !source ? 'Review actions unavailable.'
+    : !review?.revisionId ? 'No recorded revision.'
+    : currentPage && !isPinnedReviewAddress(source.origin, currentPage.url, review) ? 'The saved review is no longer on screen.'
+    : manifestState === 'missing' ? 'The saved review is unavailable.'
+    : manifestState === 'failed' ? 'Could not verify the review.'
+    : !manifestState ? 'Checking review…'
+    : !currentPage?.loaded ? 'Loading review…'
     : undefined;
 
   useEffect(() => {

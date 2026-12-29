@@ -136,7 +136,7 @@ describe('U1 heading', () => {
     expect(screen.getByTestId('dashboards-title')).toHaveTextContent('Dashboards');
     expect(screen.queryByTestId('dashboards-in-review')).toBeNull();
     expect(screen.queryByText(/IN REVIEW/)).toBeNull();
-    expect(screen.queryByText('Loading dashboard catalog…')).toBeNull();
+    expect(screen.queryByText('Loading…')).toBeNull();
     expect(screen.queryByTestId('dashboard-catalog-cached')).toBeNull();
   });
 

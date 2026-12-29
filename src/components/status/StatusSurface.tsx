@@ -79,7 +79,7 @@ type Props = {
 export default function StatusSurface({ updates, lanes, working, now, top, bottom, loading, error, showLog, onShowLog, onOpen, onLoadEarlier }: Props) {
   const assistant = useAssistantIdentity();
   const latest = updates[0];
-  const empty = <Text style={styles.empty}>{error ? 'Updates unavailable' : loading ? 'Loading updates…' : 'No status updates yet'}</Text>;
+  const empty = <Text style={styles.empty}>{error ? 'Updates unavailable' : loading ? 'Loading…' : 'No status updates yet'}</Text>;
   return <>
     <View style={[styles.header, { paddingTop: top }]}>
       <ArcaneRingFrame identity kind={assistant.sigilKind} size={38} sigilSize={26}
