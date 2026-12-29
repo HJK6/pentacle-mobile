@@ -76,6 +76,7 @@ jest.mock('expo-file-system/legacy', () => ({
   makeDirectoryAsync: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('../src/services/pentacleStream', () => ({
+  listNotifications: jest.fn(async () => []),
   onComposerSaved: (_id: string, saved: () => void) => saved(),
   dropUnsavedComposer: () => false,
   uploadBlobBase64: (...args: unknown[]) => mockUploadBlobBase64(...args),

@@ -18,7 +18,13 @@ jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true, useNavi
 jest.mock('../../../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {}, observePentacleStream: () => () => {},
   subscribeAssistantOriginsChanged: () => () => {},
-  usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: any) => unknown) => select({ sessions: [], notifications: [], workLanes: null }), useThreadLaneInventoryCurrent: () => false,
+  usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: any) => unknown, equal: (a: unknown, b: unknown) => boolean = Object.is) => {
+    // As the stream does, an equal answer keeps its identity.
+    const kept = jest.requireActual<typeof import('react')>('react').useRef<{ value: unknown }>(undefined);
+    const value = select({ sessions: [], notifications: [], workLanes: null });
+    if (!kept.current || !equal(kept.current.value, value)) kept.current = { value };
+    return kept.current.value;
+  }, useThreadLaneInventoryCurrent: () => false,
   readThreadLedger: (...args: unknown[]) => mockRead(...args),
   readLatestThreadTimeline: async (id: string, requestId: string) => ({ page: await mockRead({ type: 'thread_ledger.timeline', thread: id, full: true }, requestId), coveredConfirmed: new Set<string>() }),
   createThreadSendBinding: async () => ({ isCurrent: () => false }),

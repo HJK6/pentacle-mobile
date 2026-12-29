@@ -56,6 +56,7 @@ jest.mock('../src/hooks/usePentacleToken', () => ({
   reloadPentacleToken: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('../src/services/pentacleStream', () => ({
+  listNotifications: jest.fn(async () => []),
   // This non-voice fixture has no authenticated voice transport or retained work.
   voiceTransportSnapshot: () => ({
     serverIdentity: 'wss://synthetic.invalid/ws', credentialId: null,

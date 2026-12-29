@@ -42,6 +42,7 @@ jest.mock('../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../src/services/pentacleStream', () => {
   const actual = jest.requireActual('../src/services/pentacleStream');
   return {
+    listNotifications: jest.fn(async () => []),
     usePentacleStreamActions: jest.fn(),
     usePentacleStreamSelectorWhen: jest.fn(),
     selectSessionShellSlice: actual.selectSessionShellSlice,
