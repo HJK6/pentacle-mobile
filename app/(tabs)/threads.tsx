@@ -39,7 +39,10 @@ const activeIntents = (entries: readonly ThreadIntentEntry[]) => {
   const retired = new Set(entries.flatMap((entry) => entry.intent.retryOf ? [JSON.stringify([entry.intent.threadId, entry.intent.retryOf])] : []));
   return entries.filter((entry) => !retired.has(JSON.stringify([entry.intent.threadId, entry.intent.requestId])));
 };
-const plain = (entry: ThreadIntentEntry) => !entry.intent.attachments && !entry.intent.voice;
+// Typed messages and videos leave the composer on Send. Only an attachment
+// that stayed in the box can be resumed there.
+const leavesOnSend = (entry: ThreadIntentEntry) => !!entry.intent.operator_video_target ||
+  (!entry.intent.attachments && !entry.intent.voice);
 const resumable = (entry: ThreadIntentEntry) => (!entry.transportStarted && !entry.refusalCode)
   || (entry.intent.protocol === 'composite_v2' && !!entry.refusalCode);
 const newId = () => `thread-${uuid.v4()}`;
@@ -407,7 +410,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
         const revision = entry.intent.draftRevision!;
         if (entry.intent.protocol !== 'composite_v2' || state.threadDraftRevisions[id] === revision) {
           await next.clearDraftIfRevision(revision);
-        } else if (!plain(entry) && entry.refusalCode && state.threadDraftRevisions[id] === `cleared-${revision}`) {
+        } else if (!leavesOnSend(entry) && entry.refusalCode && state.threadDraftRevisions[id] === `cleared-${revision}`) {
           await next.restoreDraft(entry.intent.requestId, revision, true);
         } else continue;
         if (!next.isCurrent() || bindingRef.current !== next || selectedRef.current !== id) return;
@@ -513,7 +516,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     const entry = snapshot?.threadIntents.find((item) => item.intent.requestId === intent.requestId);
     if (entry?.intent.protocol === 'composite_v2') {
       if (entry.state) return; // A pending read or status already confirmed this request.
-      if (revision && entry.refusalCode && !plain(entry)) {
+      if (revision && entry.refusalCode && !leavesOnSend(entry)) {
         const previous = draftRevisions.current[id];
         const restored = await current.restoreDraft(intent.requestId, revision, true).catch(() => false);
         if (!current.isCurrent() || bindingRef.current !== current) return;
@@ -552,6 +555,12 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     list();
     return saving.catch(() => { if (selectedRef.current === id) setError('Message was not sent'); }).finally(list);
   };
+  const takeInput = useCallback((current: Binding, id: string, revision: string) => {
+    if (bindingRef.current !== current || selectedRef.current !== id || draftRevisions.current[id] !== revision) return;
+    retireInput(current, id, revision);
+    draftRevisions.current[id] = newId();
+    setDrafts(old => ({...old, [id]: ''}));
+  }, [retireInput]);
   const send = useCallback((id: string, text: string, onConsumed?: () => void, media?: ThreadMedia, claim?: PhotoClaim) => {
     const current = bindingRef.current, target = showRef.current;
     const away = awayShow(id) ?? (holdsThreadSend(id) && current?.isCurrent() ? target?.show : undefined);
@@ -585,11 +594,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     };
     pendingInput.current = onConsumed ? { binding: current, id, revision, retire: onConsumed } : null;
     const typed = !resumed && !media;
-    if (typed) {
-      retireInput(current, id, revision);
-      draftRevisions.current[id] = newId();
-      setDrafts(old => ({...old, [id]: ''}));
-    }
+    if (typed) takeInput(current, id, revision);
     const token = ++sendToken.current;
     busyRef.current = true; setBusy(true); setError('');
     setSubmitting(previous => [...previous, { requestId: intent.requestId, token }]);
@@ -646,7 +651,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       if (sendToken.current === token) { busyRef.current = false; setBusy(false); }
     });
     return sending.then(() => undefined);
-  }, [updateIntents, failedSend, retireInput, savedMedia]);
+  }, [updateIntents, failedSend, retireInput, savedMedia, takeInput]);
   const checkStatus = useCallback((entry: ThreadIntentEntry) => {
     const current = bindingRef.current, id = selectedRef.current;
     if (!current?.isCurrent() || !id || entry.intent.threadId !== id || statusInFlight.current.has(entry.intent.requestId) || !activeIntents(current.snapshot()?.threadIntents ?? []).some((item) => item.intent.threadId === id && item.intent.requestId === entry.intent.requestId)) return;
@@ -748,13 +753,13 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       pending: recoverable.map(entry => {
         const restored = resumedId === entry.intent.requestId;
         const record = entry.intent.protocol === 'composite_v2';
-        const canResume = !plain(entry) && resumable(entry) && !restored && (!record || !!entry.refusalCode);
+        const canResume = !leavesOnSend(entry) && resumable(entry) && !restored && (!record || !!entry.refusalCode);
         const canCheck = record ? !!entry.transportStarted && !entry.refusalCode && !entry.state && showRef.current?.show.pending_protocol === 'composite_v2'
           : !!entry.transportStarted && !entry.refusalCode && (!entry.state || entry.state === 'admitted' || entry.state === 'delivered' || (entry.state === 'not_delivered' && retryProofs[entry.intent.requestId]?.state !== 'not_delivered'));
         const canRetry = resumable(entry)
-          ? !restored && (plain(entry) || (record && !entry.refusalCode))
+          ? !restored && (leavesOnSend(entry) || (record && !entry.refusalCode))
           : !record && entry.state === 'not_delivered' && retryProofs[entry.intent.requestId]?.state === 'not_delivered';
-        return {entry, restored, canResume, canCheck, canRetry, matches: record && entry.refusalCode && plain(entry)
+        return {entry, restored, canResume, canCheck, canRetry, matches: record && entry.refusalCode && leavesOnSend(entry) && !entry.intent.operator_video_target
           && (!entry.intent.closedDecision || entry.intent.closedDecision.route === 'reopen') ? recordEnabled : targetMatches(entry)};
       }),
     },
@@ -787,6 +792,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       onDraftChange={binding?.isCurrent() || away ? edit : undefined} intents={intents} remote={remote} onSend={send}
       mediaDraft={{stagingKey: selected ? stagingKey(selected) : undefined,
         revision: uploadRevision(), currentRevision: uploadRevision,
+        take: revision => { if (binding && selected) takeInput(binding, selected, revision); },
         enabled: recordEnabled && supportsThreadMedia(showRef.current?.show), saved: savedMedia,
         remove: index => { if (selected) edit(selected, drafts[selected] ?? '', savedMedia?.attachments?.filter((_, i) => i !== index)); }}}
       sendEnabled={canSend} sendPending={busy && !!pendingInput.current} delivery={delivery} />

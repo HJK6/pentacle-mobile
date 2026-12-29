@@ -1009,3 +1009,41 @@ describe('Files app attachments', () => {
     expect(screen.getByTestId('composer-attachment-thumb-1')).toBeTruthy();
   });
 });
+
+test('a single library video takes its caption on Send and leaves the next edit alone', async () => {
+  const worker = require('../src/services/operatorVideoSend') as typeof import('../src/services/operatorVideoSend');
+  const offer = {scope:'account',socket:1,epoch:1,maxBytes:200000000,
+    target:{kind:'agent' as const,id:'hostc:codex:one',host:'hostc',session:'one',generation:'one'}};
+  const video = {offer,uri:'file:///clip.mov',file:{name:'clip.mov',durationMs:23000,bytes:40000000}};
+  const available = jest.spyOn(worker,'videoOffer').mockResolvedValue(offer);
+  const current = jest.spyOn(worker,'videoSelectionCurrent').mockResolvedValue(true);
+  let saved!: () => void;
+  const send = jest.spyOn(worker,'sendVideo').mockImplementation(async (_video,_text,admitted) => {
+    admitted();
+    await new Promise<void>(resolve => { saved = resolve; });
+  });
+  try {
+    imageCapture.pickImagesFromLibrary.mockResolvedValueOnce([{...libraryAsset(0),video,uri:video.uri,
+      fileName:video.file.name,bytes:video.file.bytes,mimeType:'video/quicktime'}]);
+    render(<SessionScreen />);
+    await stagePhotosViaLibrary();
+    expect(screen.getByTestId('composer-attachment-remove-0')).toBeTruthy();
+    expect(screen.getByText('0:23 · 40 MB')).toBeTruthy();
+    const caption='  Cafe\u0301  ';
+    send.mockRejectedValueOnce(new Error('copy failed'));
+    fireEvent.changeText(screen.getByTestId('composer-input'), caption);
+    await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
+    expect(screen.getByTestId('composer-input').props.value).toBe(caption);
+    expect(screen.getByTestId('composer-attachment-remove-0')).toBeTruthy();
+    await act(async () => { fireEvent.press(screen.getByText('Retry')); });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenLastCalledWith(video,caption,expect.any(Function),undefined);
+    expect(screen.getByTestId('composer-input').props.value).toBe('');
+    fireEvent.changeText(screen.getByTestId('composer-input'), 'New text');
+    await act(async () => saved());
+    expect(screen.getByTestId('composer-input').props.value).toBe('New text');
+    expect(screen.queryByTestId('composer-attachment-remove-0')).toBeNull();
+    expect(imageCapture.compressForUpload).not.toHaveBeenCalled();
+    expect(attachmentUpload.uploadStagedAttachments).not.toHaveBeenCalled();
+  } finally { send.mockRestore(); current.mockRestore(); available.mockRestore(); }
+});

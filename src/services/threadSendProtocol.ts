@@ -1,15 +1,23 @@
 import { acceptsThreadMedia, threadMedia, type ThreadMedia, matchesRecordTarget, hasThreadAppendTarget, threadRecordAppend, type ThreadShow } from 'pentacle-chat-core';
-import type { ThreadOutboxIntent } from './outboxStore';
+import type { ThreadOutboxIntent, OutboxVideo } from './outboxStore';
 export type PhotoClaim = { requestId: string; onPersisted: () => void };
 export type RecordSend = (text: string, onConsumed?: () => void, media?: ThreadMedia, claim?: PhotoClaim) => void | Promise<void>;
 
 const recordRefusals = ['thread_transition_invalid', 'thread_public_append_unauthorized', 'thread_revision_conflict', 'thread_evolution_disabled',
   'thread_direct_unauthorized', 'thread_public_append_audience_unavailable', 'thread_append_v2_disabled',
+  'operator_videos_disabled', 'operator_video_sender_unverified', 'chat_video_other_chat', 'chat_video_away', 'chat_video_off', 'chat_video_one_per_message',
   'thread_not_found', 'attachment_fetch_failed', 'attachment_missing', 'attachment_invalid', 'thread_media_invalid'] as const;
 export type RecordRefusal = typeof recordRefusals[number];
 export function isRecordRefusal(code: unknown): code is RecordRefusal {
   return recordRefusals.some((value) => value === code);
 }
+export function videoThreadIntent(entry: OutboxVideo): ThreadOutboxIntent | undefined {
+  const {target, video} = entry;
+  if (!entry.dispatched || target.kind !== 'thread' || !video) return;
+  return {protocol:'composite_v2', threadId:target.id, requestId:entry.id, input:entry.caption,
+    draftRevision:entry.draftRevision, ...threadMedia({attachments:[video], operator_video_target:target.assignment})};
+}
+
 export function sameThreadIntent(a: ThreadOutboxIntent, b: ThreadOutboxIntent) {
   return JSON.stringify(threadMedia(a)) === JSON.stringify(threadMedia(b))
     && a.threadId === b.threadId && a.requestId === b.requestId && a.input === b.input
@@ -28,6 +36,7 @@ export type ThreadMediaDraft = {
   stagingKey?: string;
   revision?: string | number;
   currentRevision: () => string | number | undefined;
+  take?: (revision: string) => void;
   enabled: boolean;
   saved?: ThreadMedia;
   remove: (index: number) => void;
@@ -38,7 +47,7 @@ export function threadPhotoInput(input: string, media?: ThreadMedia) {
 }
 
 export function threadTargetMatches(intent: ThreadOutboxIntent, show: ThreadShow | null, fresh: boolean) {
-  if (intent.protocol === 'composite_v2') return acceptsThreadMedia(intent, show as ThreadShow & {media_protocol?: string}) && matchesRecordTarget(show, intent.threadId, fresh, intent.closedDecision);
+  if (intent.protocol === 'composite_v2') return acceptsThreadMedia({...intent,thread_id:intent.threadId}, show) && matchesRecordTarget(show, intent.threadId, fresh, intent.closedDecision);
   return hasThreadAppendTarget(show, intent.threadId, fresh)
     && show?.append_target?.stream_id === intent.expectedLead.stream_id && show.append_target.generation === intent.expectedLead.generation;
 }

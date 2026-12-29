@@ -1,3 +1,4 @@
+import { ONE_VIDEO } from './operatorVideoUpload';
 import * as FileSystem from 'expo-file-system/legacy';
 import type { ChatAttachment } from 'pentacle-chat-core';
 
@@ -38,6 +39,7 @@ export async function uploadStagedAttachments(
   assets: ProcessedAsset[],
   guard?: Parameters<typeof uploadVoiceImageBase64>[2],
 ): Promise<ChatAttachment[]> {
+  if (assets.some(a => a.video)) throw new Error(ONE_VIDEO);
   if (assets.length === 0) return [];
   // A document goes up only through the durable outbox's managed upload, never here.
   if (assets.some(isDocumentAsset)) throw Object.assign(new Error(DOCUMENTS_UNAVAILABLE), { code: DOCUMENTS_UNAVAILABLE });

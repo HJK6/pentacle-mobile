@@ -1,3 +1,8 @@
+import { outboxStore } from '../../services/outboxStore';
+import { VideoSendRows, videoDetails } from '../VideoSendRows';
+import { matchesVideoDestination, sendVideo, videoOffer, videoSelectionCurrent, type VideoDestination } from '../../services/operatorVideoSend';
+import { ONE_VIDEO, VIDEO_FORMAT } from '../../services/operatorVideoUpload';
+import { hasChatVideo, sameChatVideo } from 'pentacle-chat-core';
 import { openExistingThread } from '../../services/threadNavigation';
 import { OriginContext, ThreadOriginRow, type Quote } from './ThreadOriginRow';
 import { SummarizedMessage, SummaryPoints, SummaryScrollContext, useHeldTop, useSummaryScroll } from './MessageSummary';
@@ -1102,7 +1107,15 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
   for (const receipt of ledgerReceipts(ledger?.intents ?? [], ledger?.submitting)) {
     const id = receiptKey(receipt.row);
     if (id === upload?.requestId) upload = undefined;
-    if (!id || echoes.has(id) || (receipt.confirmed && covered?.has(id))) continue;
+    if (!id) continue;
+    if (hasChatVideo(receipt.row.attachments)) {
+      // A covered page or a reused request ID alone cannot confirm a video.
+      if (events.some(event => receiptKey(event) === id && sameChatVideo(receipt.row.attachments,event.attachments))) continue;
+      if (echoes.has(id)) {
+        echoes.set(id,null);
+        receipt.row = {...receipt.row,id:'pending-video-' + id};
+      }
+    } else if (echoes.has(id) || (receipt.confirmed && covered?.has(id))) continue;
     (receipt.confirmed ? confirmed : provisional).push(receipt.row);
   }
   if (upload?.requestId && !echoes.has(upload.requestId)) provisional.push(ledgerMessage(upload));
@@ -1154,7 +1167,7 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
   const texts = new Set(local.map(item => item.text));
   const visible = suppressLocalQuestionAnswerEchoes(entries.filter(row =>
     !(row.eventCase === 'agent-question-answer' && row.notificationId && source.hiddenAnswers?.has(row.notificationId)) &&
-    !(row.isUser && row.pending && texts.has(row.text))),
+    !(row.isUser && row.pending && !hasChatVideo(row.attachments) && texts.has(row.text))),
     new Set([...complete, ...fullyCoveredAnswerNotificationIds(local)]));
   const keys = new Set(authoritative.map(item => item.key));
   const inputs = new Set(visible.filter(row => row.isUser).map(row => row.text));
@@ -4302,6 +4315,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   const sendAffordance = deskQueued ? 'queued'
     : inputResult && (localAffordance === 'queued' || localAffordance === 'sending') ? 'sent' : localAffordance;
   // The item carries no reason. The send itself does, and a new failure renders the item again.
+  const droppedVideo = item.source === 'thread-timeline' && !item.optimisticId && hasChatVideo(item.attachments);
   const failedLabel = usePentacleStreamSelectorWhen(false, state => failedSendLabel(state.optimisticSends?.[item.optimisticId ?? '']));
   const rowTelemetry = {
     streamId,
@@ -4491,7 +4505,8 @@ export const TranscriptRow = memo(function TranscriptRow({
             testID="user-send-failed"
             retryTestID="user-send-retry"
             discardTestID="user-send-discard"
-            label={failedLabel}
+            label={droppedVideo ? 'Retry' : failedLabel}
+            retryDisabled={droppedVideo}
             accent={chrome.accent}
             onRetry={item.optimisticId && onRetry ? () => onRetry(item.optimisticId as string) : undefined}
             onDiscard={item.optimisticId && onDiscard ? () => onDiscard(item.optimisticId as string) : undefined}
@@ -5472,7 +5487,7 @@ function ledgerMessage(message: ThreadMessageView): ThreadRow {
     ...(message.attachments && {attachments: [...message.attachments]}), ...(message.summary && {summary:message.summary})};
 }
 
-function ledgerEvent(entry: ThreadTimelineEntry, inline: Set<string>, seen: Set<string>, readOnly: boolean, exact: boolean) {
+function ledgerEvent(entry: ThreadTimelineEntry & {delivery?: string}, inline: Set<string>, seen: Set<string>, readOnly: boolean, exact: boolean) {
   const identity = entry.subject_kind === 'publication' ? 'publication:' + entry.subject_id : entry.subject_id;
   if (entry.subject_stream === ASSISTANT_STREAM_ID && inline.has(identity)) return;
   const {text, full, sourceMissing} = threadEntryBody(entry);
@@ -5485,7 +5500,7 @@ function ledgerEvent(entry: ThreadTimelineEntry, inline: Set<string>, seen: Set<
   if (body === undefined || (!readOnly && kind === 'activity' && (!/[\p{L}\p{N}]/u.test(body) || /^activity$/i.test(body.trim())))) return;
   const accessible = full && !sourceMissing;
   const dashboardLink = accessible && kind === 'reply' && parseDashboardLinkEvent({raw:{dashboard_link:entry.dashboard_link}});
-  return ledgerMessage({id: JSON.stringify([entry.subject_kind, entry.subject_id, entry.subject_stream]),
+  const row = ledgerMessage({id: JSON.stringify([entry.subject_kind, entry.subject_id, entry.subject_stream]),
     messageId: entry.subject_kind === 'publication' && !sourceMissing ? identity : undefined,
     kind:kind === 'activity' ? 'event' : kind, text:body, author:entry.author, requestId:entry.request_id,
     timestamp:entry.happened_at, ledgerKey:timelineEntryKey(entry), source:entry.pointer,
@@ -5496,6 +5511,8 @@ function ledgerEvent(entry: ThreadTimelineEntry, inline: Set<string>, seen: Set<
     ...(!dashboardLink && accessible && kind === 'reply' && threadFilmMedia(entry)),
     // A summary needs his full words behind it, so a preview or missing source shows none.
     ...(accessible && kind === 'input' && { summary: decodeMessageSummary(entry.summary) })});
+  return entry.delivery === 'not_delivered' && row.isUser && hasChatVideo(row.attachments)
+    ? {...row, sendState: 'failed' as const} : row;
 }
 
 const LINKED_ROW = 'linked:';
@@ -6451,7 +6468,7 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
   const media = record?.media;
   const staging = useStagedAttachments(media?.stagingKey ?? streamId, !!media?.stagingKey);
   const [selected, setSelected, selection] = staging;
-  const submit = async (admitted: () => void, cancelled: () => boolean, saved?: () => void) => {
+  const submit = async (admitted: () => void, cancelled: () => boolean, saved?: () => void, destination?: VideoDestination) => {
     const revision = streamId ? draftRevision(streamId) : 0;
     const epoch = stagingGeneration();
     const current = () => epoch === stagingGeneration() && (!streamId || draftRevision(streamId) === revision)
@@ -6460,6 +6477,28 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
     const claim = !record && streamId ? submitSelection(streamId, revision, selected) : undefined;
     if (!record && streamId && !claim) return;
     const assets = claim?.assets ?? selected;
+    if (assets.some(asset => asset.video)) {
+      const key = record && JSON.stringify([epoch, media?.stagingKey, assets[0]?.uri]);
+      if (key && claimedRecords.has(key)) return;
+      if (key) claimedRecords.add(key);
+      try {
+        const video = assets[0]?.video;
+        if (assets.length !== 1 || !video || media?.saved?.attachments?.length || media?.saved?.voice) return;
+        if (cancelled() || !matchesVideoDestination(video.offer, destination)) return;
+        const caption = claim?.ownsWords === false ? '' : record?.value ?? value;
+        await sendVideo(video, caption, () => {
+          claim?.release();
+          saved?.();
+          if (current() && claim?.ownsWords !== false) {
+            if (streamId) takeTypedDraft(streamId);
+            else if (typeof media?.revision === 'string') media.take?.(media.revision);
+            admitted();
+          }
+          if (epoch === stagingGeneration()) setSelected(now => now.filter(asset => !assets.includes(asset)));
+        }, typeof media?.revision === 'string' ? media.revision || undefined : undefined);
+      } finally { if (key) claimedRecords.delete(key); claim?.release(); }
+      return;
+    }
     // A document's row carries no local path; only photos keep their thumb.
     const thumbs = assets.map((asset) => isDocumentAsset(asset) ? {uri: ''} : {uri: asset.uri, width: asset.width ?? undefined, height: asset.height ?? undefined});
     const optimistic = assets.length ? optimisticAttachmentsForStaged(assets) : undefined;
@@ -6588,13 +6627,19 @@ export function ComposerBar({
   const savedImages = mediaDraft?.saved?.attachments;
   const savedCount = savedImages?.length ?? 0;
   const [stagedAttachments, setStagedAttachments] = staging;
+  const stagedVideo = stagedAttachments.some(asset => !!asset.video);
+  const [retrySelection, setRetrySelection] = useState<typeof stagedAttachments>();
+  const videoDestination: VideoDestination | undefined = registration || replyTo || !offerDocuments ? undefined
+    : record ? threadVoiceDestination && !threadVoiceDestination.closedDecision && mediaDraft?.enabled
+      ? {threadId:threadVoiceDestination.threadId} : undefined
+    : streamId ? {streamId} : undefined;
   const mediaEpoch = useRef(0);
   useLayoutEffect(() => () => { mediaEpoch.current++; }, [mediaEnabled, mediaDraft?.target, mediaDraft?.revision, setStagedAttachments]);
   const [moreExpanded, setMoreExpanded] = useState(false);
   const [picking, setPicking] = useState(false);
   const mediaSending = useRef(false);
   // Shared by the composer mic, the header mic and the action itself: a voice message cannot carry a document.
-  const captureBlocked = !mediaEnabled || !voiceDestinationId || picking || uploading ||
+  const captureBlocked = stagedVideo || !mediaEnabled || !voiceDestinationId || picking || uploading ||
     !!record && !!(stagedAttachments.length || savedCount || composer.trim()) || stagedAttachments.some(isDocumentAsset);
   const handleVoicePress = async () => {
     if (voiceBusyRef.current) return;
@@ -6660,6 +6705,29 @@ export function ComposerBar({
   }, [conversationVisible, focused]);
   const inputEpochRef = useRef(0);
   const [inputEpoch, setInputEpoch] = useState(0);
+  const retireInput = useCallback(() => {
+    if (inputEpochRef.current !== inputEpoch) return;
+    // A delayed IME commit cannot resurrect a submitted draft.
+    setInputEpoch(++inputEpochRef.current);
+    inputRef.current?.clear();
+    Keyboard.dismiss();
+    inputRef.current?.clear();
+  }, [inputEpoch]);
+  // The editor can reopen while the file is being copied. Retire the
+  // mounted input only when the outbox owns its exact thread revision.
+  useLayoutEffect(() => {
+    const revision = mediaDraft?.revision;
+    if (!stagedVideo || !threadVoiceDestination || !mediaDraft?.take || typeof revision !== 'string' || !revision) return;
+    const refresh = () => {
+      if (revision !== mediaDraft.currentRevision()) return;
+      if (!outboxStore.snapshot().entries.some(row => row.kind === 'video' && row.target.kind === 'thread'
+          && row.target.id === threadVoiceDestination.threadId && row.draftRevision === revision)) return;
+      mediaDraft.take?.(revision);
+      retireInput();
+    };
+    refresh();
+    return outboxStore.subscribe(refresh);
+  }, [stagedVideo, threadVoiceDestination, mediaDraft, retireInput]);
   useEffect(() => { if (voiceHidesComposer) inputRef.current?.blur(); }, [voiceHidesComposer]);
   useVoiceChatStart(conversationVisible ? surfaceId : undefined, handleVoicePress, voiceBusy || captureBlocked || mediaSending.current);
 
@@ -6674,7 +6742,7 @@ export function ComposerBar({
   }, [refocusToken]);
 
   const pick = async (source: 'camera' | 'library' | 'files') => {
-    if (!mediaEnabled || picking || mediaSending.current) return;
+    if (stagedVideo || !mediaEnabled || picking || mediaSending.current) return;
     const remaining = MAX_CHAT_ATTACHMENTS - stagedAttachments.length - savedCount;
     if (remaining <= 0) return onError(`You can attach up to ${MAX_CHAT_ATTACHMENTS} photos.`);
     const epoch = mediaEpoch.current, scope = stagingGeneration();
@@ -6692,7 +6760,23 @@ export function ComposerBar({
           ? await pickImageFromFiles(documents, MESSAGE_MAX_BYTES - messageBytes(stagedAttachments)) : await pickImageFromFiles(documents);
         release = file?.release;
         picked = [file?.asset ?? null];
-      } else picked = source === 'camera' ? [await captureImageFromCamera()] : await pickImagesFromLibrary(remaining);
+      } else if (source === 'camera') picked = [await captureImageFromCamera()];
+      else {
+        const offer = videoDestination && !stagedAttachments.length && !savedCount && !mediaDraft?.saved?.voice
+          ? await videoOffer(videoDestination).catch(() => undefined) : undefined;
+        if (scope !== stagingGeneration() || epoch !== mediaEpoch.current) return;
+        picked = offer ? await pickImagesFromLibrary(remaining,offer) : await pickImagesFromLibrary(remaining);
+        const asset = picked.find(item => item?.video);
+        if (asset?.video) {
+          if (!offer || picked.length !== 1 || staging[2]().length) return;
+          if (!await videoSelectionCurrent(asset.video.offer,videoDestination)
+              || scope !== stagingGeneration() || epoch !== mediaEpoch.current)
+            return;
+          setStagedAttachments([asset]);
+          setMoreExpanded(false);
+          return;
+        }
+      }
       const photos: ProcessedAsset[] = [];
       for (const asset of picked) {
         if (!asset) continue;
@@ -6714,10 +6798,11 @@ export function ComposerBar({
       const tooLarge = photos.length ? messageLimitRefusal(stagedAttachments, photos) : undefined;
       if (tooLarge) onError(tooLarge);
       if (!tooLarge && photos.length && scope === stagingGeneration() && (!record || epoch === mediaEpoch.current))
-        setStagedAttachments(prev => [...prev, ...photos].slice(0, MAX_CHAT_ATTACHMENTS));
+        setStagedAttachments(prev => prev.some(a => a.video) ? prev : [...prev, ...photos].slice(0, MAX_CHAT_ATTACHMENTS));
       // A document copy that is not staged is not kept.
       else await Promise.all(photos.map(releaseStagedDocument));
     } catch (error) {
+      if (error instanceof ImageFileRefusedError && error.message === ONE_VIDEO) return;
       onError(error instanceof ImageFileRefusedError ? error.message
         : source === 'camera' ? 'Could not open the camera.'
         : source === 'files' ? 'Could not open Files.' : 'Could not open the photo library.');
@@ -6739,9 +6824,9 @@ export function ComposerBar({
   const hasPhotos = !!(savedCount || stagedAttachments.length);
   const requiresMedia = hasPhotos || !!mediaDraft?.saved?.voice;
   const mediaBusy = picking || uploading || voiceBusy;
-  const plusDisabled = !mediaEnabled || mediaBusy || !!mediaDraft?.saved?.voice;
+  const plusDisabled = stagedVideo || !mediaEnabled || mediaBusy || !!mediaDraft?.saved?.voice;
   // A voice message cannot carry a document.
-  const micDisabled = mediaBusy || voiceHidesComposer || !voiceDestinationId || !mediaEnabled || (!!record && hasPhotos)
+  const micDisabled = stagedVideo || mediaBusy || voiceHidesComposer || !voiceDestinationId || !mediaEnabled || (!!record && hasPhotos)
     || stagedAttachments.some(isDocumentAsset);
   // A chat takes a message at any time. Its row says Sending until the connection and the agent are there.
   const sendInactive = (!composer.trim() && !hasPhotos) || disabled || (locked && requiresMedia) || voiceHidesComposer || mediaBusy
@@ -6752,7 +6837,7 @@ export function ComposerBar({
     // A thread takes images only: a document staged elsewhere is refused before anything is admitted.
     if ((record || registration || replyTo) && stagedAttachments.some(isDocumentAsset)) return onError(THREAD_DOCUMENT_REFUSED);
     if (!offerDocuments && stagedAttachments.some(isDocumentAsset)) return onError('Only images can be attached.');
-    const ownsMedia = !!record && (requiresMedia || opening);
+    const ownsMedia = stagedVideo || (!!record && (requiresMedia || opening));
     if (ownsMedia) mediaSending.current = true;
     // An admitted send may still be awaiting its receipt when the next upload begins.
     let released = false;
@@ -6764,18 +6849,21 @@ export function ComposerBar({
       setUploading(false);
     };
     const epoch = mediaEpoch.current;
-    if (record && stagedAttachments.length) setUploading(true);
+    if (stagedVideo) setRetrySelection(undefined);
+    if ((record || stagedVideo) && stagedAttachments.length) setUploading(true);
     try {
       await submit(() => {
         if (inputEpochRef.current !== inputEpoch) return;
-        // Retire the native input so a delayed IME commit cannot resurrect this draft.
         release();
-        setInputEpoch(++inputEpochRef.current);
-        inputRef.current?.clear();
-        Keyboard.dismiss();
-        inputRef.current?.clear();
-      }, () => mediaEpoch.current !== epoch, release);
-    } catch (error) { onError(error instanceof Error ? error.message : `Failed to send message to ${host}`); }
+        retireInput();
+      }, () => mediaEpoch.current !== epoch, release, videoDestination);
+    } catch (error) {
+      // A local save failed. Keep this selection and the editable caption together.
+      if (!stagedVideo) onError(error instanceof Error ? error.message : `Failed to send message to ${host}`);
+      else if (error instanceof Error && (error.message === VIDEO_FORMAT || error.message.startsWith('This video is ')))
+        onError(error.message);
+      else if (!released && epoch === mediaEpoch.current) setRetrySelection(stagedAttachments);
+    }
     finally { release(); }
   };
 
@@ -6795,6 +6883,7 @@ export function ComposerBar({
         accessibilityElementsHidden={voiceHidesComposer} importantForAccessibility={voiceHidesComposer ? 'no-hide-descendants' : 'auto'}
         style={voiceHidesComposer ? { opacity: 0 } : undefined}
         onLayout={(event) => { const height = event.nativeEvent.layout.height; if (height > 0) setComposerSlotHeight(height); }}>
+      {videoDestination && <VideoSendRows destination={videoDestination} accent={chrome.accent} />}
       {savedImages?.length ? <View style={styles.attachmentStrip}>
         {savedImages.map((image, index) => <View key={image.key + index} style={styles.attachmentThumbWrap}>
           <RestoredPhoto image={image} index={index} />
@@ -6810,13 +6899,19 @@ export function ComposerBar({
         <View style={styles.attachmentStrip} testID="composer-attachment-strip">
           {stagedAttachments.map((asset, index) => (
             <View key={`${asset.uri}-${index}`} style={styles.attachmentThumbWrap}>
-              {isDocumentAsset(asset) ? (
+              {asset.video || isDocumentAsset(asset) ? (
                 <View style={styles.attachmentFileChip} testID={`composer-attachment-file-${index}`}
                   accessibilityLabel={`${asset.fileName}, ${formatFileSize(asset.bytes)}`}>
-                  <FontAwesome name="file-o" size={14} color={Tokens.palette.attachmentText} />
+                  <FontAwesome name={asset.video ? 'film' : 'file-o'} size={14} color={Tokens.palette.attachmentText} />
                   <View style={styles.attachmentFileText}>
                     <Text numberOfLines={1} style={styles.attachmentFileName}>{asset.fileName}</Text>
-                    <Text style={styles.attachmentFileSize}>{formatFileSize(asset.bytes)}</Text>
+                    {asset.video && uploading ? <View style={styles.userSendStatusRow}>
+                      <SendingIndicator /><Text style={styles.attachmentFileSize}>Sending</Text>
+                    </View> : asset.video && retrySelection === stagedAttachments ? (
+                      <Pressable accessibilityRole="button" accessibilityLabel="Retry sending" onPress={handleSend}>
+                        <Text style={styles.attachmentFileSize}>Retry</Text>
+                      </Pressable>
+                    ) : <Text style={styles.attachmentFileSize}>{asset.video ? videoDetails(asset.video.file) : formatFileSize(asset.bytes)}</Text>}
                   </View>
                 </View>
               ) : <Image
@@ -6826,7 +6921,7 @@ export function ComposerBar({
               />}
               <Pressable
                 testID={`composer-attachment-remove-${index}`}
-                accessibilityLabel={isDocumentAsset(asset) ? 'Remove file' : 'Remove photo'}
+                accessibilityLabel={asset.video ? 'Cancel and delete' : isDocumentAsset(asset) ? 'Remove file' : 'Remove photo'}
                 accessibilityRole="button"
                 disabled={mediaBusy || submissionDisabled || (!!inputKey && assetLeaving(inputKey, asset))}
                 onPress={() => removeStagedAttachment(index)}

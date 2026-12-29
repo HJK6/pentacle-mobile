@@ -1,3 +1,5 @@
+import { checkedVideo, ONE_VIDEO, VIDEO_FORMAT, type PickedVideo, type VideoOffer } from './operatorVideoUpload';
+import { checkVideoTracks } from './videoTracks';
 import { Alert, Image, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
@@ -32,6 +34,7 @@ export interface ProcessedAsset {
   bytes: number;
   // A document from Files: original bytes, type from the extension, never compressed.
   document?: true;
+  video?: PickedVideo;
 }
 
 // iPhone photos arrive as multi-MB HEIC/JPEG. Resize the longest edge down and
@@ -129,6 +132,7 @@ async function manipulateToJpeg(
 export async function compressForUpload(
   asset: ProcessedAsset,
 ): Promise<ProcessedAsset> {
+  if (asset.video) throw new ImageFileRefusedError(ONE_VIDEO);
   let out = await manipulateToJpeg(asset, MAX_EDGE, JPEG_QUALITY);
   if (out.bytes > MAX_UPLOAD_BYTES) {
     out = await manipulateToJpeg(asset, RETRY_MAX_EDGE, RETRY_JPEG_QUALITY);
@@ -155,6 +159,7 @@ export async function compressForUpload(
  */
 export async function pickImagesFromLibrary(
   selectionLimit: number,
+  offer?: VideoOffer,
 ): Promise<ProcessedAsset[]> {
   if (selectionLimit <= 0) return [];
   const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -163,12 +168,30 @@ export async function pickImagesFromLibrary(
     return [];
   }
   const result = await ImagePicker.launchImageLibraryAsync({
-    mediaTypes: ['images'],
+    mediaTypes: offer ? ['images','videos'] : ['images'],
+    ...(offer && {videoExportPreset:ImagePicker.VideoExportPreset.Passthrough,
+      preferredAssetRepresentationMode:ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current}),
     allowsMultipleSelection: true,
     selectionLimit,
     quality: 0.9,
   });
   if (result.canceled || !result.assets?.length) return [];
+  const clip = result.assets.find(a => a.type === 'video' || a.type === 'pairedVideo' || a.mimeType?.startsWith('video/'));
+  if (clip) {
+    if (!offer || result.assets.length !== 1) throw new ImageFileRefusedError(ONE_VIDEO);
+    if (!clip.uri.startsWith('file:///')) throw new ImageFileRefusedError(VIDEO_FORMAT);
+    const info = await FileSystem.getInfoAsync(clip.uri);
+    if (!info.exists || info.isDirectory) throw new ImageFileRefusedError(VIDEO_FORMAT);
+    try {
+      const file = checkedVideo(clip,info.size,offer.maxBytes);
+      await checkVideoTracks(clip.uri,file.bytes);
+      return [{uri:clip.uri, fileName:file.name, mimeType:clip.mimeType || 'video/mp4',
+        width:clip.width, height:clip.height, bytes:file.bytes, video:{uri:clip.uri,file,offer}}];
+    } catch (error) {
+      throw new ImageFileRefusedError(error instanceof Error && error.message.startsWith('This video is ')
+        ? error.message : VIDEO_FORMAT);
+    }
+  }
   return result.assets.slice(0, selectionLimit).map(toProcessed);
 }
 

@@ -1,4 +1,7 @@
 import { orderedDestination, takeSendTurn } from './sendOrder';
+import { threadVideoTarget, hasChatVideo, matchesVideoEcho } from 'pentacle-chat-core';
+import type { VideoRpc } from './operatorVideoUpload';
+import type { OutboxVideo } from './outboxStore';
 import { registeredDraftKey } from './threadSendProtocol';
 import { normalizeWorkLanesInventory, parseWorkLaneUpdatesReply, parseWorkLaneUpdatesRequest, type WorkLaneUpdatesRequest, type WorkLaneUpdatesReply } from 'pentacle-chat-core';
 import { refreshChatTimeZone } from './chatTimeZone';
@@ -313,6 +316,8 @@ export type VoiceUploadRpc = {
 
 const VOICE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VOICE_SHA256 = /^[0-9a-f]{64}$/;
+let videosOffered = false;
+let videoEpoch = 0;
 let outboundCommitSupported = false;
 export const supportsOutboundCommit = () => outboundCommitSupported;
 // A message from a thread names its agent when the service shows this. Every snapshot sets it, and
@@ -439,6 +444,7 @@ function resetVoiceScope() {
   resetColdOutboxPresentation();
   outboundCommitSupported = false;
   setOperatorDocumentsOffered(false);
+  offerVideos(false);
   void synchronizeOutbox().catch(() => undefined);
   voiceScopeGeneration += 1;
   threadAccessById.clear();
@@ -1002,7 +1008,9 @@ let resumePendingAfterClose = false;
 let harnessForcedReconnectIssued = false;
 let harnessForcedHistoryFetchFailureIssued = false;
 let pendingReconnectSurvivorGeneration: number | null = null;
-type SendReceiptLookup = { toStreamId: string; requestId: string; handoff?: true; originalRequest?: VoiceOriginalRequest };
+type VideoReceipt = 'landed' | 'retry' | 'unknown';
+type SendReceiptLookup = { toStreamId: string; requestId: string; handoff?: true; originalRequest?: VoiceOriginalRequest;
+  finishVideo?: (result: VideoReceipt) => void };
 let receiptQueryInFlight: SendReceiptLookup | null = null;
 // Of this connection: the requests tapped for Retry or written, those without a receipt, the chats whose newest history was read.
 const attempted = new Set<string>(), withoutReceipt = new Set<string>(), historyRead = new Set<string>();
@@ -2615,6 +2623,7 @@ function invalidateCurrentSocketGeneration(socketClosed = false) {
   resetConsentConnection();
   resetHostedDashboardPolicy();
   setOperatorDocumentsOffered(false);
+  offerVideos(false);
   currentSocketGeneration += 1;
   if (state.homeProfile) forgetHomeReads(getAssistantStreamId());
   leaveChatsUndecided();
@@ -2648,7 +2657,7 @@ function settlePendingRequest(requestId: string) {
 // Its existing RPC phase deadline owns progress while that queue drains.
 function hasPendingUpload(generation: number, socket: WebSocket): boolean {
   return Array.from(pendingRequests.values()).some(request => (
-    request.requestPrefix === 'upload_blob'
+    (request.requestPrefix === 'upload_blob' || request.requestPrefix === 'video:chat_video.append')
     && request.generation === generation && request.socket === socket
   ));
 }
@@ -4415,8 +4424,10 @@ function failPendingRequests(error: Error) {
 function failAmbiguousOptimisticSends(generation: number, reason: string) {
   void generation;
   void reason;
+  const pending = [receiptQueryInFlight, ...queuedReceiptQueries];
   receiptQueryInFlight = null;
   queuedReceiptQueries.length = 0;
+  for (const lookup of pending) lookup?.finishVideo?.('unknown');
   attempted.clear(); withoutReceipt.clear(); historyRead.clear();
   for (const { intent } of voiceIntents.values()) voiceReceiptWaiters.get(intent.requestId)?.finish(voiceUnknown(intent));
 }
@@ -5365,6 +5376,19 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
   // Never let a colliding reply settle a different pending operation.
   if (typeof message.request_id === 'string') {
     const pending = pendingRequests.get(message.request_id);
+    if (pending?.requestPrefix.startsWith('video:')) {
+      const expected = pending.requestPrefix.slice(6);
+      if (pending.socket !== ws || pending.generation !== currentSocketGeneration) return;
+      if (message.type === expected + '.error' || (expected === 'send' && message.type === 'send.result'
+        && (message.delivery === 'not_landed' || message.state === 'not_landed'))) {
+        settlePendingRequest(message.request_id);
+        pending.reject(voiceError(String(message.error_code || message.reason || 'video_refused')));
+      } else if (message.type === expected + '.ok' || (expected === 'send' && message.type === 'send.result')) {
+        settlePendingRequest(message.request_id);
+        pending.resolve(message);
+      }
+      return;
+    }
     if (pending?.requestPrefix.startsWith('thread-rpc:')) {
       const expected = pending.requestPrefix.slice('thread-rpc:'.length);
       if (message.type === `${expected}.ok` || message.type === `${expected}.error`
@@ -5587,6 +5611,7 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
     outboundCommitSupported = capabilities?.outbound_commit_v1 === true;
     expectedChatSupported = capabilities?.[EXPECTED_CHAT_CAPABILITY] === true;
     setOperatorDocumentsOffered(capabilities?.[OPERATOR_DOCUMENTS_CAPABILITY] === true);
+    offerVideos(capabilities?.operator_videos_v1 === true);
     consentProtocolSupported = capabilities?.consent_enrollment_offer_v1 === true && capabilities?.consent_open_v1 === true;
     consentHostId = typeof message.consent_host_id === 'string' ? message.consent_host_id : '';
     secretRevealSupported = capabilities?.[SECRET_REVEAL_CAPABILITY] === true;
@@ -6224,6 +6249,15 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
     }
     if (lookup) {
       receiptQueryInFlight = null;
+      if (lookup.finishVideo) {
+        const matched = message.found === true && receipt?.request_id === lookup.requestId
+          && receipt.to_stream_id === lookup.toStreamId;
+        const state = matched && (receipt.state || receipt.receipt_state);
+        const absent = message.request_id === lookup.requestId && message.found === false
+          && Array.isArray(message.receipts) && !receipts.length;
+        lookup.finishVideo(state === 'landed' ? 'landed' : state === 'not_landed' || absent ? 'retry' : 'unknown');
+        return;
+      }
       if (message.found === true && receipt) applyDurableSendReceipt(receipt, lookup);
       if (message.found === false && !receipt) failUnknownTexts(withoutReceipt, lookup.requestId);
       const intent = activeVoiceIntent(lookup.requestId);
@@ -6241,8 +6275,9 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
 
   if (message.type === 'send.receipt.get.error') {
     const lookup = receiptQueryInFlight;
-    if (lookup?.originalRequest && message.request_id !== undefined && message.request_id !== lookup.requestId) return;
+    if ((lookup?.originalRequest || lookup?.finishVideo) && message.request_id !== undefined && message.request_id !== lookup.requestId) return;
     receiptQueryInFlight = null;
+    lookup?.finishVideo?.('unknown');
     const intent = lookup ? activeVoiceIntent(lookup.requestId) : undefined;
     if (intent) voiceReceiptWaiters.get(intent.requestId)?.finish(voiceUnknown(intent));
     drainReceiptQueryQueue();
@@ -7131,6 +7166,7 @@ function connect() {
       return;
     }
     setOperatorDocumentsOffered(false);
+    offerVideos(false);
     if (operatorWelcomeTimer) {
       clearTimeout(operatorWelcomeTimer);
       operatorWelcomeTimer = null;
@@ -7775,6 +7811,20 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string, acc
   if (!access && typeof threadId === 'string') access = threadAccess(threadId);
   if (access && !access.current()) throw new Error('Thread authorization changed');
   let result: unknown;
+  // Even recovery of an already saved append must prove this assignment again.
+  if (type === 'thread_ledger.thread.append.v2' && hasChatVideo(payload.attachments as ChatAttachment[])) {
+    const actor = operatorVideoSession();
+    const refuse = (code:string) => Object.assign(voiceError(code),{definitive:true});
+    if (!actor || typeof threadId !== 'string') throw refuse('operator_videos_disabled');
+    const limits = await videoRpc('limits',{});
+    if (limits.upload !== true) throw refuse('operator_videos_disabled');
+    const show = decodeThreadShow(await readThreadLedger(threadShowRequest(threadId), requestId('thread')),threadId);
+    const target = threadVideoTarget(show,threadId);
+    const current = operatorVideoSession();
+    if (!access?.current() || actor.scope !== current?.scope || actor.socket !== current.socket || actor.epoch !== current.epoch)
+      throw refuse('operator_video_sender_unverified');
+    if (!target || show?.chat || target !== payload.operator_video_target) throw refuse('thread_revision_conflict');
+  }
   try { result = await sendCommandOnSocket(payload, `thread-rpc:${type}`, { requestId:id, threadAccess:access }); }
   catch (error) {
     if (type === 'thread_ledger.thread.list' && threadReadAccessDenied(error)) {
@@ -8617,6 +8667,7 @@ function drainReceiptQueryQueue() {
     }));
   } catch {
     receiptQueryInFlight = null;
+    lookup.finishVideo?.('unknown');
   }
 }
 
@@ -10138,6 +10189,7 @@ export async function sendPhotoOutbox(
   optimisticId: string,
   assets: ProcessedAsset[],
 ): Promise<ChatAttachment[]> {
+  if (assets.some(a => a.video)) throw voiceError('chat_video_one_per_message');
   const row = state.optimisticSends?.[optimisticId], scope = currentOutboxScope();
   const bound = registeredSends.get(optimisticId);
   if (bound && (!row || !scope || bound.scope !== voiceScopeGeneration)) throw registrationFailure();
@@ -10747,6 +10799,77 @@ export async function uploadBlobBase64(
     sendBlobChunk(request_id, chunks[index], false);
   }
   return sendBlobChunk(request_id, chunks[chunks.length - 1], true);
+}
+
+// Video commands stay on the authenticated socket. They have no text-outbox
+// fallback and no replay on reconnect. A new snapshot can withdraw the offer.
+function offerVideos(value: boolean) {
+  if (videosOffered !== value) videoEpoch++;
+  videosOffered = value;
+}
+export function operatorVideoSession() {
+  const snapshot = voiceTransportSnapshot();
+  if (!videosOffered || !snapshot.ready || !snapshot.credentialId) return;
+  return { scope:voiceScopeHashForOutbox({serverIdentity:snapshot.serverIdentity, credentialId:snapshot.credentialId}),
+    socket:snapshot.socketGeneration, epoch:videoEpoch };
+}
+export const videoRpc: VideoRpc = async (verb,fields) => {
+  if (!operatorVideoSession()) throw voiceError('operator_videos_disabled');
+  const type = 'chat_video.' + verb;
+  return sendCommandOnSocket<Record<string,unknown>>({...fields,type}, 'video:' + type,{requestId:requestId('chat-video')});
+};
+
+// Only an explicit retry of a dispatched row asks the shared receipt queue.
+// Silence, malformed replies and unrelated evidence cannot authorize a send.
+export function queryVideoReceipt(entry: OutboxVideo): Promise<VideoReceipt> {
+  const {id, target} = entry;
+  if (!entry.dispatched || !entry.video || target.kind === 'thread' || entry.scopeHash !== operatorVideoSession()?.scope
+      || !voiceTransportSnapshot().ready || receiptQueryInFlight?.requestId === id
+      || queuedReceiptQueries.some(item => item.requestId === id)) return Promise.resolve('unknown');
+  return new Promise(resolve => {
+    const lookup: SendReceiptLookup = {requestId:id, toStreamId:target.id, finishVideo(result) {
+      clearTimeout(timer);
+      if (receiptQueryInFlight === lookup) receiptQueryInFlight = null;
+      const index = queuedReceiptQueries.indexOf(lookup);
+      if (index >= 0) queuedReceiptQueries.splice(index, 1);
+      resolve(result);
+      drainReceiptQueryQueue();
+    }};
+    const timer = setTimeout(() => lookup.finishVideo?.('unknown'), RPC_TIMEOUT_MS);
+    enqueueReceiptLookup(lookup);
+  });
+}
+
+export function videoEcho(entry: OutboxVideo) {
+  const t = entry.target;
+  if (!entry.video || t.kind === 'thread' || entry.scopeHash !== operatorVideoSession()?.scope) return false;
+  const proof = {stream_id:t.id, optimistic_id:entry.logicalId, attachments:[entry.video],
+    video_home:t.kind === 'home', session_generation:t.kind === 'agent' ? t.generation : undefined};
+  return peekEventsForStream(state,t.id).some(event => matchesVideoEcho(proof,event));
+}
+
+/** Only the video worker dispatches its immutable entry. A retry uses the same
+ * logical ID and prepared reference even when the first answer was lost. */
+export async function sendPreparedVideo(entry: OutboxVideo) {
+  const t = entry.target, video = entry.video;
+  if (!video || t.kind === 'thread' || !entry.dispatched || entry.scopeHash !== operatorVideoSession()?.scope
+    || pendingRequests.has(entry.id) || outboxStore.get(entry.id)?.kind !== 'video') throw voiceError('video_unavailable');
+  const session = state.sessions.find(s => s.stream_id === t.id);
+  if (!session || (t.kind === 'home') !== isPentacleAssistantCompositeSession(session)
+      || (t.kind === 'home' && ((session.capabilities?.thread_home_v2 === true) !== t.threadHome
+        || (session.capabilities?.protected_home_v1 === true) !== t.protectedHome))
+      || (t.kind === 'agent' && (session.session_generation !== t.generation || session.host !== t.host || session.session_name !== t.session)))
+    throw voiceError('stale_session_generation');
+  const frame = sendPayloadForSession(session, {text:entry.caption,optimisticId:entry.logicalId,
+    attachments:[{key:video.key, upload_id:video.upload_id, mime:video.mime}]});
+  if (t.kind === 'agent') frame.expected_session_generation = t.generation;
+  const response = await sendCommandOnSocket<Record<string,unknown>>(frame,'video:send',{requestId:entry.id});
+  if (videoEcho(entry)) return;
+  const composite = response.assistant_composite as {message_id?:unknown}|undefined;
+  if ((response.to_stream_id !== undefined && response.to_stream_id !== t.id)
+    || (t.kind === 'home' && composite?.message_id !== entry.logicalId)
+    || !(response.delivery === 'landed' || response.state === 'landed')) throw voiceError('video_unconfirmed');
+  if (entry.scopeHash === operatorVideoSession()?.scope) void requestStreamEvents(t.id).catch(() => undefined);
 }
 
 /**
