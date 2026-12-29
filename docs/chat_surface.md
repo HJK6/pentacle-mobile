@@ -207,14 +207,19 @@ The composer stays editable while work is in progress. The Send action follows
 the turn-phase and connection gates. The attachment menu collapses when the
 user types, focuses the field, taps Send, or chooses an attachment.
 
-Chat shares the input, photo staging, recording and progress controls across
-sessions, existing threads and thread openings. A send claims a draft revision
-and a photo selection across screen changes. A registered send saves its
-outbox entry before clearing the claimed draft. A later edit survives even
-if the user retypes the same words. In assistant and agent chats, a second
-tap while the first send is pending keeps the new text and asks the user
-to wait. In a saved thread the next send can start after local admission.
-A retained recording owns its status and controls until acknowledgement.
+Chat shares input, attachments and recording controls across sessions and
+threads. Send claims the current words and files until the outbox saves the
+message. A second tap on the same draft does nothing. An edit or another
+selection can go next. Each save clears only its own revision and files,
+even if the user retypes the same words. A failed save leaves unchanged
+words in the box. Once saved, the message owns its delivery and retry status.
+
+Messages for one destination take turns writing to the connection. A later
+message can save while an earlier one is uploading. The next turn starts at
+the socket write, without waiting for a receipt. The existing ten-second
+limit lets later messages proceed if a write stalls. An expired destination
+check returns its words for another tap and ignores its late result. A saved
+thread uses the same ordering for its initial transport claims.
 
 Reply on a thread's line in the assistant chat opens a label above the
 composer. The label closes once the reply is taken over: the outbox entry or

@@ -1,3 +1,4 @@
+import { orderedDestination } from '../../services/sendOrder';
 import React, { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { uuid } from 'expo-modules-core';
@@ -246,7 +247,9 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
       setAddress(next);
     };
     try {
-      const fresh = await readDestination(id).catch(() => null);
+      const checked = await orderedDestination(address.draftKey, () => readDestination(id)).catch(() => null);
+      if (checked === undefined) return;
+      const fresh = checked?.value;
       if (!fresh || !writable(fresh, ASSISTANT_STREAM_ID) || destinationKey(fresh) !== key ||
           !binding.isCurrent() || live.current.get(id)?.key !== key) {
         lock();

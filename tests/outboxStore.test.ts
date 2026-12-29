@@ -678,6 +678,32 @@ describe('submitted words stay beside the draft until the outgoing record is dur
     expect((await restart(f)).drafts['hosta:chat']).toBe('Later');
   });
 
+  test('a refused first send and a saved second restore only the first across the draft write', async () => {
+    const f = disk(), store = new OutboxStore(f.io);
+    await store.setScope(scope);
+    const key = 'hosta:chat';
+    await store.setDraft(key, 'First');
+    const first = store.submitDraft(key, 'First')!;
+    await store.setDraft(key, 'Second');
+    const second = store.submitDraft(key, 'Second')!;
+    await store.saveDrafts();
+    store.settleSubmitted(first);
+    expect((await restart(f)).drafts[key]).toBe('First\n\nSecond');
+    const write = f.io.write;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    f.io.write = async (path, value) => {
+      if (JSON.parse(value).kind === 'draft') await gate;
+      await write(path, value);
+    };
+    try {
+      await send(store, 'send-b', 'Second', second);
+      expect((await restart(f)).drafts[key]).toBe('First');
+    } finally { release(); }
+    await store.saveDrafts();
+    expect(await restart(f)).toMatchObject({drafts: {[key]: 'First'}, entries: [{id:'send-b'}]});
+  });
+
   test('an unchanged draft is returned once, and an identical retype after a durable send survives', async () => {
     const f = disk(), store = new OutboxStore(f.io);
     await store.setScope(scope);

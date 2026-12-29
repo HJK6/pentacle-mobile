@@ -1,3 +1,4 @@
+import { takeSendTurn } from './sendOrder';
 import type { OutboxStore, ThreadIntentEntry, ThreadOutboxIntent } from './outboxStore';
 import { closedRevision, createThreadReplayBackoff, decodeThreadRecord, threadRecordLookup, decodeThreadPending, threadPendingLookup, type ThreadRecordResult } from 'pentacle-chat-core';
 import type { ThreadShow } from './threadLedger';
@@ -54,16 +55,23 @@ export class ThreadSendCoordinator {
   async send(intent: ThreadOutboxIntent, onPrepared?: (entry: ThreadIntentEntry) => void, onPersisted?: () => void) {
     const scope = this.scope();
     this.checkTarget(intent);
-    const entry = onPersisted
-      ? await this.deps.outbox.prepareThreadIntent(intent, onPersisted)
-      : await this.deps.outbox.prepareThreadIntent(intent);
-    this.checkScope(scope);
-    if (entry.intent.draftRevision) await this.deps.outbox.clearThreadDraftIfRevision(this.deps.draftKey ?? entry.intent.threadId, entry.intent.draftRevision);
-    this.checkScope(scope);
-    // V2 exposes Retry only after a local failure, never during the initial claim.
-    if (intent.protocol !== 'composite_v2') onPrepared?.(entry);
-    this.checkTarget(entry.intent);
-    return this.dispatch(entry, scope, undefined, onPrepared);
+    // Save independently. Only the transport claim waits for preceding taps.
+    const turn = takeSendTurn(`thread:${scope}:${intent.threadId}`);
+    try {
+      const entry = onPersisted
+        ? await this.deps.outbox.prepareThreadIntent(intent, onPersisted)
+        : await this.deps.outbox.prepareThreadIntent(intent);
+      this.checkScope(scope);
+      if (entry.intent.draftRevision) await this.deps.outbox.clearThreadDraftIfRevision(this.deps.draftKey ?? entry.intent.threadId, entry.intent.draftRevision);
+      this.checkScope(scope);
+      // V2 exposes Retry only after a local failure, never during the initial claim.
+      if (intent.protocol !== 'composite_v2') onPrepared?.(entry);
+      if (turn.before) await turn.before;
+      return await this.dispatch(entry, scope, undefined, claim => {
+        turn.over();
+        onPrepared?.(claim);
+      });
+    } finally { turn.over(); }
   }
   /** A persisted intent without a transport claim can only resume on explicit action. */
   async resumeUnstarted(intent: ThreadOutboxIntent, onClaimed?: (entry: ThreadIntentEntry) => void, beforeClaim?: () => Promise<boolean>,

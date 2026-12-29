@@ -18,6 +18,7 @@
 // telemetry reports intent, and the defect was intent landing but not taking effect. The
 // native half of that (position maintenance undoing a programmatic scroll) is unobservable
 // from Jest and is covered by test/e2e/scenarios/mock_autoscroll_at_bottom_follow.py.
+import { composerCredential, composerWelcome } from './helpers/composerOutbox';
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import { StyleSheet } from 'react-native';
@@ -77,6 +78,7 @@ class MockWebSocket {
   open() {
     this.readyState = MockWebSocket.OPEN;
     this.onopen?.();
+    this.message(composerWelcome());
   }
 
   message(payload: unknown) {
@@ -298,7 +300,9 @@ beforeEach(() => {
   mockParams = { streamId: encodeURIComponent(STREAM_ID) };
   mockIsFocused = true;
   global.WebSocket = MockWebSocket as unknown as typeof WebSocket;
-  (usePentacleToken as jest.Mock).mockReturnValue({ isReady: true, token: 'test' });
+  const credential = composerCredential();
+  require('../src/services/pentacleStream').setPentacleAuthToken(credential);
+  (usePentacleToken as jest.Mock).mockReturnValue({ isReady: true, token: credential });
   (useUserPreference as jest.Mock).mockReturnValue([false, jest.fn()]);
   SessionScreen = require('../app/pentacle/session/[streamId]').default;
 });
@@ -1089,8 +1093,6 @@ describe('only the reader starts following the newest message', () => {
   const FAR_ABOVE_OFFSET = 2380;
   const wire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
   const closing = 'thr-' + 'a'.repeat(32), staying = 'thr-' + 'b'.repeat(32);
-  const credential = 'pentacle-auth-v2:' + Buffer.from(JSON.stringify({ client_kind: 'pentacle-mobile',
-    credential_id: '123e4567-e89b-12d3-a456-426614174000', proof_key: Buffer.alloc(32, 7).toString('base64url'), version: 2 })).toString('base64url');
   const home = session({ stream_id: HOME, host: 'home', provider: 'composite', session_name: 'assistant', session_kind: 'assistant_composite',
     session_generation: 'fixture-generation', bootstrap_state: 'ready' } as Partial<PentacleSessionSummary>);
   const row = (seq: number, text: string, extra: Frame = {}): Frame => ({ ...event(seq, text, 'USER'), host: 'home', provider: 'composite',
@@ -1131,14 +1133,11 @@ describe('only the reader starts following the newest message', () => {
   const captions = () => screen.queryAllByTestId(/^thread-(origin|named-answer)-/);
   async function mountFrontDesk() {
     mockParams = { streamId: encodeURIComponent(HOME) };
-    require('../src/services/pentacleStream').setPentacleAuthToken(credential);
     render(<SessionScreen />);
     act(() => { jest.advanceTimersByTime(0); });
     const socket = latestSocket();
     await act(async () => {
       socket.open();
-      socket.message({ type: 'welcome', auth: { operator: { protocol_version: 2, scheme: 'hmac-sha256-v2',
-        nonce: 'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8', expires_at: Date.now() / 1000 + 10 } } });
       socket.message({ type: 'snapshot', sessions: [home], events: [] });
     });
     await settle();
