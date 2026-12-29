@@ -1127,9 +1127,14 @@ export class OutboxStore {
   }
   async remove(id: string) {
     const key = this.scope && this.key(this.scope, id);
-    if (key && this.unsavedThreads.get(key)?.kind === 'text') {
+    const unsaved = key && this.unsavedThreads.get(key);
+    if (key && unsaved && unsaved.kind === 'text') {
       this.unsavedThreads.delete(key);
       this.publish();
+      // Discard and successful handoff both retire the original typed revision.
+      const owner = unsaved.registration && registeredDraftKey(unsaved.registration);
+      if (owner && unsaved.draftRevision && this.draftRevision(owner) === unsaved.draftRevision)
+        await this.setDraft(owner, '');
       return;
     }
     const e = this.get(id);
@@ -1143,7 +1148,8 @@ export class OutboxStore {
     if (drop) await drop.catch(() => this.retryDrop(e.scopeHash));
     await this.serial(this.key(e.scopeHash, id), async () => {
       const current = this.records.get(this.key(e.scopeHash, id));
-      if (!current) return;
+      // Stop can replace the acknowledged record under the same ID while we wait.
+      if (!current || (prior && current !== e)) return;
       await this.cleanup(await this.commit({ ...current, removed: true }));
     });
   }

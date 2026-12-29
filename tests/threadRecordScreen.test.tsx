@@ -8137,13 +8137,38 @@ describe('ordinary desk thread reading and sending', () => {
       expect(input().props.value).toBe('New words');
     });
 
-    test.each(['first save refused', 'removal delayed', 'removal refused'])(
+    test.each(['', line])('Cancel after a failed first save preserves only a later edit (%s)', async edit => {
+      await mountJourney('registered');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const write = storage.io.write;
+      storage.io.write = async (path, contents) => {
+        if (contents.includes('"registered_text"')) throw new Error('Out of space');
+        return write(path, contents);
+      };
+      await sendUntil('service');
+      storage.io.write = write;
+      if (edit) fireEvent.changeText(input(), edit);
+      await tick(400);
+      fireEvent.press(screen.getByLabelText('Cancel and delete'));
+      await tick(500);
+      expect(input().props.value).toBe(edit);
+      expect(messages()).toEqual([]);
+      const cold = new Store(storage.io);
+      const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+      await cold.setScope({serverIdentity, credentialId});
+      expect(cold.snapshot().drafts[chatKey] ?? '').toBe(edit);
+    });
+
+    test.each(['first save refused', 'first save refused without editing', 'removal delayed', 'removal refused', 'Stop during removal'])(
       'one Retry through handoff with the old agent closed and %s', async how => {
         await mountJourney('registered');
         const write = storage.io.write;
         fireEvent.changeText(input(), line);
         await tick(300);
-        const memory = how === 'first save refused';
+        const memory = how.startsWith('first save refused');
+        const stop = how === 'Stop during removal';
+        const edit = how.endsWith('without editing') ? '' : 'Later draft';
         if (memory) storage.io.write = async (path, contents) => {
           if (contents.includes('"registered_text"')) throw new Error('Out of space');
           return write(path, contents);
@@ -8154,7 +8179,7 @@ describe('ordinary desk thread reading and sending', () => {
         storage.io.write = write;
         expect(screen.getByLabelText('Retry sending')).toBeTruthy();
         const original = rows()[0].optimistic_id;
-        fireEvent.changeText(input(), 'Later draft');
+        if (edit) fireEvent.changeText(input(), edit);
         await tick(400);
         await cleanupAsync();
         const next = {...agentB, stream_id:'hostc:next'};
@@ -8163,7 +8188,7 @@ describe('ordinary desk thread reading and sending', () => {
           {...session(), stream_id:next.stream_id, session_generation:next.generation, session_name:'next'}]}));
         await openAgentChat();
         await tick(1000);
-        expect(input().props.value).toBe('Later draft');
+        expect(input().props.value).toBe(edit);
         expect(screen.getByText(line)).toBeTruthy();
         const button = screen.getByLabelText('Retry sending');
         // Save the handler on Pressable, before the row disappears.
@@ -8176,7 +8201,7 @@ describe('ordinary desk thread reading and sending', () => {
         storage.io.write = async (path, contents) => {
           if (path.includes('/' + original + '/') && contents.includes('"removed":true') && ++removed === 1) {
             if (how === 'removal refused') throw new Error('Out of space');
-            if (how === 'removal delayed') await hold;
+            if (stop || how === 'removal delayed') await hold;
           }
           return write(path, contents);
         };
@@ -8195,17 +8220,29 @@ describe('ordinary desk thread reading and sending', () => {
             // Delivery does not drop the only durable proof that the earlier Retry is spent.
             expect(mockStore.get(sends()[0].optimistic_id as string)).toMatchObject({replacesTextId:original});
           }
+          if (stop) {
+            await act(async () => socket.message({type:'chat.event', event:{
+              event_id:'returned-text', stream_id:next.stream_id, session_generation:next.generation, host:'hostc',
+              session_name:'next', provider:'codex', kind:'USER', text:line, timestamp:new Date(Date.now()).toISOString(),
+              daemon_seq:5, optimistic_id:sends()[0].optimistic_id, raw:{returned_to_prompt:true, user_delivery_state:'returned_to_prompt'},
+            }}));
+            await tick(500);
+            expect(rows()).toMatchObject([{status:'failed', text:line}]);
+            expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+            expect(messages()).toMatchObject([{id:sends()[0].optimistic_id, replacesTextId:original, unsent:true}]);
+          }
           await act(async () => staleTap());
           await tick(500);
           expect(sends()).toHaveLength(1);
-          expect(input().props.value).toBe('Later draft');
+          expect(input().props.value).toBe(edit);
         } finally { release(); storage.io.write = write; }
         await tick(500);
-        expect(messages()).toEqual([]);
+        expect(messages()).toHaveLength(stop ? 1 : 0);
         const cold = new Store(storage.io);
         const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
         await cold.setScope({serverIdentity, credentialId});
-        expect(cold.snapshot().entries).toEqual([]);
+        expect(cold.snapshot().entries).toHaveLength(stop ? 1 : 0);
+        expect(cold.snapshot().drafts[chatKey] ?? '').toBe(edit);
       });
 
     test.each(['no answer', 'refused the second time'])('stays with its first agent when it may have arrived (%s)', async how => {

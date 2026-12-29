@@ -690,7 +690,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const active = useMemo(() => new Set(activeIntents(intents)), [intents]);
   const threadTitle = showRef.current?.show.title ?? overviews.find((item) => item.thread_id === selected)?.title ?? 'Thread';
   const notice = transport.hold === 'refused' ? 'This phone no longer has access. Open a new enrollment link to sign in again.'
-    : transport.hold === 'waiting' && !transport.ready && !transport.authNeeded && !selected ? 'Waiting for the service…' : '';
+    : '';
   // The list's failure is said on the list, never above an open conversation.
   const alert = notice || error || (listFailed && !selected ? 'Threads unavailable' : '');
   const alertLine = alert ? <Text accessibilityRole="alert" style={{ paddingHorizontal: 14, paddingVertical: 6, color: palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 14 }}>{alert}</Text> : null;

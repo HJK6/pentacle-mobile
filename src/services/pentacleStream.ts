@@ -2233,9 +2233,11 @@ function withReturnedText(next: PhoneState, row: OptimisticSendState): PhoneStat
   // Stop returned the words. Persist that result under the same local row.
   const scope = currentOutboxScope();
   const session = next.sessions.find(item => item.stream_id === streamId);
-  const registration = registeredSends.get(id)?.binding;
+  const saved = outboxStore.get(id);
+  const original = saved?.kind === 'text' && saved.frame.request_id === requestId ? saved : undefined;
+  const registration = original?.registration ?? registeredSends.get(id)?.binding;
   if (scope) void outboxStore.put<OutboxText>({
-    kind:'text', id, streamId, createdAt:row.created_at, error:'not_landed', unsent:true, registration,
+    ...original, kind:'text', id, streamId, createdAt:row.created_at, error:'not_landed', unsent:true, registration,
     originGeneration:registration?.generation ?? row.origin_generation ?? session?.session_generation,
     frame:{type:'send', request_id:requestId, optimistic_id:id, text:row.text,
       host:session?.host, session_name:session?.session_name, reply_to_message_id:row.reply_to_message_id},

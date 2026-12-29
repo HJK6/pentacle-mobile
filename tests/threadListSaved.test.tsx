@@ -206,13 +206,14 @@ test('a reconnect keeps the list on screen while nothing can be sent or read liv
 const REFUSED = 'This phone no longer has access. Open a new enrollment link to sign in again.';
 const WAITING = 'Waiting for the service…';
 
-test('a short reconnect says nothing, a lasting one says above the list that the phone is waiting', async () => {
+test('a short or lasting disconnect keeps the saved list without a waiting line', async () => {
   await confirmedOnce();
   mockRead.mockImplementation(never);
   await act(async () => { setTransport({ ...account('first', false), socketGeneration: 2 }); });
   expect(screen.queryByRole('alert')).toBeNull();
   await act(async () => { setTransport({ ...account('first', false), socketGeneration: 2, hold: 'waiting' }); });
-  expect(screen.getByRole('alert').props.children).toBe(WAITING);
+  expect(screen.queryByText(WAITING)).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
   expect(rows()).toBe('Existing,Prior');
   await act(async () => { setTransport({ ...account('first'), socketGeneration: 3 }); });
   await flush();
@@ -220,13 +221,14 @@ test('a short reconnect says nothing, a lasting one says above the list that the
   expect(rows()).toBe('Existing,Prior');
 });
 
-test('without a saved list the wait for the service is one line on an otherwise empty screen', async () => {
+test('without a saved list a disconnect shows no waiting line', async () => {
   setTransport(account('first', false));
   render(<Screen />);
   await flush();
   expect(screen.queryByRole('alert')).toBeNull();
   await act(async () => { setTransport({ ...account('first', false), hold: 'waiting' }); });
-  expect(screen.getByRole('alert').props.children).toBe(WAITING);
+  expect(screen.queryByText(WAITING)).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
   expect(rows()).toBeNull();
 });
 
