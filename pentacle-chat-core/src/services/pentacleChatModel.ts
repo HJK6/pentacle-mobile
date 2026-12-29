@@ -1,4 +1,4 @@
-import { acceptedOrigin, type OriginEvent, type ThreadOrigin } from './threadOrigins';
+import { acceptedOrigin, threadOriginSequence, type OriginEvent, type ThreadOrigin } from './threadOrigins';
 import { resolveMessageDuty } from './messageDuty';
 import { resolveMessageSummary } from './messageSummary';
 import type {
@@ -158,6 +158,7 @@ export type PentacleTranscriptItem = {
   queuedWhileWorking?: boolean;
   eventKey?: string;
   optimisticId?: string;
+  daemonSeq?: number;
   correlatedDaemonSeq?: number | null;
   messageId?: string;
   replyToMessageId?: string;
@@ -787,6 +788,7 @@ function sameTranscriptItem(a: PentacleTranscriptItem, b: PentacleTranscriptItem
     a.isUser === b.isUser &&
     a.eventKey === b.eventKey &&
     a.optimisticId === b.optimisticId &&
+    a.daemonSeq === b.daemonSeq &&
     a.correlatedDaemonSeq === b.correlatedDaemonSeq &&
     a.messageId === b.messageId &&
     a.replyToMessageId === b.replyToMessageId &&
@@ -1863,6 +1865,7 @@ function buildSessionTranscriptRows(
     const duty = resolveMessageDuty(state.messageDuties, streamId, event.message_id, threadOrigin);
     const assistantPublication = isPentacleAssistantCompositeSession(session)
       && session.capabilities?.shared_home_history_v1 === true ? assistantHistoryPublication(event) : undefined;
+    const daemonSeq = threadOriginSequence(event);
     const nextItem: PentacleTranscriptItem = {
       id: event.optimistic_id || (Number.isFinite(authoritativeSeq) ? String(authoritativeSeq) : String(event.daemon_seq)),
       timestampLabel,
@@ -1878,6 +1881,7 @@ function buildSessionTranscriptRows(
       displayRule: item.displayRule,
       ...(item.disclosure ? { disclosure: item.disclosure } : {}),
       eventKey: renderEventKey(event.stream_id, authoritativeSeq, event.optimistic_id),
+      ...(daemonSeq ? { daemonSeq } : {}),
       optimisticId: event.optimistic_id,
       correlatedDaemonSeq: event.correlatedDaemonSeq,
       ...(event.event_id || event.message_id

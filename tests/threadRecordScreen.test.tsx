@@ -7740,6 +7740,48 @@ describe('ordinary desk thread reading and sending', () => {
     },
   );
 
+  test('the visible sender gains each thread tag once at filing before any answer, also after a tab return', async () => {
+    const other = 'thr-' + 'b'.repeat(32), titles = {[thread_id]:'Demo playback', [other]:'Mobile'};
+    list = {...list, threads:[thread_id, other].map(id => ({...wire.list.threads[0], thread_id:id, canonical_thread_id:id, merged_into:null, title:titles[id]}))} as typeof list;
+    showReply = frame => ({...capable, thread_id:frame.thread_id as string, canonical_thread_id:frame.thread_id as string, title:titles[frame.thread_id as string]});
+    const stack = threadStack(false, true);
+    const {stream_id, session, event} = await mountJourney('home', stack.mount, true);
+    const text = 'Check the controls';
+    fireEvent.changeText(input(), text);
+    fireEvent.press(sendButton());
+    await waitFor(() => expect(homeSends()).toHaveLength(1));
+    const {request_id, msg_id} = homeSends()[0];
+    const echo = {...event(10, text), timestamp:new Date().toISOString(), provider:'composite', kind:'USER',
+      message_id:msg_id, optimistic_id:msg_id, raw:{assistant_composite:true, input_identity:msg_id}};
+    await act(async () => {
+      socket.message({type:'send.result', request_id, to_stream_id:stream_id, delivery:'landed'});
+      socket.message({type:'chat.event', event:echo});
+    });
+    await tick(200);
+    expect(screen.getAllByText(text)).toHaveLength(1);
+    expect(screen.queryByTestId('thread-origin-' + thread_id)).toBeNull();
+    const page = (ids: string[]) => [{...echo, raw:{...echo.raw,
+      thread_origin:{direction:'for', thread_ids:ids, sent_thread_ids:[]}}}];
+    for (const ids of [[thread_id], [thread_id, other]]) {
+      await act(async () => socket.message({type:'assistant.thread_origins.changed', stream_id, affected_seqs:[10]}));
+      const req = frames('request_stream_events').at(-1)!;
+      expect(req).toMatchObject({include_thread_origins:true, before_daemon_seq:11, limit:1});
+      await act(async () => socket.message({type:'request_stream_events.ok', stream_id,
+        session_generation:session.session_generation, request_id:req.request_id, events:page(ids)}));
+      for (const id of ids) {
+        await screen.findByTestId('thread-origin-' + id);
+        expect(screen.getAllByTestId('thread-origin-' + id)).toHaveLength(1);
+        expect(screen.getByTestId('thread-origin-' + id).props.accessibilityLabel).toBe('Open ' + titles[id]);
+      }
+      expect(screen.getAllByText(text)).toHaveLength(1);
+      expect(screen.queryByText(/^Sent to /)).toBeNull();
+    }
+    await stack.press('threads');
+    await stack.press('assistant');
+    for (const id of [thread_id, other]) await screen.findByTestId('thread-origin-' + id);
+    expect(homeSends()).toHaveLength(1);
+  });
+
   test.each(['words', 'photo'] as const)('Assistant shows every answer to one message of two threads once, and a quote finds it again from each (%s)', async kind => {
     const other = 'thr-' + 'b'.repeat(32), titles = {[thread_id]:'Demo playback', [other]:'Mobile'};
     list = {...list, threads:[thread_id, other].map(id => ({...wire.list.threads[0], thread_id:id, canonical_thread_id:id, merged_into:null, title:titles[id]}))} as typeof list;

@@ -102,6 +102,7 @@ import {
   applyPentacleEvent,
   applyFetchedStreamEvents,
   replaceThreadOrigins,
+  threadOriginSequence,
   decodeThreadOrigin,
   type ThreadOriginWithdrawal,
   applyPentacleMessageDuty,
@@ -8209,7 +8210,8 @@ function withdrawOrigins(scope: ThreadOriginWithdrawal, refresh = false) {
     const retained = new Set(peekEventsForStream(next, id));
     for (const event of peekEventsForStream(state, id)) {
       if (!retained.has(event)) {
-        affected.add(event.daemon_seq);
+        const seq = threadOriginSequence(event);
+        if (seq !== undefined) affected.add(seq);
         livePublications.delete(event);
       }
     }
@@ -8424,13 +8426,15 @@ function isAssistantPublication(event: PentacleEvent) {
     (String(event.message_id ?? '').startsWith('publication:') || event.publish_kind);
 }
 
-const originRows = (id: string) => peekEventsForStream(state, id)
-  .filter(e => !e.client_origin && Number.isSafeInteger(e.daemon_seq) && e.daemon_seq >= 0 &&
-    e.daemon_seq < Number.MAX_SAFE_INTEGER && (e.kind === 'USER' || e.kind === 'ASSIST_TEXT'));
+const originRows = (id: string) => peekEventsForStream(state, id).flatMap(event => {
+  const seq = threadOriginSequence(event);
+  return seq !== undefined && seq < Number.MAX_SAFE_INTEGER && (event.kind === 'USER' || event.kind === 'ASSIST_TEXT')
+    ? [{event, seq}] : [];
+});
 
 // The loaded rows in windows of at most ORIGIN_PAGE_LIMIT sequence numbers, newest first, within [lo, hi).
 function originWindows(id: string, lo = -Infinity, hi = Infinity, affected?: ReadonlySet<number>): OriginWindow[] {
-  const seqs = [...new Set(originRows(id).map(e => e.daemon_seq)
+  const seqs = [...new Set(originRows(id).map(row => row.seq)
     .filter(seq => seq >= lo && seq < hi && (!affected || affected.has(seq))))].sort((x, y) => y - x);
   const windows: OriginWindow[] = [];
   for (let i = 0; i < seqs.length;) {
@@ -8525,9 +8529,11 @@ function readNextOriginWindow() {
 function originWindowPage(id: string, first: number, before: number, answered: PentacleEvent[]) {
   const events = answered.filter(e => e.daemon_seq >= first && e.daemon_seq < before);
   const named = new Set(events.map(e => `${e.daemon_seq}|${e.kind}|${e.message_id}`));
-  const unnamed = originRows(id).filter(e => e.daemon_seq >= first && e.daemon_seq < before &&
-    !named.has(`${e.daemon_seq}|${e.kind}|${e.message_id}`))
-    .map(e => withoutThreadOrigin(e));
+  // Absence in a complete page withdraws a held label. Send only the
+  // identity to the origin reducer, never evidence from the local row.
+  const unnamed = originRows(id).filter(({event, seq}) => seq >= first && seq < before &&
+    !named.has(`${seq}|${event.kind}|${event.message_id}`))
+    .map(({event, seq}) => ({...event, daemon_seq:seq, client_origin:false, raw:undefined}));
   return [...events, ...unnamed];
 }
 
