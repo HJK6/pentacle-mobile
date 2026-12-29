@@ -151,7 +151,7 @@ function errorMessage(error: unknown): string {
   if (code.startsWith('chat_agent_')) return stream.chatRegistrationError(code) ?? 'Original thread unavailable';
   if (code === 'thread_destination_unavailable') return 'Original thread unavailable';
   if (code === 'assistant_explicit_reply_unresolved') return stream.homeReplyRefusal().message;
-  if (code.startsWith('thread_') || code === 'local_destination_changed') return 'Thread declined the message. Retry when ready.';
+  if (code.startsWith('thread_') || code === 'local_destination_changed') return 'Thread declined the message.';
   if (code === 'server_update_required') return 'Server update required';
   if (
     code === 'origin_unavailable' ||

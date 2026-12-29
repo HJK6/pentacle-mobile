@@ -317,14 +317,14 @@ test('a request that settles during blur must not strand loading on a fresh refo
   (requestStreamEvents as jest.Mock).mockImplementationOnce(() => new Promise((resolve) => { settle = resolve; }));
   mockHasOlderHistory = true;
   const rendered = render(<UpdatesScreen />);
-  expect(screen.getByText('Loading updates…')).toBeTruthy();
+  expect(screen.getByText('Loading…')).toBeTruthy();
   mockIsFocused = false;
   rendered.rerender(<UpdatesScreen />);
   await act(async () => settle([]));
   mockFresh = true;
   mockIsFocused = true;
   rendered.rerender(<UpdatesScreen />);
-  expect(screen.queryByText('Loading updates…')).toBeNull();
+  expect(screen.queryByText('Loading…')).toBeNull();
   fireEvent.press(screen.getByText('All updates · 0 ›'));
   await act(async () => rendered.UNSAFE_getByType(FlatList).props.onEndReached());
   expect(requestStreamEvents).toHaveBeenCalledWith(ASSISTANT_ID, 300, { purpose: 'older-page' });

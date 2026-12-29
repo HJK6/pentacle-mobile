@@ -425,7 +425,7 @@ it('32: retries an unacknowledged submission with the same id across reconnect',
   await card();
   write = () => { throw new Error('Link lost'); };
   await press('report-submit');
-  expect(joined()).toContain('The review could not be saved. Try again.');
+  expect(joined()).toContain('Try again.');
   for (const connected of [false, true]) {
     await act(async () => { harness.state.connected = connected; notify(); await flush(); });
   }

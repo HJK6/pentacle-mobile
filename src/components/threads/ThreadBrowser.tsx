@@ -24,6 +24,8 @@ import { SavedCover } from './SavedChat';
 import { Chat, ThreadQuestions, useChatQuestions } from '../chat/Chat';
 import type { ThreadTimeline, ThreadLead, ThreadTimelineKey, ThreadTimelineEntry } from '../../services/threadLedger';
 import { ThreadStatusDetail } from './ThreadStatusDetail';
+import { QuietRecap } from './ThreadRecapNote';
+import type { RecapNote } from './useRecapNote';
 import type { ThreadStatusContext } from './useThreadStatusContext';
 import type { ThreadMilestones } from './useThreadMilestones';
 import type { LinkedHistorySource } from './useLinkedHistory';
@@ -55,6 +57,7 @@ export type ThreadView = {
   chat?: ThreadLead;
   promiseReceipts?: readonly ThreadPromiseReceipt[];
   linkedHistory?: LinkedHistorySource;
+  recap?: RecapNote;
   accentTarget?: ThreadLead;
   /** The detail was read again on this connection; only then may the header name the lead's model. */
   verified?: boolean;
@@ -176,13 +179,13 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
             onSend: onSend ? (...args) => onSend(selected.id, ...args) : undefined,
           }} extras={{chrome}} />}
       </View>;
-    return <ComposerStatusRow.Provider value={statusRow}><WaitingForAgent.Provider value={waitingFor}>{status && !selected.hideContent ? <ThreadQuestions.Provider key={selected.id} value={threadDeck}>
+    return <QuietRecap.Provider value={selected.recap}><ComposerStatusRow.Provider value={statusRow}><WaitingForAgent.Provider value={waitingFor}>{status && !selected.hideContent ? <ThreadQuestions.Provider key={selected.id} value={threadDeck}>
       <ThreadStatusDetail status={status} waiting={waiting} milestones={milestones} compactSources={compactSources} nativeStream={selected.chat?.stream_id}
       context={statusContext && { ...statusContext, questions: questions.filter(q => statusContext.questions.includes(q)) }} readSource={readSource} titleHeader={titleHeader}
       sourceHeader={header(false)} laneColor={color(selected)}
       statusVisible={open} onStatusVisibleChange={showStatus}
       conversation={conversation} />
-    </ThreadQuestions.Provider> : conversation(titleHeader)}</WaitingForAgent.Provider></ComposerStatusRow.Provider>;
+    </ThreadQuestions.Provider> : conversation(titleHeader)}</WaitingForAgent.Provider></ComposerStatusRow.Provider></QuietRecap.Provider>;
   };
   if (selected) return <SavedCover key={selected.id} thread={selected.id} chat={selected.chat} loading={selected.loading}
     off={selected.unavailable} header={header(false)}>{content}</SavedCover>;

@@ -253,8 +253,8 @@ export default function SecretViewCard({ card: record, active, accent, binding, 
           </>
         ) : null}
         {waiting ? <Text style={styles.note}>Shown here after Face ID, for 60 seconds.</Text> : null}
-        {status === 'shown' ? <Text style={styles.note}>{receipt}{clock ? ` at ${clock}.` : '.'} Ask again to see it once more.</Text> : null}
-        {status === 'failed' ? <><Text style={styles.error}>Could not get this secret. Nothing was shown.</Text>
+        {status === 'shown' ? <Text style={styles.note}>{receipt}{clock ? ` at ${clock}.` : '.'} Ask again to see it.</Text> : null}
+        {status === 'failed' ? <><Text style={styles.error}>Could not get this secret.</Text>
           <Text style={styles.note}>Ask again to see it.</Text></> : null}
         {status === 'expired' ? <Text style={styles.note}>Expired. Ask again to see it.</Text> : null}
       </View>
@@ -267,7 +267,7 @@ export default function SecretViewCard({ card: record, active, accent, binding, 
           <FontAwesome name="eye-slash" size={16} color={Tokens.palette.muted} />
           <Text style={[styles.actionLabel, { color: Tokens.palette.muted }]}>Hide</Text>
         </Pressable>}
-        {bounced && status === 'ready' ? <Text style={[styles.note, styles.retry]} accessibilityLiveRegion="none">Could not start. Try again.</Text> : null}
+        {bounced && status === 'ready' ? <Text style={[styles.note, styles.retry]} accessibilityLiveRegion="none">Try again.</Text> : null}
       </View> : null}
     </View>
   );

@@ -34,7 +34,7 @@ test('temporary failure remains retryable',async()=>{
  mockShare.mockRejectedValueOnce(new Error('temporary'));
  const ui=render(<AttachmentBubble {...props}/>);
  fireEvent.press(ui.getByTestId('fixture-file-file-share'));
- await waitFor(()=>expect(ui.getByText('Download failed. Tap to retry')).toBeTruthy());
+ await waitFor(()=>expect(ui.getByText('Download failed.')).toBeTruthy());
  fireEvent.press(ui.getByTestId('fixture-file-file-share'));
  await waitFor(()=>expect(mockShare).toHaveBeenCalledTimes(2));
 });

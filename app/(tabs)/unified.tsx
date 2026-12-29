@@ -669,7 +669,7 @@ function UnifiedScreen() {
     },
     [slice.rows],
   );
-  const emptyLabel = !isReady || !slice.hasHydrated ? 'Connecting to Pentacle…' : 'No delivered agent messages yet.';
+  const emptyLabel = !isReady || !slice.hasHydrated ? 'Connecting…' : 'No delivered agent messages yet.';
   const composerVisible = Boolean(selected && targetSession);
 
   return (

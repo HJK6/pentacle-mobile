@@ -41,19 +41,19 @@ export function threadManageRefusal(error: unknown): string | null {
 }
 
 const REASONS: Readonly<Record<string, string>> = {
-  thread_pending_reply: 'A message here still waits for its answer. Delete the thread after the answer arrives.',
-  thread_question_pending: 'A question here still waits for your answer. Answer it first.',
-  home_discussion_answer_required: 'A question here still waits for your answer. Answer it first.',
-  thread_question_required: 'A question here still waits for your answer. Answer it first.',
-  thread_promise_pending: 'The agent still owes you something it promised here. Delete the thread after that is done.',
-  thread_commitment_pending: 'The agent still owes you something it promised here. Delete the thread after that is done.',
-  thread_replacement_pending: 'This thread is changing its agent. Try again when that is done.',
-  thread_revision_conflict: 'This thread just changed. Check it, then try again.',
-  thread_lead_handoff_in_flight: 'This thread is changing its agent. Try again when that is done.',
-  thread_accountable_lane_open: 'This thread still has open work. Finish that first.',
-  thread_close_unsettled: 'The assistant still has points of this thread to settle. Delete the thread after that is done.',
+  thread_pending_reply: 'A message here still waits for its answer.',
+  thread_question_pending: 'A question here still waits for your answer.',
+  home_discussion_answer_required: 'A question here still waits for your answer.',
+  thread_question_required: 'A question here still waits for your answer.',
+  thread_promise_pending: 'The agent still owes you something it promised here.',
+  thread_commitment_pending: 'The agent still owes you something it promised here.',
+  thread_replacement_pending: 'This thread is changing its agent.',
+  thread_revision_conflict: 'This thread just changed.',
+  thread_lead_handoff_in_flight: 'This thread is changing its agent.',
+  thread_accountable_lane_open: 'This thread still has open work.',
+  thread_close_unsettled: 'The assistant still has points of this thread to settle.',
   thread_show_first: 'The assistant wants to show you the result of this thread first.',
-  thread_feedback_pending: 'Your feedback here is not settled yet. Delete the thread after that is done.',
+  thread_feedback_pending: 'Your feedback here is not settled yet.',
   thread_report_pending: 'A report here still waits for your review.',
   thread_title_invalid: 'Use a name on one line.',
 };
@@ -63,6 +63,6 @@ export function threadManageMessage(error: unknown, action: 'rename' | 'archive'
   const code = threadManageRefusal(error), rename = action === 'rename';
   if (code) return [rename ? 'Thread not renamed' : 'Thread not deleted',
     REASONS[code] ?? `This thread cannot be ${rename ? 'renamed' : 'deleted'} right now. Nothing changed.`];
-  return rename ? ['Name not confirmed', 'Could not confirm the new name. Check the connection and try again.']
-    : ['Delete not confirmed', 'Could not confirm that the thread was deleted. Try again to check.'];
+  return rename ? ['Name not confirmed', 'Check the connection and try again.']
+    : ['Delete not confirmed', 'Try again to check.'];
 }

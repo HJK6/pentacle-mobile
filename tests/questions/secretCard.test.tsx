@@ -218,8 +218,8 @@ describe('saving', () => {
   it.each([
     ['secret_question_closed', 'This card is no longer open.'],
     ['secret_disabled', 'Secret cards are not turned on yet.'],
-    ['secret_write_failed', 'The secret store did not take it. Nothing was saved; try again.'],
-    ['secret_unknown_rule', 'No reply came back, so it may or may not be saved. If the card stays open, try again.'],
+    ['secret_write_failed', 'Nothing was saved. Try again.'],
+    ['secret_unknown_rule', 'It may or may not be saved. If the card stays open, try again.'],
   ])('a refusal (%s) keeps the card and the values, with fixed words', async (code, words) => {
     open('secret');
     type(VALUE);
@@ -237,7 +237,7 @@ describe('saving', () => {
     await press('questions-secret-save');
     await act(async () => { rejectPut(new Error('Pentacle stream is not connected')); await flush(); });
     expect(screen.getByTestId('questions-secret-error').props.children)
-      .toBe('No reply came back, so it may or may not be saved. If the card stays open, try again.');
+      .toBe('It may or may not be saved. If the card stays open, try again.');
     expect(joined()).not.toContain('not connected');
     expect(field().props.value).toBe(VALUE);
   });

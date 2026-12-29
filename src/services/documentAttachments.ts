@@ -62,7 +62,7 @@ export const DOCUMENT_REFUSALS: Readonly<Record<string, string>> = Object.freeze
   type_mismatch: 'This file’s contents do not match its type.',
   attachment_empty: EMPTY_FILE_REFUSED,
   unsupported_type: FILE_TYPE_REFUSED,
-  [DOCUMENTS_UNAVAILABLE]: 'Files cannot be sent right now. Retry when the server offers them.',
+  [DOCUMENTS_UNAVAILABLE]: 'Files cannot be sent right now.',
   [ATTACHMENT_UNREADABLE]: 'This file could not be read. Attach it again.',
   [DOCUMENTS_IN_THREAD]: THREAD_DOCUMENT_REFUSED,
 });

@@ -51,7 +51,7 @@ function FileBubble({ attachment, testID, borderColor }: { attachment: ChatAttac
       if (!mounted.current) return;
       const code = (error as { code?: string })?.code;
       if (code === 'blob_unknown') { setState('unavailable'); setMessage('File expired or unavailable'); }
-      else { setState('failed'); setMessage(code === 'sharing_unavailable' ? 'Sharing is unavailable on this device' : 'Download failed. Tap to retry'); }
+      else { setState('failed'); setMessage(code === 'sharing_unavailable' ? 'Sharing is unavailable on this device' : 'Download failed.'); }
     } finally { if (active.current === controller) active.current = null; }
   }
   return <View style={[styles.file, { borderColor }]} testID={`${testID}-file`}>

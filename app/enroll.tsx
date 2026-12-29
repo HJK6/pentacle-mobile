@@ -26,7 +26,7 @@ export default function PentacleEnrollScreen() {
   const ws = String(params.ws || '').trim();
   const legacyEnrollment = String(params.protocol || '').trim() === '1';
   const { isReady, setToken, setWsUrl } = usePentacleToken();
-  const [status, setStatus] = useState('Preparing secure enrollment…');
+  const [status, setStatus] = useState('Preparing…');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -38,7 +38,7 @@ export default function PentacleEnrollScreen() {
     let active = true;
     const run = async () => {
       try {
-        setStatus('Contacting Pentacle control plane…');
+        setStatus('Contacting Pentacle…');
         if (ws) {
           await setWsUrl(ws);
         }
@@ -47,7 +47,7 @@ export default function PentacleEnrollScreen() {
           ws || undefined,
         );
         if (!active) return;
-        setStatus('Storing device credential…');
+        setStatus('Storing credential…');
         await setToken(result.token);
         if (!active) return;
         router.replace(HOME_ROUTE as any);

@@ -51,7 +51,7 @@ export default function ConversationSelectionOverlay({ visible, text, copied = f
             </Pressable>
           </View>
         </View>
-        <Text style={styles.hint} {...{ selectable: false }}>Drag to select across messages, then Copy.</Text>
+        <Text style={styles.hint} {...{ selectable: false }}>Drag to select, then Copy.</Text>
         <ScrollView style={styles.scroll} contentContainerStyle={[styles.scrollContent, { paddingBottom: Math.max(insets.bottom, 24) }]}>
           {/*
             Render the conversation through the native UITextView (MessageSelectableText),
@@ -66,7 +66,7 @@ export default function ConversationSelectionOverlay({ visible, text, copied = f
             testID="conversation-selection-text"
             style={styles.body}
           >
-            {hasText ? text : 'No messages to copy yet.'}
+            {hasText ? text : 'No messages to copy.'}
           </MessageSelectableText>
         </ScrollView>
       </View>

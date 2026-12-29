@@ -624,7 +624,7 @@ function ReviewSheet({ review, part, onClose }: { review: ReportReview; part: Re
   const remove = async (id: string) => {
     setError("");
     try { await review.remove(id); }
-    catch { setError("Could not delete the comment. Try again."); }
+    catch { setError("Try again."); }
   };
   return (
     <KeyboardAvoidingView style={styles.modalLayer} behavior={Platform.OS === "ios" ? "padding" : "height"}>
