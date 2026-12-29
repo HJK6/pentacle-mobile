@@ -9,6 +9,7 @@ import { confirmedRow, useSavedChat, type SavedChat as Saved, type SavedMessage 
 import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
 import Starfield from '../Starfield';
 import { AssistantWords, hostChrome } from '../chat/Chat';
+import { MessageTextStill } from '../MessageSelectableText';
 import { plainInlineMarkdown } from '../../utils/plainInlineMarkdown';
 import { OPEN_WAIT_MS } from './useThreadFactDisplay';
 
@@ -40,7 +41,7 @@ function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string;
     item.mine && { backgroundColor: p.greenWash, borderColor: p.line }]}>
     {item.mine ? <Text style={[styles.text, { color: p.text }]}>{item.text}</Text>
       : <View accessible accessibilityLabel={spokenWords(localizeUtcInText(item.text, item.at))}>
-        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.words}><AssistantWords id={`saved-${rows.length - index}`} text={item.text} timestamp={item.at} chrome={chrome} /></View>
+        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.words}><MessageTextStill.Provider value><AssistantWords id={`saved-${rows.length - index}`} text={item.text} timestamp={item.at} chrome={chrome} /></MessageTextStill.Provider></View>
       </View>}
     {item.note || item.at ? <Text style={[styles.time, { color: p.muted }]}>{item.note ?? savedTime(item.at)}</Text> : null}
   </View>;
