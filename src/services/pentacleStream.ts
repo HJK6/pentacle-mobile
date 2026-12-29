@@ -2179,6 +2179,9 @@ function holdsSavedAnswer(e: SavedAnswer): boolean {
 }
 // The phone never deletes a saved text by itself. Kept here, it comes back as a failed row with its chat, also without the mark on disk.
 const keptTexts = new Set<string>();
+// A session list can arrive before removal reaches disk. Only this immutable
+// outbox entry has been retired, never a later entry with the same ID.
+const retiredTexts = new WeakSet<OutboxText>();
 function keepText(id: string) {
   keptTexts.add(id);
   if (!outboxStore.get(id)?.error) void outboxStore.update(id, e => withFailure(e, DELIVERY_UNCONFIRMED, id)).catch(() => undefined);
@@ -2251,7 +2254,10 @@ function setState(next: PhoneState, notify = true) {
         const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || e.kind === 'photo') && e.frame.request_id === row.request_id);
         if (saved?.kind === 'text' && chatGone) keepText(saved.id);
         // A photo or file stays saved as it is and goes out by itself when its chat is back.
-        else if (saved && (saved.kind === 'text' || saved.kind === 'photo' && !chatGone)) void outboxStore.remove(saved.id).catch(() => undefined);
+        else if (saved && (saved.kind === 'text' || saved.kind === 'photo' && !chatGone)) {
+          if (saved.kind === 'text') retiredTexts.add(saved);
+          void outboxStore.remove(saved.id).catch(() => undefined);
+        }
         const answer = savedAnswerOf(row);
         if (answer) void (chatGone ? giveUpSavedAnswer(answer) : outboxStore.remove(answer.id)).catch(() => undefined);
       }
@@ -9719,6 +9725,7 @@ function chatMissing(streamId: string): boolean {
   return !!state.hasHydrated && !state.sessions.some(session => session.stream_id === streamId);
 }
 function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): boolean {
+  if (e.kind === 'text' && retiredTexts.has(e)) return false;
   const id = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
   if (!id || state.optimisticSends?.[id]) return false;
   const kept = e.kind === 'text' && (keptTexts.has(e.id) || Boolean(e.error));
