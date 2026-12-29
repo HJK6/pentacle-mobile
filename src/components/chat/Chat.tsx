@@ -4446,7 +4446,7 @@ export const TranscriptRow = memo(function TranscriptRow({
                   ? <AnswerBubble answer={answer} />
                   : userTextBlocks(item).map(({ blockId, text, code }) => code
                     ? <View key={blockId} style={styles.codeBlock}>
-                        <PreformattedScrollBlock text={text} textStyle={styles.codeText} nativeSelection blockId={blockId} literal />
+                        <PreformattedScrollBlock text={text} textStyle={styles.codeText} nativeSelection blockId={blockId} literal inSentBubble />
                       </View>
                     : <MessageSelectableText key={blockId} shrinkToFit style={styles.userText} blockId={blockId} nodes={messageLinkNodes(text)}>{text}</MessageSelectableText>)}
               </MessageSelectionOrder.Provider>
@@ -7823,7 +7823,7 @@ function parsePipeTableRow(line: string) {
   return { cells, isSeparator };
 }
 
-export function PreformattedScrollBlock({ text, textStyle, nativeSelection = false, blockId, literal = false }: { literal?: boolean; text: string; textStyle: any; nativeSelection?: boolean; blockId?: string }) {
+export function PreformattedScrollBlock({ text, textStyle, nativeSelection = false, blockId, literal = false, inSentBubble = false }: { literal?: boolean; text: string; textStyle: any; nativeSelection?: boolean; blockId?: string; inSentBubble?: boolean }) {
   const normalizedText = literal ? text : normalizePipeTable(String(text || ''));
   const lines = normalizedText.split('\n');
   const contentWidth = Math.max(
@@ -7837,6 +7837,8 @@ export function PreformattedScrollBlock({ text, textStyle, nativeSelection = fal
       nestedScrollEnabled
       directionalLockEnabled={false}
       keyboardShouldPersistTaps="always"
+      // The default scroll growth inflates a sent bubble beyond its measured content.
+      style={inSentBubble ? { flexGrow: 0 } : undefined}
       contentContainerStyle={styles.preformattedContent}
     >
       <View style={[styles.preformattedLines, { width: contentWidth }]}>

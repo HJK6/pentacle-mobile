@@ -2,7 +2,7 @@
 // and the plain text a copy of an extended selection gives.
 import React from 'react';
 import { render } from '@testing-library/react-native';
-import { Platform, Text, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { buildPentacleQuestionAnswerText, interpretPentacleEvent, type PentacleEvent } from 'pentacle-chat-core';
 
 import { rowSelectionBlocks, TranscriptRow, transcriptRowKind, transcriptSelectionRows } from '../app/pentacle/session/[streamId]';
@@ -42,6 +42,16 @@ const ANSWER = buildPentacleQuestionAnswerText({
 });
 
 describe('rowSelectionBlocks equals the mounted native text views', () => {
+  const fence = ['```', 'sort jars --by colour', '```'].join('\n');
+  test.each([fence, 'Please run this:\n\n' + fence + '\n\nThen tell me how it went.'])(
+    'sent code scrolls sideways without growing the bubble vertically (%#)', text => {
+      const view = render(<TranscriptRow item={user(text)} chrome={chrome} />);
+      const scroll = view.UNSAFE_getByType(ScrollView);
+      expect(scroll.props.horizontal).toBe(true);
+      expect(StyleSheet.flatten(scroll.props.style)?.flexGrow).toBe(0);
+    },
+  );
+
   test.each(['ASSIST', 'USER'])('%s retains fenced code in its own selectable block', kind => {
     const code = '  <b>literal</b>\n\n  Working (3s)\n| a | b |\n|---|---|\n| longer | value |';
     const text = ['Sample', '```html', code, '```', 'End'].join('\n');
