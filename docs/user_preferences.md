@@ -14,9 +14,9 @@ export type UserPreferences = {
 };
 ```
 
-Both boolean values default to `false`. Tool rows stay hidden until the user opts in;
-turn-duration divider rows remain a render-layer choice and do not disappear
-from reducer state or turn-end detection.
+`showTurnDuration` defaults to `true` and `showToolActions` defaults to `false`.
+A saved boolean takes precedence for each setting. Hiding completed turn times
+leaves reducer state and turn-end detection unchanged.
 
 `theme` is a registry theme name (`constants/themes`), default `cosmic`; an
 unknown stored name reads as `cosmic`. The active theme changes before

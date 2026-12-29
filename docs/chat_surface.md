@@ -149,9 +149,8 @@ transcript-ready animation gate controls only list visibility.
 
 ## Preferences
 
-`showToolActions` and `showTurnDuration` default to false and use the ordinary
-preference store described in `docs/user_preferences.md`. Hydration does not
-block layout. The Settings screen exposes both switches.
+Completed turn times are visible by default. Tool actions are hidden by default.
+Both switches in Settings use the [preference store](user_preferences.md).
 
 ## Working indicator
 

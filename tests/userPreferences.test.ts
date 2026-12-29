@@ -33,7 +33,7 @@ test('returns the default before async hydration resolves', async () => {
   }));
 
   expect(getUserPreference('showToolActions')).toBe(false);
-  expect(getUserPreference('showTurnDuration')).toBe(false);
+  expect(getUserPreference('showTurnDuration')).toBe(true);
   expect(__getUserPreferencesHydratedForTests()).toBe(false);
 
   resolveGetItem(JSON.stringify({ showToolActions: true }));
@@ -59,7 +59,7 @@ test('persists preference updates to AsyncStorage', async () => {
 
   expect(mockAsyncStorage.setItem).toHaveBeenCalledWith(
     USER_PREFERENCES_STORAGE_KEY,
-    JSON.stringify({ showToolActions: true, showTurnDuration: false, theme: 'cosmic' }),
+    JSON.stringify({ showToolActions: true, showTurnDuration: true, theme: 'cosmic' }),
   );
 });
 
@@ -91,27 +91,21 @@ test('useUserPreference reads and updates the selected key', async () => {
   expect(result.current[0]).toBe(false);
   expect(mockAsyncStorage.setItem).toHaveBeenLastCalledWith(
     USER_PREFERENCES_STORAGE_KEY,
-    JSON.stringify({ showToolActions: false, showTurnDuration: false, theme: 'cosmic' }),
+    JSON.stringify({ showToolActions: false, showTurnDuration: true, theme: 'cosmic' }),
   );
 });
 
-test('hydrates showTurnDuration only from a boolean value', async () => {
-  mockAsyncStorage.getItem.mockResolvedValue(JSON.stringify({
-    showToolActions: true,
-    showTurnDuration: true,
-  }));
-
-  await waitFor(() => expect(getUserPreference('showTurnDuration')).toBe(true));
-
-  __resetUserPreferencesForTests();
-  mockAsyncStorage.getItem.mockResolvedValue(JSON.stringify({
-    showToolActions: true,
-    showTurnDuration: 'yes',
-  }));
-
-  expect(getUserPreference('showTurnDuration')).toBe(false);
+test.each([
+  [null, true],
+  [JSON.stringify({ showToolActions: true }), true],
+  [JSON.stringify({ showTurnDuration: 'yes' }), true],
+  [JSON.stringify({ showTurnDuration: false }), false],
+  [JSON.stringify({ showTurnDuration: true }), true],
+] as const)('restores completed turn time from %s', async (raw, expected) => {
+  mockAsyncStorage.getItem.mockResolvedValue(raw);
+  getUserPreference('showTurnDuration');
   await waitFor(() => expect(__getUserPreferencesHydratedForTests()).toBe(true));
-  expect(getUserPreference('showTurnDuration')).toBe(false);
+  expect(getUserPreference('showTurnDuration')).toBe(expected);
 });
 
 test('theme persists, restores and becomes the active theme before listeners run', async () => {
@@ -127,7 +121,7 @@ test('theme persists, restores and becomes the active theme before listeners run
     expect(seen).toEqual(['pref-test']);
     expect(mockAsyncStorage.setItem).toHaveBeenLastCalledWith(
       USER_PREFERENCES_STORAGE_KEY,
-      JSON.stringify({ showToolActions: false, showTurnDuration: false, theme: 'pref-test' }),
+      JSON.stringify({ showToolActions: false, showTurnDuration: true, theme: 'pref-test' }),
     );
     unsubscribe();
 
