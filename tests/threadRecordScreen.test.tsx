@@ -6376,7 +6376,7 @@ describe('ordinary desk thread reading and sending', () => {
       const draft = 'Will the larger size fit?';
       beforeEach(() => { storage.io.now = () => Date.now(); });
 
-      test.each(['absent', 'false'])('with the offer %s, Reply keeps the draft here and refuses to send', async flag => {
+      test.each(['absent', 'false'])('with the offer %s, Reply keeps the draft here, and what is sent stays on its failed row', async flag => {
         await mountLinkedHome(mode, [thread_id], false, undefined,
           flag === 'absent' ? {protected_home_v1:true} : {protected_home_v1:true, home_direct_reply_v1:false});
         fireEvent.changeText(input(), draft);
@@ -6388,9 +6388,11 @@ describe('ordinary desk thread reading and sending', () => {
         await sendReply(draft);
         expect([...frames('send'), ...frames(append), ...frames(legacy)]).toEqual([]);
         expect(afterTap).toBe(draft);
-        expect(input().props.value).toBe(draft);
+        expect(input().props.value).toBe('');
         expect(unavailable).toBe(true);
-        expect(ownRow()).toEqual([]);
+        expect(ownRow()).toEqual([expect.objectContaining({status:'failed', text:draft, reply_to_message_id:line})]);
+        expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+        expect(screen.getAllByText(draft)).toHaveLength(1);
       });
 
       test('Cancel after a refused tap leaves an ordinary draft in the assistant chat', async () => {
@@ -7648,6 +7650,33 @@ describe('ordinary desk thread reading and sending', () => {
     fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
     await waitFor(() => expect(input().props.editable).toBe(true));
     expect(input().props.value).toBe('');
+  });
+
+  test.each(['saved','registered'] as const)('Send takes the words under a %s label that is no longer valid, and their row has Retry', async mode => {
+    await mountLinkedHome(mode);
+    const sessions = stream.getPentacleStreamState().sessions;
+    fireEvent.changeText(input(), 'Home draft');
+    fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+    await screen.findByText('Reply in ' + planner);
+    fireEvent.changeText(input(), 'For the thread');
+    await tick(150);
+    // A new connection ends the label. Its words are still in the box.
+    await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+    socket = ThreadSocket.instances.at(-1)!;
+    await act(async () => { greet(socket); socket.message({type:'snapshot', sessions, events:[]}); });
+    await tick(800);
+    expect(screen.getByText('Thread changed. Choose the thread again.')).toBeTruthy();
+    expect(input().props.value).toBe('For the thread');
+    expect(sendButton()).toBeEnabled();
+    fireEvent.press(sendButton());
+    await tick(300);
+    expect([...frames('send'), ...frames(append)]).toEqual([]);
+    expect(input().props.value).toBe('Home draft');
+    expect(screen.getAllByText('For the thread')).toHaveLength(1);
+    fireEvent.press(screen.getByLabelText('Retry sending'));
+    await tick(800);
+    expect([...frames('send'), ...frames(append)].map(frame => frame.text ?? frame.input)).toEqual(['For the thread']);
+    expect(input().props.value).toBe('Home draft');
   });
 
   test.each(['saved','registered'] as const)('Assistant never sends a %s reply to Home on denial', async mode => {

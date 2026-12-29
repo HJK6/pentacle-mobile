@@ -228,7 +228,8 @@ each new connection. The later messages of that chat wait behind it until it is 
 or has ended, for at most ten seconds, so the order of the taps stays. In a thread without a chat of its own `heldThreadSends` does the
 same in the order of the taps, also after the person has left the thread. After a
 restart such a message waits for Retry there. A reply addressed from another chat
-waits for Retry when its thread cannot be read. A saved photo goes on with the next
+waits for Retry when its thread cannot be read. Under a label that is no longer valid
+Send still takes the words: the label closes and their row has Retry. A saved photo goes on with the next
 connection.
 
 If another agent takes over, the thread still shows the unresolved text.

@@ -3325,6 +3325,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     if (typed) {
       onAdmitted();
       if (address.target) address.started(optimisticId);
+      // A label that is no longer valid has nothing else to do here.
+      if (address.target && !address.valid) address.taken(optimisticId);
     }
     if (!address.target) isWorkingRef.current = true;
     const trace = {stream_id: streamId, optimistic_id: optimisticId, attachment_count: optimisticRowAttachments?.length ?? 0};
@@ -3863,8 +3865,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           threadVoiceDestination: address.record && address.target ? {threadId:address.target.id} : undefined,
           voiceSurfaceId: address.target ? undefined : voiceSurfaceId,
           voiceOriginLabel: address.target?.title ?? title, host: hostTitle, conversationVisible,
-          disabled: !!(address.target || address.replyTo) && !address.valid,
-          submissionDisabled: address.target ? !address.valid : !sessionSendEligible || !!address.replyTo && !address.valid,
+          disabled: false, locked: !!(address.target || address.replyTo) && !address.valid,
+          submissionDisabled: !address.target && !sessionSendEligible,
           refocusToken: 0, onFocus: handleComposerFocus,
           onSend: handleComposerSend, onError: presentSendError,
           onRecording: address.recording, secondTap: address.secondTap, replyTo: address.replyTo,
@@ -6489,6 +6491,7 @@ export function ComposerBar({
   chrome,
   disabled,
   submissionDisabled = false,
+  locked = false,
   dismissToken,
   refocusToken,
   onFocus,
@@ -6509,6 +6512,8 @@ export function ComposerBar({
   host: string;
   chrome: HostChrome;
   disabled: boolean;
+  /** The reply label in the box is no longer valid: its words can only be sent, and their row then has Retry. */
+  locked?: boolean;
   submissionDisabled?: boolean;
   dismissToken: number;
   refocusToken: number;
@@ -6543,7 +6548,7 @@ export function ComposerBar({
   const [voiceBusy, setVoiceBusy] = useState(false);
   const voiceBusyRef = useRef(false);
   useEffect(() => voiceRecorder.subscribe(setRecording), []);
-  const mediaEnabled = (!record || mediaDraft?.enabled) && focused && !disabled && !submissionDisabled;
+  const mediaEnabled = (!record || mediaDraft?.enabled) && focused && !disabled && !locked && !submissionDisabled;
   const voiceHidesComposer = voiceBarOccupies || !!recording;
   const voiceBarDocked = voiceBarVisible && !voiceHidesComposer;
   const [uploading, setUploading] = useState(false);
@@ -6706,7 +6711,7 @@ export function ComposerBar({
   const micDisabled = mediaBusy || voiceHidesComposer || !voiceDestinationId || !mediaEnabled || (!!record && hasPhotos)
     || stagedAttachments.some(isDocumentAsset);
   // A chat takes a message at any time. Its row says Sending until the connection and the agent are there.
-  const sendInactive = (!composer.trim() && !hasPhotos) || disabled || voiceHidesComposer || mediaBusy
+  const sendInactive = (!composer.trim() && !hasPhotos) || disabled || (locked && requiresMedia) || voiceHidesComposer || mediaBusy
     || (!!record && (submissionDisabled || (!mediaEnabled && requiresMedia)));
   const handleSend = async () => {
     if (sendInactive || voiceBusyRef.current || inputEpoch !== inputEpochRef.current || secondTap?.()) return;
@@ -6856,7 +6861,7 @@ export function ComposerBar({
           multiline
           textAlignVertical="center"
           keyboardAppearance={getActiveTheme().scheme}
-          editable={!disabled && !voiceHidesComposer}
+          editable={!disabled && !locked && !voiceHidesComposer}
           returnKeyType="default"
           blurOnSubmit={false}
           onFocus={() => {
