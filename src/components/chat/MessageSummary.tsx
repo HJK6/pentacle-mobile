@@ -85,7 +85,12 @@ export function useSummaryScroll(list: RefObject<List | null>, offset: MutableRe
         else onResize?.();
       },
       onScroll: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-      emit: () => listeners.forEach(listener => listener()),
+      emit: () => {
+        listeners.forEach(listener => listener());
+        // Native anchoring can report an arrival's offset after the row layout.
+        // Recheck the held top with that offset, unless we still need more room.
+        if (size.current.target === null) onResize?.();
+      },
       cover: (height: number) => {
         if (height === covered) return;
         covered = height;
