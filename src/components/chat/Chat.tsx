@@ -13,7 +13,7 @@ import { useThreadReply } from './useThreadReply';
 import { DeliveryControls, PriorChatTexts, type Delivery } from './Delivery';
 import { isLinkedMessage, useLinkedHistory, type LinkedHistorySource } from '../threads/useLinkedHistory';
 import type { ThreadMessageView } from '../threads/ThreadBrowser';
-import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
+import { threadReceipts, threadEchoSent, threadHistorySent, threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 import { registeredDraftKey, isThreadVoiceRequestId, threadInputRowId, threadVoiceRequestId } from '../../services/threadSendProtocol';
 import type { VoiceTake } from '../../services/voiceDelivery';
 import { sourceIdentity, EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNavigation, type ChatMarker, type QuoteTarget, type ThreadSourceNavigation } from '../../../src/components/threads/threadSourceNavigation';
@@ -1118,7 +1118,7 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
     } else if (echoes.has(id) || (receipt.confirmed && covered?.has(id))) continue;
     (receipt.confirmed ? confirmed : provisional).push(receipt.row);
   }
-  if (upload?.requestId && !echoes.has(upload.requestId)) provisional.push(ledgerMessage(upload));
+  if (upload?.requestId && !echoes.has(upload.requestId)) provisional.push({ ...ledgerMessage(upload), receiptCaption: 'sending' });
   const retained = new Map<string, ThreadRow>();
   for (const take of takes) {
     const row: ThreadRow = voiceTakeRow(take);
@@ -2220,9 +2220,17 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const linked = useLinkedHistory(linkedSource, oldestNative, streamId);
   const linkedEntries = useMemo(() => mergeThreadTimelinePages(linked.pages)
     .filter(entry => isLinkedMessage(entry, streamId)), [linked.pages, streamId]);
-  const conversationFeed = useMemo<ChatFeed>(() => ({
-    ...feed, events: withPromiseReceipts(feed.events ?? [], threadBinding?.threadId, props.promiseReceipts), linkedEntries,
-  }), [feed, linkedEntries, threadBinding?.threadId, props.promiseReceipts]);
+  const threadSources = usePentacleStreamSelectorWhen(!!threadBinding && isFocused, state => {
+    if (!threadBinding || !state.sessions.some(item => item.stream_id === threadBinding.stream_id
+      && item.session_generation === threadBinding.generation)) return undefined;
+    return peekEventsForStream(state, threadBinding.stream_id);
+  }, Object.is);
+  const receipts = useMemo(() => threadSources && threadReceipts(threadSources), [threadSources]);
+  const conversationFeed = useMemo<ChatFeed>(() => {
+    const events = withPromiseReceipts(feed.events ?? [], threadBinding?.threadId, props.promiseReceipts);
+    return { ...feed, linkedEntries, events: !receipts?.size ? events : events.map(row =>
+      !row.receiptCaption && threadEchoSent(row, receipts) ? { ...row, receiptCaption: 'sent' as const } : row) };
+  }, [feed, linkedEntries, threadBinding?.threadId, props.promiseReceipts, receipts]);
   const voiceScope = voiceTransportSnapshot?.()?.scopeGeneration;
   const voiceKeys = useMemo(() => new Map<string, string>(), [streamId, voiceScope]);
   const transcriptData = useChatTranscript(conversationFeed, sourceNavigation?.exact, voiceKeys);
@@ -2231,11 +2239,6 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   // The native history can be empty while rows added from the thread show.
   // Receipts come with the thread, so they wait until that history has answered.
   const hasAddedRows = isFocused && transcriptData.some(row => row.linkedHome ? includeLinked : isLoadedEmpty && isPromiseReceipt(row));
-  const threadSources = usePentacleStreamSelectorWhen(!!sourceNavigation && !!threadBinding && isFocused, state => {
-    if (!sourceNavigation || !threadBinding || !state.sessions.some(item => item.stream_id === threadBinding.stream_id
-      && item.session_generation === threadBinding.generation)) return undefined;
-    return peekEventsForStream(state, threadBinding.stream_id);
-  }, Object.is);
   useEffect(() => {
     const correlationId = chatOpenCorrelationIdRef.current;
     const firstAuthoritative = transcriptData.find((item) => !String(item.id).startsWith('fallback:'));
@@ -4230,6 +4233,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   showTurnDuration = true,
   attachments,
   queuedWhileWorking = false,
+  waitingForConnection = false,
   onPressAttachment,
   onOpenDesign,
   onOpenDashboard,
@@ -4256,6 +4260,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   attachments?: RenderAttachment[];
   // Positive provider queue receipt, never inferred from a busy/origin hint.
   queuedWhileWorking?: boolean;
+  waitingForConnection?: boolean;
   onPressAttachment?: (uri: string, attachmentIndex: number) => void;
   onOpenDesign?: (target?: DesignTarget) => void;
   // A link to a catalog dashboard the app can open: its catalog id and target path.
@@ -4314,7 +4319,8 @@ export const TranscriptRow = memo(function TranscriptRow({
   // The service took a message it names, whatever the local receipt still says.
   const deskQueued = inputResult === 'queued';
   const sendAffordance = deskQueued ? 'queued'
-    : inputResult && (localAffordance === 'queued' || localAffordance === 'sending') ? 'sent' : localAffordance;
+    : inputResult && (localAffordance === 'queued' || localAffordance === 'sending') ? 'sent'
+    : waitingForConnection && localAffordance === 'sending' ? 'queued' : localAffordance;
   // The item carries no reason. The send itself does, and a new failure renders the item again.
   const droppedVideo = item.source === 'thread-timeline' && !item.optimisticId && hasChatVideo(item.attachments);
   const failedLabel = usePentacleStreamSelectorWhen(false, state => failedSendLabel(state.optimisticSends?.[item.optimisticId ?? '']));
@@ -4470,7 +4476,7 @@ export const TranscriptRow = memo(function TranscriptRow({
           <View style={styles.userSendStatusRow} testID="queued-message-row">
             <Text {...NON_SELECTABLE_TEXT} style={styles.queuedChevron}>❯</Text>
             <Text {...NON_SELECTABLE_TEXT} style={styles.queuedSentText}>Queued</Text>
-            {!deskQueued && item.optimisticId && onSendNow ? (
+            {!deskQueued && !waitingForConnection && item.optimisticId && onSendNow ? (
               <Pressable testID="queued-send-now" accessibilityRole="button" accessibilityLabel="Send now"
                 accessibilityState={{ disabled: !canSendNow }} disabled={!canSendNow} hitSlop={8}
                 onPress={() => onSendNow(item.optimisticId as string)}>
@@ -4510,12 +4516,7 @@ export const TranscriptRow = memo(function TranscriptRow({
         ) : null}
         {sendAffordance === 'none' && photoDiscardAllowed ? <PhotoDiscardControl optimisticId={item.optimisticId as string} ownLine={styles.userSendStatusRow} /> : null}
         {inputResult === 'failed' ? <SendFailedRow testID="user-input-failed" label="Could not get a reply" /> : null}
-        {isSentAffordance && inputResult !== 'failed' ? (
-          <View style={styles.userSendStatusRow} testID="user-send-sent">
-            <FontAwesome name="check" size={10} color={P.muted} />
-            <Text {...NON_SELECTABLE_TEXT} style={styles.queuedSentText}>Sent</Text>
-          </View>
-        ) : null}
+        {isSentAffordance && inputResult !== 'failed' ? <SentCaption /> : null}
       </Animated.View>
     );
   }
@@ -4707,6 +4708,13 @@ export const TranscriptRow = memo(function TranscriptRow({
     </Animated.View>
   );
 });
+
+export function SentCaption() {
+  return <View style={styles.userSendStatusRow} testID="user-send-sent">
+    <FontAwesome name="check" size={10} color={P.muted} />
+    <Text {...NON_SELECTABLE_TEXT} style={styles.queuedSentText}>Sent</Text>
+  </View>;
+}
 
 /** The box of the person's own message, in the live chat and in the saved one. */
 export function OwnBubble({ children, failed = false, summary = false }: { children: React.ReactNode; failed?: boolean; summary?: boolean }) {
@@ -5531,6 +5539,7 @@ function ledgerEvent(entry: ThreadTimelineEntry & {delivery?: string}, inline: S
     ...(!dashboardLink && accessible && kind === 'reply' && threadFilmMedia(entry)),
     // A summary needs his full words behind it, so a preview or missing source shows none.
     ...(accessible && kind === 'input' && { summary: decodeMessageSummary(entry.summary) })});
+  if (threadHistorySent(entry)) return { ...row, receiptCaption: 'sent' as const };
   return entry.delivery === 'not_delivered' && row.isUser && hasChatVideo(row.attachments)
     ? {...row, sendState: 'failed' as const} : row;
 }
@@ -5568,10 +5577,15 @@ function ledgerReceipts(turns: readonly ThreadTurn[], submitting?: Delivery['sou
     if (intent.protocol !== 'composite_v2' && state && state !== 'admitted' && state !== 'delivered') continue;
     const saved = threadTurnAccepted(turn);
     const time = new Date(createdAt);
-    receipts.push({confirmed:saved, row:ledgerMessage({kind:'input', id:inputKey(id), requestId:id, author:'You',
+    const row = ledgerMessage({kind:'input', id:inputKey(id), requestId:id, author:'You',
       text:intent.input, localIntent:true, ...threadMedia(intent),
-      ...(typed && !saved && submitting?.some(send => send.requestId === id) && {label:'Sending'}),
-      timestamp: !saved && Number.isFinite(time.getTime()) ? time.toISOString() : undefined})});
+      timestamp: !saved && Number.isFinite(time.getTime()) ? time.toISOString() : undefined});
+    // A saved record has reached the thread even while its answer is pending.
+    // A held send is queued only until transport starts. The voice player owns uploads.
+    const active = !intent.voice && submitting?.find(send => send.requestId === id);
+    if (saved && state !== 'dropped') row.receiptCaption = 'sent';
+    else if (active && !state && !turn.refusalCode) row.receiptCaption = active.held && !turn.transportStarted ? 'queued' : 'sending';
+    receipts.push({confirmed:saved, row});
   }
   return receipts;
 }
@@ -5900,6 +5914,11 @@ function ChatViewport({
     [inspecting, ready, sourceNavigation?.filings, transcriptData, dragEarlier]);
   const isOverdue = useOverdueRows(transcriptData, promises);
   const readOnly = inspecting || composer === null;
+  // A registered thread shares Chat's outbox. Only an undispatched local
+  // message is waiting offline. A lost connection cannot undo a send.
+  const registered = !!native?.threadBinding;
+  const offlineQueue = usePentacleStreamSelectorWhen(registered && isFocused,
+    state => registered && !state.connected ? state.optimisticSends : undefined);
   const renderTranscriptItem = useCallback(({ item, index }: { item: ThreadRow; index: number }) => (
     <ChatMessageRow readOnly={readOnly || !!item.linkedHome} expanded={harnessExpandedRowId === item.id}
       item={item} notice={isOverdue(item) ? OVERDUE : item.notice}
@@ -5914,6 +5933,8 @@ function ChatViewport({
       onCopy={copyFromChat}
       showTurnDuration={showTurnDuration}
       queuedWhileWorking={item.queuedWhileWorking === true}
+      waitingForConnection={!!item.optimisticId && offlineQueue?.[item.optimisticId]?.status === 'queued'
+        && offlineQueue[item.optimisticId].dispatched_at == null}
       onPressAttachment={(_uri, attachmentIndex) => openImageViewer(item.id, attachmentIndex)}
       onOpenDesign={openDesign}
       onOpenDashboard={openDashboard}
@@ -5929,7 +5950,7 @@ function ChatViewport({
       selectionRowPosition={transcriptData.length - 1 - index}
       onOpenDirectChildThread={openChild}
     />
-	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, openFiling, isOverdue, readOnly, confirmed]);
+	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, openFiling, isOverdue, readOnly, confirmed, offlineQueue]);
   // The inverted list ends just below the fixed header. Native accessibility
   // can still find a clipped button behind it. Keep its space while it is out
   // of reach so exposing the button cannot itself change the scroll offset.

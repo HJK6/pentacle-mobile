@@ -957,6 +957,18 @@ test('recovered first send survives lost thread ID and rollback without resubmit
   expect(screen.queryByLabelText('New thread')).toBeNull();
 });
 
+test.each(['saved', 'not_delivered', 'preview', 'mismatched'])('delivery label on a %s thread history row', async mode => {
+  const row = { ...wire.timeline.entries[1], full_text: mode !== 'preview',
+    ...(mode === 'mismatched' && { request_id: 'unrelated' }),
+    ...(mode === 'not_delivered' && { delivery: 'not_delivered' }) };
+  timeline = { ...wire.timeline, entries: [row], next_key: [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream] };
+  await open();
+  await screen.findByText(/Please follow up/);
+  expect(screen.queryAllByTestId('user-send-sent')).toHaveLength(mode === 'saved' ? 1 : 0);
+  expect(screen.queryByText('Queued')).toBeNull();
+});
+
+
 test('mounted composer saves without a lead through the opted-in socket and keeps the original text', async () => {
   await open();
   const input = 'One line\n  two';
@@ -966,7 +978,7 @@ test('mounted composer saves without a lead through the opted-in socket and keep
   const [entry] = mockStore.snapshot().threadIntents;
   expect(entry.intent.input).toBe(input);
   expect(frames(append)).toEqual([{ type: append, request_id: entry.intent.requestId, thread_id, input }]);
-  expect(screen.queryByText('Sent')).toBeNull();
+  expect(screen.getAllByTestId('user-send-sent')).toHaveLength(1);
   expect(composer().props.value).toBe('');
 });
 
@@ -1098,12 +1110,15 @@ describe('Send while the thread cannot be asked', () => {
     await lose();
     await pressed('First words');
     await pressed('Second words');
+    expect(screen.getAllByText('Queued')).toHaveLength(2);
+    expect(screen.queryByText('Sending')).toBeNull();
     fireEvent.changeText(composer(), 'Still writing');
     expect(sentInputs()).toEqual([]);
     const ids = mockStore.snapshot().threadIntents.map((entry: any) => entry.intent.requestId);
     await back();
     await waitFor(() => expect(sentInputs()).toEqual(['First words', 'Second words']));
     expect(frames(append).map(frame => frame.request_id)).toEqual(ids);
+    await waitFor(() => expect(screen.queryByText('Queued')).toBeNull());
     expect(composer().props.value).toBe('Still writing');
     await act(async () => { await jest.advanceTimersByTimeAsync(60_000); });
     expect(sentInputs()).toEqual(['First words', 'Second words']);
@@ -1302,19 +1317,19 @@ test('a complete pending scan confirms a lost receipt and history renders the or
   await waitFor(() => expect(frames(append)).toHaveLength(1));
   const { request_id } = frames(append)[0];
   page = () => ({ pending: [{ request_id, thread_id, state: 'saved', dispatch_id: 'confirmed' }], next_key: null });
-  const row = { ...wire.timeline.entries[1], request_id, text: 'From this device' };
+  const row = { ...wire.timeline.entries[1], subject_id: request_id, request_id, text: 'From this device' };
   timeline = { ...wire.timeline, entries: [row], next_key: [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream] };
   await restart();
   await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
   expect(screen.getAllByText('From this device')).toHaveLength(1);
-  expect(screen.queryByText('Sent')).toBeNull();
+  expect(screen.getAllByTestId('user-send-sent')).toHaveLength(1);
   expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ state: 'saved', dispatchId: 'confirmed' });
   expect(frames(append)).toHaveLength(0);
   page = () => ({ pending: [], next_key: null });
   lookup = { state: 'answered', dispatch_id: 'confirmed' };
   await refresh();
   await waitFor(() => expect(screen.queryByTestId('working-indicator-timer')).toBeNull());
-  expect(screen.queryByText('Sent')).toBeNull();
+  expect(screen.getAllByTestId('user-send-sent')).toHaveLength(1);
 });
 
 test('replacing a history cursor keeps the draft and shows a pending message once', async () => {
@@ -1499,6 +1514,7 @@ test('rapid independent sends keep their own receipt and match a cold second-dev
   send('Second');
   await waitFor(() => expect(frames(append)).toHaveLength(2));
   const [first, second] = frames(append);
+  expect(screen.getAllByText('Sending')).toHaveLength(2);
   expect(first.request_id).not.toBe(second.request_id);
   await act(async () => {
     socket.message({ type: append + '.ok', request_id: second.request_id, thread_id, state: 'answered', dispatch_id: 'second' });
@@ -1507,12 +1523,12 @@ test('rapid independent sends keep their own receipt and match a cold second-dev
   expect(screen.getAllByTestId('working-indicator-timer')).toHaveLength(1);
   expect(mockStore.snapshot().threadIntents.map((entry) => entry.state)).toEqual(['saved', 'answered']);
   storage = disk();
-  const row = { ...wire.timeline.entries[1], request_id: first.request_id, text: 'First' };
+  const row = { ...wire.timeline.entries[1], subject_id: first.request_id, request_id: first.request_id, text: 'First' };
   timeline = { ...wire.timeline, entries: [row], next_key: [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream] };
   page = () => ({ pending: [{ thread_id, request_id: first.request_id, dispatch_id: 'first', state: 'saved' }], next_key: null });
   await restart('123e4567-e89b-12d3-a456-426614174004');
   expect(screen.getAllByText('First')).toHaveLength(1);
-  expect(screen.queryByText('Sent')).toBeNull();
+  expect(screen.getAllByTestId('user-send-sent')).toHaveLength(1);
   expect(screen.getByTestId('working-indicator-timer')).toBeTruthy();
   expect(mockStore.snapshot().threadIntents).toHaveLength(0);
   expect(frames(append)).toHaveLength(0);
@@ -1958,7 +1974,7 @@ describe('thread media on the shared composer', () => {
       await waitFor(() => expect(mockStore.snapshot().threadIntents.at(-1)).toMatchObject({state:'saved', intent:{input:text}}));
     }
     expect(frames(append)).toHaveLength(2);
-    expect(screen.queryAllByText('Sent')).toHaveLength(0);
+    expect(screen.getAllByTestId('user-send-sent')).toHaveLength(2);
     expect(screen.getAllByText('First message')).toHaveLength(1);
     expect(screen.getAllByText('Second message')).toHaveLength(1);
   });
@@ -2526,6 +2542,7 @@ describe('thread media on the shared composer', () => {
     await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
     expect(frames(append)).toHaveLength(0);
     expect(images()).toHaveLength(1);
+    expect(screen.getByTestId('user-send-sending')).toBeTruthy();
     const {id, threadRequestId: request_id} = images()[0];
     expect(id).toBe('thread-input-' + request_id);
     expect(images()[0].attachments).toEqual([expect.objectContaining({uri: 'file:///example.jpg'})]);
@@ -4177,6 +4194,77 @@ describe('ordinary desk thread reading and sending', () => {
     await screen.findByText('Planner response');
     return {home, saved, session, stream_id, event, events};
   }
+
+  test('two registered sends wait offline as Queued and show Sending only after dispatch', async () => {
+    storage.io.now = () => Date.now();
+    const { session, events } = await mountJourney('registered');
+    await act(async () => socket.close());
+    await tick(1500);
+    for (const text of ['First blue box', 'Second blue box']) {
+      fireEvent.changeText(input(), text);
+      fireEvent.press(sendButton());
+      await tick(1500);
+      expect(screen.getByText(text)).toBeTruthy();
+    }
+    expect(frames('send')).toHaveLength(0);
+    expect(screen.queryAllByText('Queued')).toHaveLength(2);
+    expect(screen.queryByText('Sending')).toBeNull();
+    expect(screen.queryByLabelText('Send now')).toBeNull();
+    await act(async () => {
+      socket = ThreadSocket.instances.at(-1)!;
+      greet(socket);
+      socket.message({ type: 'snapshot', sessions: [session], events });
+    });
+    await tick(2000);
+    expect(frames('send')).toHaveLength(2);
+    expect(screen.queryAllByText('Sending')).toHaveLength(2);
+    expect(screen.queryByText('Queued')).toBeNull();
+    await act(async () => socket.close());
+    await tick(1500);
+    expect(screen.queryByText('Queued')).toBeNull();
+    expect(screen.queryByText('Sent')).toBeNull();
+  });
+
+  test('registered thread history does not certify an unmatched client echo', async () => {
+    const { event } = await mountJourney('registered');
+    const other = { ...event(4, 'Another client'), kind: 'USER', optimistic_id: 'other-client',
+      client_origin: true, request_id: 'other-send', receipt_id: 'other-receipt',
+      receipt_state: 'accepted', receipt_delivery: 'accepted' };
+    await act(async () => socket.message({ type: 'chat.event', event: other }));
+    await screen.findByText(other.text);
+    expect(screen.queryByTestId('user-send-sent')).toBeNull();
+  });
+
+  test('two registered sends keep their own receipts when echoed during the same visit', async () => {
+    storage.io.now = () => Date.now();
+    const { event, stream_id } = await mountJourney('registered');
+    for (const [i, text] of ['First blue box', 'Second blue box'].entries()) {
+      fireEvent.changeText(input(), text);
+      fireEvent.press(sendButton());
+      await tick(100);
+      const { optimistic_id, request_id } = frames('send')[i];
+      await act(async () => {
+        socket.message({type:'send.result', request_id, delivery:'landed', to_stream_id:stream_id});
+        socket.message({type:'chat.event', event:{...event(5+i,text), kind:'USER', optimistic_id, request_id,
+          receipt_id:'receipt-' + i, receipt_state:'accepted', receipt_delivery:'accepted'}});
+      });
+      await tick(100);
+      expect(screen.queryAllByTestId('user-send-sent').length).toBe(i + 1);
+    }
+  });
+
+  test.each([
+    ['accepted', 'accepted', 1], ['landed', 'landed', 1],
+    ['accepted', 'committed_pending_proof', 1], ['accepted', 'proof_unavailable', 1], ['accepted', 'unproved_after_deadline', 1],
+    ['not_landed', 'not_landed', 0], ['accepted', 'not_landed', 0], ['unknown', 'unknown', 0],
+  ] as const)('registered thread history uses the %s receipt with %s delivery', async (state, delivery, expected) => {
+    const { event } = await mountJourney('registered');
+    const own = { ...event(4, 'Confirmed from this phone'), kind: 'USER', optimistic_id: 'local-four',
+      request_id: 'send-four', receipt_id: 'receipt-four', receipt_state: state, receipt_delivery: delivery };
+    await act(async () => socket.message({ type: 'chat.event', event: own }));
+    await screen.findByText(own.text);
+    expect(screen.queryAllByTestId('user-send-sent').length).toBe(expected);
+  });
 
   const expectHistoryReads = (...cursors: (ThreadTimelineKey | null | undefined)[]) => {
     expect(historyFrames().map(({thread, full, after_key}) => [thread, full, after_key]))

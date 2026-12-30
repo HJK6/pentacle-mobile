@@ -8,6 +8,7 @@ import { ASSISTANT_STREAM_ID } from './assistantIdentity';
 import * as stream from './pentacleStream';
 import { threadChatCache } from './threadChatCache';
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, threadQualifiedLead, type ThreadLead, type ThreadOverview, type ThreadTimeline } from './threadLedger';
+import { threadReceipts, threadEchoSent, threadHistorySent } from './threadTurnPresentation';
 import { threadListCache } from './threadListCache';
 import { voiceScopeHash } from './voiceTakeStore';
 
@@ -35,7 +36,7 @@ const WRITE_EVERY = 30_000;
 const CLOCK_SLACK = 5 * 60_000;
 export const NOT_SAVED = 'Not saved on this phone.';
 
-export type SavedMessage = { readonly mine: boolean; readonly at?: string; readonly text: string;
+export type SavedMessage = { readonly mine: boolean; readonly sent?: true; readonly at?: string; readonly text: string;
   /** The short points the chat shows instead of a long message of the person. */ readonly points?: string;
   /** The thread an agent's message came from, as the live chat labels it. */ readonly origin?: { readonly threadId: string; readonly title: string; readonly colorKey?: string };
   /** The threads a message was sent to. */ readonly to?: readonly string[] };
@@ -133,7 +134,7 @@ const savedChat = (value: unknown, thread: boolean): value is SavedChat => recor
   && (thread ? plainId(value.thread) : value.thread === undefined)
   && (value.chat === undefined || Array.isArray(value.chat) && value.chat.length === 2 && value.chat.every(plainId))
   && Array.isArray(value.rows) && value.rows.length <= SAVED_MESSAGES
-  && value.rows.every(row => record(row) && typeof row.mine === 'boolean' && optional(row.at, 64) && words(row.text, SAVED_TEXT) && optional(row.points, SAVED_TEXT)
+  && value.rows.every(row => record(row) && typeof row.mine === 'boolean' && (row.sent === undefined || (row.mine && row.sent === true)) && optional(row.at, 64) && words(row.text, SAVED_TEXT) && optional(row.points, SAVED_TEXT)
     && (row.origin === undefined || record(row.origin) && plainId(row.origin.threadId) && words(row.origin.title, SAVED_LINE) && optional(row.origin.colorKey, 64))
     && (row.to === undefined || Array.isArray(row.to) && row.to.length <= SAVED_THREADS && row.to.every(plainId)));
 /** All or nothing: a file with one wrong part is damaged. */
@@ -184,7 +185,7 @@ function pageMessages(threadId: string, pages: readonly ThreadTimeline[]): Saved
     const own = entry.subject_stream.startsWith('thread:') ? entry.subject_stream === 'thread:' + threadId : entry.pointer.thread_id === threadId;
     const { text, full, sourceMissing } = threadEntryBody(entry);
     return own && kind !== 'activity' && !sourceMissing && text.trim() && !(kind === 'input' && parseNotificationAnswerNotice(text))
-      ? [{ mine: kind === 'input', at: when(entry.happened_at), text: messageWords(text, kind === 'input'), ...(kind === 'input' && full && shortPoints(text, decodeMessageSummary(entry.summary))) }] : [];
+      ? [{ mine: kind === 'input', ...(threadHistorySent(entry) && { sent: true as const }), at: when(entry.happened_at), text: messageWords(text, kind === 'input'), ...(kind === 'input' && full && shortPoints(text, decodeMessageSummary(entry.summary))) }] : [];
   }).slice(-SAVED_MESSAGES);
 }
 
@@ -209,7 +210,11 @@ function savedOrigin(origin: PentacleTranscriptItem['threadOrigin']): Pick<Saved
   return {};
 }
 function chatMessages(state: StreamState, streamId: string): SavedMessage[] {
-  return (selectSessionDetail(state, streamId, { visibleCount: SAVED_MESSAGES, includeDraft: false })?.transcriptItems ?? []).flatMap(row => savedRow(row) ?? []);
+  const receipts = streamId !== ASSISTANT_STREAM_ID && threadReceipts(peekEventsForStream(state, streamId));
+  return (selectSessionDetail(state, streamId, { visibleCount: SAVED_MESSAGES, includeDraft: false })?.transcriptItems ?? []).flatMap(row => {
+    const copy = savedRow(row);
+    return copy && receipts && threadEchoSent(row, receipts) ? { ...copy, sent: true as const } : copy ?? [];
+  });
 }
 
 const bindingOf = (chat?: ThreadLead | null) => chat ? [chat.stream_id, chat.generation] as const : undefined;

@@ -734,7 +734,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       : !transport.authNeeded ? <ActivityIndicator accessibilityLabel="Loading threads" style={{ flex: 1 }} /> : null}</View>;
   if (!error && !listFailed && launch && launch.id === entryId && selected !== launch.id && !listCurrent)
     return <ActivityIndicator accessibilityLabel="Opening thread" style={{flex: 1}} />;
-  const underway = heldSends.length ? [...submitting, ...heldSends] : submitting;
+  const underway = heldSends.length ? [...submitting, ...heldSends.map(send => ({ ...send, held: true }))] : submitting;
   const recoverable = binding?.isCurrent() ? intents.filter(entry => !isThreadVoiceRequestId(entry.intent.requestId) && active.has(entry) && !threadTurnAccepted(entry)
     && !underway.some(send => send.requestId === entry.intent.requestId)) : [];
   const linked = showRef.current?.show.linked_from;

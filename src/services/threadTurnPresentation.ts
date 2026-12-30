@@ -1,4 +1,5 @@
-import { threadRecordPresentation } from 'pentacle-chat-core';
+import { threadRecordPresentation, type PentacleEvent, type PentacleTranscriptItem } from 'pentacle-chat-core';
+import type { ThreadTimelineEntry } from './threadLedger';
 import type { PendingRecord } from './threadSendCoordinator';
 import type { ThreadIntentEntry } from './outboxStore';
 
@@ -66,4 +67,40 @@ export function threadIntentDetail(entry: ThreadTurn, title: string): string {
   if (entry.refusalCode) return 'Request declined';
   if (!entry.transportStarted) return 'Saved on this device';
   return entry.state === 'failed_after_delivery' ? 'No reply received' : entry.state === 'not_delivered' ? `Original message · ${title}` : '';
+}
+
+/** Only a full, durable input in the thread can take over a receipt from the outbox. */
+export function threadHistorySent(entry: ThreadTimelineEntry): boolean {
+  return entry.subject_kind === 'operator_message' && entry.entry_kind === 'operator_message'
+    && entry.subject_stream.startsWith('thread:') && !!entry.request_id && entry.request_id === entry.subject_id
+    && entry.full_text === true
+    && !entry.source_missing && typeof entry.text === 'string' && entry.delivery === undefined;
+}
+
+/** A native thread can reopen after its local sends have retired. The service
+ * stamps the receipt on the USER event. Its message id need not be the phone id. */
+export function threadReceipts(events: readonly PentacleEvent[]) {
+  const confirmed = new Map<number, string>();
+  for (const event of events) {
+    if (event.kind !== 'USER' || !event.optimistic_id || !event.request_id || !event.receipt_id) continue;
+    if (event.client_origin && !event.receiptDirectMatch) continue;
+    const seq = event.correlatedDaemonSeq ?? event.daemon_seq;
+    if (!Number.isSafeInteger(seq) || seq <= 0) continue;
+    const receipt = event as PentacleEvent & { receipt_state?: unknown; receipt_delivery?: unknown };
+    const states = [receipt.receipt_state, event.raw?.receipt_state].filter(value => value != null);
+    const deliveries = [receipt.receipt_delivery, event.raw?.receipt_delivery].filter(value => value != null);
+    // Like Chat, count an accepted write even if proof of submission to the
+    // agent is still pending. A refusal in either projection wins.
+    if (!states.length || !states.every(value => value === 'landed' || value === 'accepted')) continue;
+    if (deliveries.every(value => value === 'landed' || value === 'accepted'
+      || value === 'committed_pending_proof' || value === 'proof_unavailable' || value === 'unproved_after_deadline')) confirmed.set(seq, event.optimistic_id);
+  }
+  return confirmed;
+}
+
+export function threadEchoSent(row: PentacleTranscriptItem, receipts: ReadonlyMap<number, string>): boolean {
+  const seq = row.correlatedDaemonSeq ?? row.daemonSeq;
+  return row.isUser && row.kind === 'USER' && !!row.optimisticId && seq != null && receipts.get(seq) === row.optimisticId
+    && !row.pending && !row.sendState && !row.inputResult && !row.queuedWhileWorking
+    && (!row.receiptCaption || row.receiptCaption === 'sent');
 }

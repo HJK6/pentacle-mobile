@@ -154,6 +154,46 @@ test('a long message of the person shows its short points in the saved chat, as 
   expect(savedWords()).not.toContain('Please look at');
 });
 
+test('two echoed messages retain Sent across a restart', async () => {
+  app.end();
+  app = await open([homeSession(), agent()], [said(1, 'Ready')]);
+  await app.listed([row(a, { title: 'Agent thread' })]);
+  app.saved.hold(a, { chat: { stream_id: 'hosta:lead', generation: 'one' } });
+  for (const [i, text] of ['First blue box', 'Second blue box'].entries()) {
+    const sent = app.stream.sendPentacleMessage({ streamId: 'hosta:lead', text });
+    await flush();
+    const { request_id, optimistic_id } = app.socket.frames('send').at(-1)!;
+    app.socket.message({type:'send.result', request_id, delivery:'landed', to_stream_id:'hosta:lead'});
+    app.socket.message({type:'chat.event', event:said(2+i, text, {kind:'USER', optimistic_id, request_id,
+      receipt_id:'receipt-'+i, receipt_state:'accepted', receipt_delivery:'accepted'})});
+    await flush();
+    await sent;
+  }
+  app.turn('background');
+  await flush();
+  app.end();
+  phone.state = 'active';
+  app = await open();
+  await show('threads');
+  await step(() => fireEvent.press(screen.getByText('Agent thread')));
+  const saved = within(screen.getByTestId('saved-chat'));
+  expect(saved.getByText('First blue box')).toBeTruthy();
+  expect(saved.getByText('Second blue box')).toBeTruthy();
+  expect(saved.queryAllByText('Sent').length).toBe(2);
+});
+
+test.each(['agent', 'record'])('saved %s thread shows a confirmed message as sent on the first frame', async mode => {
+  await again([said(1, 'Blue box', { kind: 'USER', optimistic_id: 'mine', request_id: 'send-first', receipt_id: 'first', receipt_state: 'accepted', receipt_delivery: 'accepted' })], () => {
+    if (mode === 'agent') app.saved.hold(a, { chat: { stream_id: 'hosta:lead', generation: 'one' } });
+    else app.saved.hold(b, { pages: [page(entry(b, 'Blue box', { request_id: 'mine', subject_id: 'mine' }))] });
+  });
+  await show('threads');
+  await step(() => fireEvent.press(screen.getByText(mode === 'agent' ? 'Agent thread' : 'Record thread')));
+  const saved = within(screen.getByTestId('saved-chat'));
+  expect(saved.getByText('Blue box')).toBeTruthy();
+  expect(saved.getByText('Sent')).toBeTruthy();
+});
+
 test('the points of a long message are saved in a thread without an agent, too', async () => {
   await again([], () => app.saved.hold(b, { pages: [page(entry(b, OWN, { summary: POINTS }))] }));
   await show('threads');

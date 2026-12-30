@@ -9,7 +9,7 @@ import { selectStreamEventsLoadState, usePentacleStreamSelectorWhen } from '../.
 import { confirmedRow, savedThreads, useSavedChat, type SavedChat as Saved, type SavedMessage } from '../../services/savedThreads';
 import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
 import Starfield from '../Starfield';
-import { answerClock, AssistantWords, hostChrome, movesSideways, SavedOwnRow, OwnWords, RowTimestamp } from '../chat/Chat';
+import { answerClock, AssistantWords, hostChrome, movesSideways, SavedOwnRow, OwnWords, RowTimestamp, SentCaption } from '../chat/Chat';
 import { OriginContext, ThreadOriginRow, type ThreadLabel } from '../chat/ThreadOriginRow';
 import { MessageTextStill } from '../MessageSelectableText';
 import { plainInlineMarkdown } from '../../utils/plainInlineMarkdown';
@@ -65,6 +65,7 @@ function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string;
     return <View testID="saved-message" pointerEvents={!item.points && movesSideways(item.text, item.mine) ? 'box-none' : 'none'} style={styles.row}>
       <RowTimestamp label={label} />
       <View testID="saved-words">{origin ? <ThreadOriginRow origin={origin}>{words}</ThreadOriginRow> : words}</View>
+      {item.sent && <View style={styles.sent}><SentCaption /></View>}
       {item.note ? <Text style={[styles.note, { color: p.muted }]}>{item.note}</Text> : null}
     </View>;
   };
@@ -125,5 +126,6 @@ const styles = StyleSheet.create({
   list: { paddingHorizontal: SCREEN_PAD, paddingTop: 14, paddingBottom: 10, gap: 16 },
   row: { alignSelf: 'stretch' },
   words: { gap: 6 },
+  sent: { alignItems: 'flex-end' },
   note: { fontFamily: Fonts.rajdhani.medium, fontSize: 12, alignSelf: 'flex-end', marginTop: 4 },
 });
