@@ -417,9 +417,15 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
     show({ ...base(), list: { at: confirmed || !saved?.list ? now() : saved.list.at, filtered: kept.filtered, rows } });
     arm();
   }
-  /** Whether the service has given the history of this chat on this connection. Before that a few late rows can be there alone. */
-  const complete = (state: StreamState, streamId: string) => deniedOn.get(streamId) !== transport?.socketGeneration
-    && stream.selectStreamEventsLoadState(state, streamId).currentGenerationComplete;
+  /**
+   * Whether the service has given the history of this chat on this connection, for its screen or as the newest part that
+   * the open chat reads on each connection. Before that a few late rows can be there alone.
+   */
+  const complete = (state: StreamState, streamId: string) => {
+    const newest = state.eventBucketsByStream?.[streamId]?.coverageByWindow?.['current-tail'];
+    return deniedOn.get(streamId) !== transport?.socketGeneration && (stream.selectStreamEventsLoadState(state, streamId).currentGenerationComplete
+      || newest?.complete === true && newest.generation === transport?.socketGeneration);
+  };
   const given = (state: StreamState, [streamId, generation]: readonly [string, string]) => complete(state, streamId)
     && state.sessions.find(session => session.stream_id === streamId)?.session_generation === generation;
   // Also when nobody has opened the thread in this run.
