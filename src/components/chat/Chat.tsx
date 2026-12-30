@@ -6998,7 +6998,11 @@ export function ComposerBar({
           }}
           onPressIn={collapseMore}
         />
-        {!moreExpanded ? (
+        {picking ? (
+          <View testID="composer-picker-progress" accessibilityRole="progressbar" style={styles.plusButton}>
+            <Spinner size={18} />
+          </View>
+        ) : !moreExpanded ? (
           <Pressable
             testID="composer-plus-button"
             accessibilityLabel="More actions"

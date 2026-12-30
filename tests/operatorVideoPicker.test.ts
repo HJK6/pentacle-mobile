@@ -4,7 +4,7 @@ import { launchImageLibraryAsync } from 'expo-image-picker';
 
 jest.mock('expo-image-picker', () => ({
   launchImageLibraryAsync:jest.fn(), requestMediaLibraryPermissionsAsync:async () => ({granted:true}),
-  VideoExportPreset:{Passthrough:0},UIImagePickerPreferredAssetRepresentationMode:{Current:'current'},
+  VideoExportPreset:{Passthrough:0,H264_1920x1080:7},UIImagePickerPreferredAssetRepresentationMode:{Current:'current'},
 }));
 jest.mock('expo-file-system/legacy',()=>({EncodingType:{Base64:'base64'},readAsStringAsync:async(_:string,o:{position:number,length:number})=>mockSample.subarray(o.position,o.position+o.length).toString('base64'), getInfoAsync:async()=>({exists:true,size:mockLength})}));
 jest.mock('expo-image-manipulator',()=>({}));
@@ -16,12 +16,12 @@ const offer={scope:'account',socket:1,epoch:1,maxBytes:320000000,target:{kind:'t
 test('only an eligible library selection offers video and uses actual exported size',async()=>{
   choose([clip]);
   const selected=await pickImagesFromLibrary(5,offer);
-  expect(launchImageLibraryAsync).toHaveBeenCalledWith(expect.objectContaining({mediaTypes:['images','videos'],videoExportPreset:0}));
+  expect(launchImageLibraryAsync).toHaveBeenCalledWith(expect.objectContaining({mediaTypes:['images','videos'],videoExportPreset:7,preferredAssetRepresentationMode:'current'}));
   expect(selected[0].video).toEqual({offer,uri:clip.uri,file:{bytes:mockLength,name:'pick.mov',durationMs:24500}});
   await expect(uploadStagedAttachments(selected)).rejects.toThrow('one video');
   choose([clip]);
-  mockLength=311000001;
-  await expect(pickImagesFromLibrary(5,{...offer,maxBytes:200000000})).rejects.toThrow('This video is 312 MB. A video can be up to 200 MB.');
+  mockLength=200000001;
+  await expect(pickImagesFromLibrary(5,{...offer,maxBytes:200000000})).rejects.toThrow('This video is 201 MB. A video can be up to 200 MB.');
   choose([clip]);
   await expect(pickImagesFromLibrary(5)).rejects.toThrow();
   expect(launchImageLibraryAsync).toHaveBeenLastCalledWith(expect.objectContaining({mediaTypes:['images']}));
@@ -40,12 +40,12 @@ function box(name:string,...body:Buffer[]) {
   header.writeUInt32BE(8+body.reduce((total,b)=>total+b.length,0));
   return Buffer.concat([header,...body]);
 }
-function example(video:string,audio?:string) {
+function example(video:string,...audio:string[]) {
   const track=(handler:string,codec:string)=>box('trak',box('mdia',
     box('hdlr',Buffer.alloc(8),Buffer.from(handler)),box('minf',box('stbl',
       box('stsd',Buffer.from([0,0,0,0,0,0,0,1]),box(codec))))));
   return Buffer.concat([box('ftyp',Buffer.from('isom')), box('mdat',Buffer.alloc(16384)),
-    box('moov',track('vide',video),...audio?[track('soun',audio)]:[])]);
+    box('moov',track('vide',video),...audio.map(codec=>track('soun',codec)))]);
 }
 let mockSample=example('avc1','mp4a');
 let mockLength=mockSample.length;
@@ -53,9 +53,28 @@ test('a renamed movie with an unsupported picture or sound track fails before up
   for (const sample of [example('vp09'),example('avc1','ac-3'),Buffer.alloc(64)]) {
     mockSample=sample; mockLength=sample.length;
     choose([clip]);
-    await expect(pickImagesFromLibrary(5,offer)).rejects.toThrow('Send it as MP4.');
+    await expect(pickImagesFromLibrary(5,offer)).rejects.toThrow('This video cannot be played in chat. Try another video.');
   }
   mockSample=example('hvc1'); mockLength=mockSample.length;
   choose([clip]);
   await expect(pickImagesFromLibrary(5,offer)).resolves.toHaveLength(1);
+});
+
+test.each([['mp4a'], ['apac','mp4a'], ['mp4a','apac']])('accepts an exported MP4 with stereo AAC and optional spatial audio (%s)',async(...audio)=>{
+  mockSample=example('avc1',...audio);
+  mockLength=mockSample.length;
+  const exported={...clip,uri:'file:///cache/export.mp4',fileName:'camera.mp4',mimeType:'video/mp4',fileSize:300000000};
+  choose([exported]);
+  const [picked]=await pickImagesFromLibrary(5,{...offer,maxBytes:200000000});
+  expect(picked.video).toEqual({offer:{...offer,maxBytes:200000000},uri:exported.uri,
+    file:{name:'camera.mp4',bytes:mockLength,durationMs:24500}});
+});
+
+test('spatial audio alone is refused, as is an incompatible export',async()=>{
+  mockSample=example('avc1','apac');
+  mockLength=mockSample.length;
+  choose([clip]);
+  await expect(pickImagesFromLibrary(5,offer)).rejects.toThrow('Try another video.');
+  (launchImageLibraryAsync as jest.Mock).mockRejectedValueOnce({code:'ERR_FAILED_TO_TRANSCODE_VIDEO'});
+  await expect(pickImagesFromLibrary(5,offer)).rejects.toThrow('Try another video.');
 });

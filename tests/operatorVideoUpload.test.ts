@@ -10,7 +10,7 @@ test('size is measured on disk before upload with decimal units and server limit
   expect(() => checkedVideo(picker, 311000001, 200000000)).toThrow('This video is 312 MB. A video can be up to 200 MB.');
   expect(() => checkedVideo(picker, 1000001, 1000000)).toThrow('This video is 2 MB. A video can be up to 1 MB.');
   for (const bad of [{type:'image'}, {fileName:'a.avi'}, {mimeType:'video/webm'}, {uri:'https://invalid.example/a.mov'}])
-    expect(() => checkedVideo({...picker,...bad}, 12, 12)).toThrow('Send it as MP4.');
+    expect(() => checkedVideo({...picker,...bad}, 12, 12)).toThrow('This video cannot be played in chat. Try another video.');
   expect(() => checkedVideo(picker, 0, 12)).toThrow();
 });
 

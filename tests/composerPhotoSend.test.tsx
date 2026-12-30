@@ -1047,3 +1047,31 @@ test('a single library video takes its caption on Send and leaves the next edit 
     expect(attachmentUpload.uploadStagedAttachments).not.toHaveBeenCalled();
   } finally { send.mockRestore(); current.mockRestore(); available.mockRestore(); }
 });
+test.each(['cancel','fail'])('library export shows progress and keeps the exact caption on %s', async outcome => {
+  const caption='  Cafe\u0301  ';
+  const worker=require('../src/services/operatorVideoSend');
+  const available=jest.spyOn(worker,'videoOffer').mockResolvedValue({maxBytes:200000000});
+  const alert=jest.spyOn(require('react-native').Alert,'alert').mockImplementation(()=>undefined);
+  let finish!: () => void;
+  imageCapture.pickImagesFromLibrary.mockImplementationOnce(() => new Promise((resolve,reject) => {
+    finish=() => outcome==='cancel' ? resolve([]) : reject(new imageCapture.ImageFileRefusedError('This video cannot be played in chat. Try another video.'));
+  }));
+  try {
+    render(<SessionScreen />);
+    fireEvent.changeText(screen.getByTestId('composer-input'),caption);
+    await stagePhotosViaLibrary();
+    expect(screen.getByTestId('composer-picker-progress')).toBeTruthy();
+    const send=screen.getByTestId('composer-send-button');
+    expect(send.props.accessibilityState.disabled).toBe(true);
+    fireEvent.press(send);
+    fireEvent.press(send);
+    await act(async () => finish());
+    expect(screen.queryByTestId('composer-picker-progress')).toBeNull();
+    expect(screen.getByTestId('composer-input').props.value).toBe(caption);
+    expect(screen.getByTestId('composer-send-button').props.accessibilityState.disabled).toBe(false);
+    expect(mockActions.sendTurn).not.toHaveBeenCalled();
+    expect(attachmentUpload.uploadStagedAttachments).not.toHaveBeenCalled();
+    if (outcome==='cancel') expect(alert).not.toHaveBeenCalled();
+    else expect(alert).toHaveBeenCalledWith('Pentacle','This video cannot be played in chat. Try another video.');
+  } finally { available.mockRestore(); alert.mockRestore(); }
+});

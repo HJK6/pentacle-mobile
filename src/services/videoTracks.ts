@@ -34,7 +34,7 @@ export async function checkVideoTracks(uri:string, size:number) {
   }
   const child = async (box:Box,type:string) => (await children(box)).find(b=>b.type===type) ?? fail();
   const movie=await child({start:0,end:size,type:'file'},'moov');
-  let picture=false;
+  let picture=false, sound=false, aac=false;
   for (const track of (await children(movie)).filter(b=>b.type==='trak')) {
     const media=await child(track,'mdia');
     const handler=await child(media,'hdlr');
@@ -44,9 +44,16 @@ export async function checkVideoTracks(uri:string, size:number) {
     const descriptions=await child(table,'stsd');
     const count=(await read(descriptions.start+4,4,descriptions.end)).getUint32(0);
     const samples=await children(descriptions,8);
-    const allowed=kind==='vide' ? ['avc1','avc3','hvc1','hev1'] : ['mp4a'];
-    if (!count || count!==samples.length || samples.some(b=>!allowed.includes(b.type))) fail();
-    if (kind==='vide') picture=true;
+    if (!count || count!==samples.length) fail();
+    if (kind==='vide') {
+      if (samples.some(b=>!['avc1','avc3','hvc1','hev1'].includes(b.type))) fail();
+      picture=true;
+    } else {
+      // A separate spatial track is optional. The service selects the AAC track.
+      sound=true;
+      if (samples.every(b=>b.type==='mp4a')) aac=true;
+      else if (samples.some(b=>b.type!=='apac')) fail();
+    }
   }
-  if (!picture) fail();
+  if (!picture || (sound && !aac)) fail();
 }

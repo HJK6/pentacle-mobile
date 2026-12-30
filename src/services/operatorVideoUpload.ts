@@ -11,7 +11,7 @@ export type VideoRpc = (verb: 'begin'|'append'|'finish'|'get'|'cancel'|'limits',
   fields: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
 export const ONE_VIDEO = 'Send one video at a time, without other attachments.';
-export const VIDEO_FORMAT = 'This video cannot be played in chat. Send it as MP4.';
+export const VIDEO_FORMAT = 'This video cannot be played in chat. Try another video.';
 export const videoError = (code: string) => Object.assign(new Error(code), {code});
 export const videoId = (value: unknown): value is string => typeof value === 'string' && /^vid-[0-9a-f]{32}$/.test(value);
 

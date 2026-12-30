@@ -169,11 +169,19 @@ export async function pickImagesFromLibrary(
   }
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: offer ? ['images','videos'] : ['images'],
-    ...(offer && {videoExportPreset:ImagePicker.VideoExportPreset.Passthrough,
+    // Expo exports a new cache file. Keep the library original and measure only the result.
+    ...(offer && {videoExportPreset: Platform.OS === 'ios'
+      ? ImagePicker.VideoExportPreset.H264_1920x1080 : ImagePicker.VideoExportPreset.Passthrough,
       preferredAssetRepresentationMode:ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current}),
     allowsMultipleSelection: true,
     selectionLimit,
     quality: 0.9,
+  }).catch(error => {
+    if (offer && ['ERR_FAILED_TO_TRANSCODE_VIDEO', 'ERR_UNSUPPORTED_VIDEO_EXPORT_PRESET',
+      'ERR_FAILED_TO_READ_VIDEO', 'ERR_FAILED_TO_READ_VIDEO_SIZE', 'ERR_FAILED_TO_PICK_VIDEO'].includes(error?.code)) {
+      throw new ImageFileRefusedError(VIDEO_FORMAT);
+    }
+    throw error;
   });
   if (result.canceled || !result.assets?.length) return [];
   const clip = result.assets.find(a => a.type === 'video' || a.type === 'pairedVideo' || a.mimeType?.startsWith('video/'));
