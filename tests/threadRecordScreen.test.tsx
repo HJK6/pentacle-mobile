@@ -738,6 +738,35 @@ test('dismissing a pending picker keeps the original launch on a same-selection 
   expect(frames(spawn)[0]).toEqual(original);
 });
 
+test.each(['claude_folder_trust_required', 'claude_permission_mode_required', 'codex_sign_in_required'])(
+  'a new thread that needs the person first says what to do and frees the choice (%s)', async code => {
+    const words = 'Answer two questions in a terminal, then try again.';
+    list = {...wire.list, chat_spawn: true};
+    render(<ThreadsScreen />);
+    await pickAgent();
+    const original = frames(spawn)[0];
+    await act(async () => socket.message({
+      type: spawn + '.error', request_id: original.request_id, error_code: code, error: `${code}: ${words}`,
+    }));
+    expect(screen.getByText(words)).toBeTruthy();
+    fireEvent(screen.UNSAFE_getByType(Modal), 'requestClose');
+    socket.sent.length = 0;
+    await pickAgent();
+    expect(frames(spawn)[0].request_id).not.toBe(original.request_id);
+  },
+);
+
+test('a refusal without words for the person keeps the fixed text', async () => {
+  list = {...wire.list, chat_spawn: true};
+  render(<ThreadsScreen />);
+  await pickAgent();
+  await act(async () => socket.message({
+    type: spawn + '.error', request_id: frames(spawn)[0].request_id, error_code: 'thread_ledger_unavailable', error: 'thread_ledger_unavailable: private',
+  }));
+  expect(screen.getByText('Could not confirm the agent. Retry to check this launch.')).toBeTruthy();
+  expect(screen.queryByText(/private/)).toBeNull();
+});
+
 test('a mismatched agent cannot open a Chat under another lead', async () => {
   const chat = {stream_id:'hostc:wrong',generation:'wrong'};
   show = {...capable, lead_qualifies:true, chat} as any;
