@@ -1,57 +1,79 @@
-import React, { useEffect, useReducer, useRef } from 'react';
+import React, { useEffect, useMemo, useReducer, useRef } from 'react';
 import { FlatList, StyleSheet, Text, View } from 'react-native';
-import { Fonts } from '../../../constants/Colors';
+import { Fonts, SCREEN_PAD } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import { useChatTimeZone } from '../../services/chatTimeZone';
-import { localizeUtcInText, peekEventsForStream, selectSessionDetail, splitFencedText, type PentacleStreamState } from 'pentacle-chat-core';
+import { localizeUtcInText, peekEventsForStream, selectSessionDetail, splitFencedText, threadMarks, type PentacleStreamState } from 'pentacle-chat-core';
 import { selectStreamEventsLoadState, usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
-import { confirmedRow, useSavedChat, type SavedChat as Saved, type SavedMessage } from '../../services/savedThreads';
+import { confirmedRow, savedThreads, useSavedChat, type SavedChat as Saved, type SavedMessage } from '../../services/savedThreads';
 import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
 import Starfield from '../Starfield';
-import { AssistantWords, hostChrome, movesSideways, OwnWords } from '../chat/Chat';
+import { answerClock, AssistantWords, hostChrome, movesSideways, SavedOwnRow, OwnWords, RowTimestamp } from '../chat/Chat';
+import { OriginContext, ThreadOriginRow, type ThreadLabel } from '../chat/ThreadOriginRow';
 import { MessageTextStill } from '../MessageSelectableText';
 import { plainInlineMarkdown } from '../../utils/plainInlineMarkdown';
 import { OPEN_WAIT_MS } from './useThreadFactDisplay';
-
-const DAY = 24 * 60 * 60_000;
-/** The clock, and the day when it was not within the last one. */
-function savedTime(at: number | string | undefined, now = Date.now()) {
-  const date = new Date(at ?? NaN);
-  if (!Number.isFinite(date.getTime())) return '';
-  const clock = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  return now - date.getTime() < DAY ? clock : `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${clock}`;
-}
 
 /** What a screen reader says for a message: its prose without Markdown signs, its code as written. */
 function spokenWords(text: string) {
   return splitFencedText(text).map(({ source, code }) => code ?? plainInlineMarkdown(source)).filter(Boolean).join('\n');
 }
 
+type Row = SavedMessage & { note?: string };
+
 /** Saved messages, drawn as in the live chat. Nothing can be sent, opened or answered from here: a finger only moves code and tables sideways. */
 function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string; header: React.ReactNode }) {
-  const { palette: p } = useActiveTheme();
+  const { palette: p, scheme } = useActiveTheme();
   const zone = useChatTimeZone();
   // What the person wrote since stands below the saved messages until the live chat shows it.
   const waiting = usePentacleStreamSelectorWhen(!!streamId, state => JSON.stringify((streamId && selectSessionDetail(state as PentacleStreamState, streamId,
     { includeDraft: false })?.transcriptItems || []).flatMap(row => row.isUser && row.optimisticId && !confirmedRow(row) && (row.text.trim() || row.attachments?.length)
     ? [{ mine: true, text: [...(row.attachments ?? []).map(file => file.filename ?? 'Photo'), row.text.trim()].filter(Boolean).join('\n'), note: row.sendState === 'failed' ? 'Failed sending' : 'Queued' }] : [])));
-  const rows: (SavedMessage & { note?: string })[] = [...chat.rows, ...JSON.parse(waiting ?? '[]')];
+  const rows = useMemo<Row[]>(() => [...chat.rows, ...JSON.parse(waiting ?? '[]')], [chat.rows, waiting]);
+  // The live list groups valid timestamps by minute, then displays the newest row first.
+  let lastMinute: number | undefined;
+  const data = rows.map((row, index) => {
+    const minute = Math.floor(Date.parse(row.at ?? '') / 60000);
+    const label = Number.isFinite(minute) && minute !== lastMinute ? answerClock(row.at) : '';
+    if (Number.isFinite(minute)) lastMinute = minute;
+    return { row, label, key: String(index + 1) };
+  }).reverse();
   // The colours of the live chat, whose session is not known yet.
   const chrome = hostChrome((streamId ?? '').split(':')[0], streamId === ASSISTANT_STREAM_ID ? 'assistant_composite' : undefined);
-  const renderItem = ({ item, index }: { item: SavedMessage & { note?: string }; index: number }) => <View testID="saved-message" pointerEvents={!item.points && movesSideways(item.text, item.mine) ? 'box-none' : 'none'} style={[styles.row, item.mine ? styles.mine : styles.theirs,
-    item.mine && { backgroundColor: p.greenWash, borderColor: p.line }]}>
-    {item.mine ? <MessageTextStill.Provider value><OwnWords text={item.text} timestamp={item.at} points={item.points} /></MessageTextStill.Provider>
+  // The thread labels of the live chat, from the saved titles and the saved origins. Nothing opens from them.
+  const links = useMemo(() => {
+    const labelled = new Map<string, ThreadLabel>();
+    const titles = savedThreads.titles();
+    for (const row of rows) {
+      if (row.origin && !titles.has(row.origin.threadId)) titles.set(row.origin.threadId, row.origin.title);
+      for (const id of row.to ?? []) if (!titles.has(id)) titles.set(id, '');
+    }
+    const marks = threadMarks([...titles.keys()]);
+    for (const [id, title] of titles) if (title) labelled.set(id, { id, title, mark: marks.get(id)!, color: p.muted, writable: false });
+    const nothing = () => undefined;
+    return { static: true, labels: labelled, open: nothing, quote: nothing, reply: nothing };
+  }, [rows, p.muted]);
+  const renderItem = ({ item: { row: item, label, key } }: { item: { row: Row; label: string; key: string } }) => {
+    const origin = item.origin ? { direction: 'from' as const, threadId: item.origin.threadId, title: item.origin.title || undefined, colorKey: item.origin.colorKey }
+      : item.to ? { direction: 'for' as const, threadIds: item.to } : undefined;
+    const words = item.mine
+      ? <SavedOwnRow><MessageTextStill.Provider value><OwnWords text={item.text} timestamp={item.at} points={item.points} /></MessageTextStill.Provider></SavedOwnRow>
       : <View accessible accessibilityLabel={spokenWords(localizeUtcInText(item.text, item.at))}>
-        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.words}><MessageTextStill.Provider value><AssistantWords id={`saved-${rows.length - index}`} text={item.text} timestamp={item.at} chrome={chrome} /></MessageTextStill.Provider></View>
-      </View>}
-    {item.note || item.at ? <Text style={[styles.time, { color: p.muted }]}>{item.note ?? savedTime(item.at)}</Text> : null}
-  </View>;
+        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.words}><MessageTextStill.Provider value><AssistantWords id={`saved-${key}`} text={item.text} timestamp={item.at} chrome={chrome} /></MessageTextStill.Provider></View>
+      </View>;
+    return <View testID="saved-message" pointerEvents={!item.points && movesSideways(item.text, item.mine) ? 'box-none' : 'none'} style={styles.row}>
+      <RowTimestamp label={label} />
+      <View testID="saved-words">{origin ? <ThreadOriginRow origin={origin}>{words}</ThreadOriginRow> : words}</View>
+      {item.note ? <Text style={[styles.note, { color: p.muted }]}>{item.note}</Text> : null}
+    </View>;
+  };
   return <View testID="saved-chat" style={[StyleSheet.absoluteFill, { backgroundColor: p.ink }]}>
     <View pointerEvents="none" style={StyleSheet.absoluteFill}><Starfield /></View>
     {header}
-    <FlatList inverted data={rows.reverse()} extraData={zone} keyExtractor={(_, index) => String(rows.length - index)}
-      renderItem={renderItem} contentContainerStyle={styles.list} />
+    <OriginContext.Provider value={links}>
+      <FlatList inverted data={data} extraData={`${zone}:${scheme}`} keyExtractor={entry => entry.key} renderItem={renderItem} contentContainerStyle={styles.list} />
+    </OriginContext.Provider>
   </View>;
 }
 
@@ -99,11 +121,9 @@ export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading =
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  list: { paddingHorizontal: 14, paddingVertical: 10, gap: 14 },
-  row: { gap: 4 },
-  // As wide as the live bubble with its edge, so the lines break at the same words.
-  mine: { alignSelf: 'flex-end', maxWidth: '84%', borderWidth: 1, borderTopLeftRadius: 10, borderBottomRightRadius: 10, paddingHorizontal: 13, paddingVertical: 10 },
-  theirs: { alignSelf: 'stretch' },
+  // As the live list lays out its rows.
+  list: { paddingHorizontal: SCREEN_PAD, paddingTop: 14, paddingBottom: 10, gap: 16 },
+  row: { alignSelf: 'stretch' },
   words: { gap: 6 },
-  time: { fontFamily: Fonts.rajdhani.medium, fontSize: 12 },
+  note: { fontFamily: Fonts.rajdhani.medium, fontSize: 12, alignSelf: 'flex-end', marginTop: 4 },
 });

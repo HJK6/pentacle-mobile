@@ -4443,15 +4443,7 @@ export const TranscriptRow = memo(function TranscriptRow({
               onLongPress={!short && Platform.OS === 'ios' ? undefined : copyWords}
               delayLongPress={350}
             >
-              <Bevel
-                cut={10}
-                fill={P.userBubble}
-                stroke={item.pending === false ? P.warning : P.userBorder}
-                style={[summary ? styles.summaryBubble : styles.userBubble, item.pending === false && styles.userBubbleFailed]}
-                contentStyle={styles.userBubbleContent}
-              >
-                {content}
-              </Bevel>
+              <OwnBubble summary={!!summary} failed={item.pending === false}>{content}</OwnBubble>
             </Body>;
           };
           const words = (
@@ -4715,6 +4707,23 @@ export const TranscriptRow = memo(function TranscriptRow({
     </Animated.View>
   );
 });
+
+/** The box of the person's own message, in the live chat and in the saved one. */
+export function OwnBubble({ children, failed = false, summary = false }: { children: React.ReactNode; failed?: boolean; summary?: boolean }) {
+  return <Bevel cut={10} fill={P.userBubble} stroke={failed ? P.warning : P.userBorder}
+    style={[summary ? styles.summaryBubble : styles.userBubble, failed && styles.userBubbleFailed]} contentStyle={styles.userBubbleContent}>
+    {children}
+  </Bevel>;
+}
+
+export function SavedOwnRow({ children }: { children: React.ReactNode }) {
+  return <View style={styles.userRow} testID="own-bubble"><OwnBubble>{children}</OwnBubble></View>;
+}
+
+/** The clock over a row whose minute differs from the row before, in the live chat and in the saved one. */
+export function RowTimestamp({ label }: { label: string }) {
+  return label ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{label}</Text> : null;
+}
 
 /** The words of the person's own message, or its short points, in the live chat and in the saved one. */
 export function OwnWords({ text: words, timestamp, points }: { text: string; timestamp?: string; points?: string }) {
@@ -6425,7 +6434,7 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, fil
       sourceHighlighted && { borderColor: props.chrome.accent, borderWidth: 1, borderRadius: 5 }]}
       testID={sourceHighlighted ? 'thread-status-source-highlight' : `transcript-row-${props.item.id}`}>
       {!!filings?.above && !!onOpenFiling && <ThreadFilingCards cards={filings.above} onOpen={onOpenFiling} />}
-      {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
+      <RowTimestamp label={props.item.timestampLabel ?? ''} />
       {notice ? <Text {...NON_SELECTABLE_TEXT} testID={notice === OVERDUE ? `check-in-${props.item.id}` : undefined}
         style={styles.machineTimestamp}>{notice}</Text> : null}
       {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty}>{content}</ThreadOriginRow> : content}
