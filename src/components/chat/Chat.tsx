@@ -4195,8 +4195,9 @@ function userSendAffordance(
 
 // How TranscriptRow draws a row. rowSelectionBlocks uses the same function, so the
 // blocks that take part in a selection follow the rendered branch.
-export type TranscriptRowKind = 'hidden' | 'user' | 'lane-update' | 'agent' | 'divider' | 'turn-summary' | 'compacted'
-  | 'tool-preview' | 'tool-result' | 'code-row' | 'tool-batch' | 'tool-card' | 'activity' | 'assistant';
+export const TRANSCRIPT_ROW_KINDS = ['hidden', 'user', 'lane-update', 'agent', 'divider', 'turn-summary', 'compacted',
+  'tool-preview', 'tool-result', 'code-row', 'tool-batch', 'tool-card', 'activity', 'assistant'] as const;
+export type TranscriptRowKind = typeof TRANSCRIPT_ROW_KINDS[number];
 
 export function transcriptRowKind(item: PentacleTranscriptItem, showTurnDuration = true): TranscriptRowKind {
   if (!showTurnDuration && (item.displayRule === 'terminal:divider' || item.displayRule === 'activity:turn-summary')) return 'hidden';
@@ -4456,18 +4457,12 @@ export const TranscriptRow = memo(function TranscriptRow({
           const words = (
             <MessageTextRow.Provider value={item.id}>
               <MessageSelectionOrder.Provider value={selectionOrder}>
-                {answer
-                  ? <AnswerBubble answer={answer} />
-                  : userTextBlocks(item).map(({ blockId, text, code }) => code
-                    ? <View key={blockId} style={styles.codeBlock}>
-                        <PreformattedScrollBlock text={text} textStyle={styles.codeText} nativeSelection blockId={blockId} literal inSentBubble />
-                      </View>
-                    : <MessageSelectableText key={blockId} shrinkToFit style={styles.userText} blockId={blockId} nodes={messageLinkNodes(text)}>{text}</MessageSelectableText>)}
+                <OwnWords text={item.text} timestamp={item.timestamp} />
               </MessageSelectionOrder.Provider>
             </MessageTextRow.Provider>
           );
           return summary ? <SummarizedMessage rowId={item.id} wordsBubble={bubble(words)}
-            summaryBubble={bubble(<SummaryPoints summary={summary} timestamp={item.timestamp} style={styles.userText} />, true)} />
+            summaryBubble={bubble(<OwnWords text={item.text} timestamp={item.timestamp} points={summary.text} />, true)} />
             : bubble(words);
         })() : null}
         {voiceTake ? <VoiceMessageStatus take={voiceTake} showWave={!hasTextBody} accent={chrome.accent}
@@ -4720,6 +4715,18 @@ export const TranscriptRow = memo(function TranscriptRow({
     </Animated.View>
   );
 });
+
+/** The words of the person's own message, or its short points, in the live chat and in the saved one. */
+export function OwnWords({ text: words, timestamp, points }: { text: string; timestamp?: string; points?: string }) {
+  if (points) return <SummaryPoints text={points} timestamp={timestamp} style={styles.userText} />;
+  const answer = parsePentacleQuestionAnswerText(words);
+  if (answer) return <AnswerBubble answer={answer} />;
+  return <>{userTextBlocks({ text: words, timestamp }).map(({ blockId, text, code }) => code
+    ? <View key={blockId} style={styles.codeBlock}>
+        <PreformattedScrollBlock text={text} textStyle={styles.codeText} nativeSelection blockId={blockId} literal inSentBubble />
+      </View>
+    : <MessageSelectableText key={blockId} shrinkToFit style={styles.userText} blockId={blockId} nodes={messageLinkNodes(text)}>{text}</MessageSelectableText>)}</>;
+}
 
 /** The words of an agent's message, in the live chat and in the saved one. */
 export function AssistantWords({ id, text, timestamp, chrome, onCopy }: { id: string; text: string; timestamp?: string; chrome: HostChrome; onCopy?: CopyHandler }) {
@@ -7671,7 +7678,7 @@ export function transcriptSelectionRows(newestFirst: PentacleTranscriptItem[]): 
   return [...newestFirst].reverse().map((item) => ({ rowId: item.id, blocks: rowSelectionBlocks(item) }));
 }
 
-function userTextBlocks(item: PentacleTranscriptItem) {
+function userTextBlocks(item: Pick<PentacleTranscriptItem, 'text' | 'timestamp'>) {
   return splitFencedText(item.text).map(({ source, code }, index) => ({
     blockId: index ? `user-body-${index}` : 'user-body',
     text: code === null ? localizeUtcInText(source, item.timestamp, undefined, undefined, { dayWordBlocks: true }) : code || ' ',

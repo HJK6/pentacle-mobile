@@ -134,6 +134,50 @@ test('a saved message has no guessed height: its text is laid out with the row, 
   expect(widths[1]).toBe(widths[0]);
 });
 
+const again = async (events: Record<string, unknown>[], hold?: () => void) => {
+  app.end();
+  app = await open([homeSession(), agent()], events);
+  if (hold) { await app.listed([row(a, { title: 'Agent thread' }), row(b, { title: 'Record thread' })]); hold(); }
+  app.turn('background');
+  app.end();
+  phone.state = 'active';
+  app = await open();
+};
+const OWN = 'Please look at the shelf first and then at the two chairs. '.repeat(20).trim();
+const POINTS = { text: 'Shelf first\nThen the two chairs', revision: 1 };
+
+test('a long message of the person shows its short points in the saved chat, as in the live one', async () => {
+  await again([saidAtHome(1, OWN, { kind: 'USER', summary: POINTS }), saidAtHome(2, 'Done.')]);
+  await show('assistant');
+  expect(savedWords()).toContain('Shelf first');
+  expect(savedWords()).toContain('Then the two chairs');
+  expect(savedWords()).not.toContain('Please look at');
+});
+
+test('the points of a long message are saved in a thread without an agent, too', async () => {
+  await again([], () => app.saved.hold(b, { pages: [page(entry(b, OWN, { summary: POINTS }))] }));
+  await show('threads');
+  await step(() => fireEvent.press(screen.getByText('Record thread')));
+  expect(savedWords()).toContain('Then the two chairs');
+  expect(savedWords()).not.toContain('Please look at');
+});
+
+test('code, links and times in a message of the person look like the live ones from the first frame', async () => {
+  await again([saidAtHome(1, 'The gate opens at 2026-12-28T13:00Z, see https://example.com/gate now:\n```\nnpm test\n```\nThen tell me.', { kind: 'USER' }), saidAtHome(2, 'Done.')]);
+  await show('assistant');
+  expect(savedWords()).toMatch(/The gate opens at .*(AM|PM)/);
+  expect(savedWords()).toContain('npm test');
+  expect(savedWords()).not.toMatch(/```|13:00Z/);
+  const link = savedTexts().filter(({ props }) => props.children === 'https://example.com/gate');
+  expect(link.length).toBe(1);
+  // The live chat draws a link of the person in the look of the other words.
+  const [before] = savedTexts().filter(({ props }) => props.children.startsWith('The gate opens'));
+  expect(StyleSheet.flatten(link[0].props.style)).toEqual(StyleSheet.flatten(before.props.style));
+  // The field is as wide as its words, so a text that only takes what is left over would have no width.
+  for (let node = link[0].parent; node && node.props.testID !== 'saved-message'; node = node.parent)
+    expect(StyleSheet.flatten(node.props.style)?.flex).toBeUndefined();
+});
+
 test('a screen reader hears code as written and finds no button or link in a saved message', async () => {
   app.end();
   app = await open([homeSession()], [saidAtHome(1, 'Edited a.ts\nnew line'), saidAtHome(2, 'See [the page](https://example.com/page).\n\n```diff\n- old\n+ new\n```')]);

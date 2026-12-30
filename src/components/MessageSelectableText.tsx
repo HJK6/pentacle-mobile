@@ -120,7 +120,7 @@ export function estimatedRunsHeight(runs: MessageTextRun[]): number {
 }
 
 // The runs of a message as the native view draws them, one text for each paragraph that has its own spacing or indent.
-function StillText({ runs, style, testID, onNaturalWidth }: { runs: MessageTextRun[]; style: StyleProp<ViewStyle>; testID?: string; onNaturalWidth?: (width: number) => void }) {
+function StillText({ runs, shrinkToFit, style, testID, onNaturalWidth }: { runs: MessageTextRun[]; shrinkToFit: boolean; style: StyleProp<ViewStyle>; testID?: string; onNaturalWidth?: (width: number) => void }) {
   const spaced = runs.some((run) => run.spacingBefore || run.spacingAfter || run.headIndent);
   const paragraphs = runs.reduce<MessageTextRun[][]>((all, run) => {
     all[all.length - 1].push(run);
@@ -143,7 +143,7 @@ function StillText({ runs, style, testID, onNaturalWidth }: { runs: MessageTextR
       return <View key={index} style={{ flexDirection: 'row', marginTop: first.spacingBefore, marginBottom: first.spacingAfter,
         paddingLeft: marker ? 0 : first.firstLineHeadIndent }}>
         {marker ? draw([{ ...first, text: first.text.slice(0, -1) }], { width: first.headIndent }) : null}
-        {draw(marker ? paragraph.slice(1) : paragraph, { flex: 1 })}
+        {draw(marker ? paragraph.slice(1) : paragraph, shrinkToFit ? { flexShrink: 1 } : { flex: 1 })}
       </View>;
     })}
   </View>;
@@ -188,7 +188,7 @@ export default function MessageSelectableText({ children, nodes, runs: groupRuns
     </Text>
   );
   const base = StyleSheet.flatten(style) ?? {};
-  if (still) return <StillText runs={runs} testID={testID} onNaturalWidth={onNaturalWidth}
+  if (still) return <StillText runs={runs} shrinkToFit={shrinkToFit} testID={testID} onNaturalWidth={onNaturalWidth}
     style={[style, { minHeight: (base.lineHeight ?? 22) * fontScale, alignSelf: 'stretch' }]} />;
   const NativeText = nativeMessageText();
   // Changed text keeps the last measured height of this identity until it is measured

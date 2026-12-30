@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { localizeUtcInText } from 'pentacle-chat-core';
 import { useActiveTheme } from '../../../constants/themes';
 import { Fonts } from '../../../constants/Colors';
+import { plainInlineMarkdown } from '../../utils/plainInlineMarkdown';
 import type { ThreadRecap } from '../../services/threadRecap';
 import type { RecapNote } from './useRecapNote';
 
@@ -13,8 +14,8 @@ export function ThreadRecapNote({ recap }: { recap: ThreadRecap }) {
   const { palette: p } = useActiveTheme();
   return <View testID="thread-recap" style={[styles.note, { borderColor: p.lineStrong }]}>
     <Text accessibilityRole="header" style={[styles.label, { color: p.muted }]}>Recap</Text>
-    <Text style={[styles.summary, { color: p.text }]}>{localizeUtcInText(recap.summary, recap.at)}</Text>
-    {!!recap.next.trim() && <Text style={[styles.detail, { color: p.dim }]}>Next · {localizeUtcInText(recap.next, recap.at)}</Text>}
+    <Text style={[styles.summary, { color: p.text }]}>{plainInlineMarkdown(localizeUtcInText(recap.summary, recap.at))}</Text>
+    {!!recap.next.trim() && <Text style={[styles.detail, { color: p.dim }]}>Next · {plainInlineMarkdown(localizeUtcInText(recap.next, recap.at))}</Text>}
   </View>;
 }
 
