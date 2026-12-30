@@ -429,15 +429,15 @@ test.each([{ full_text: false }, { source_missing: true }])('thread history hide
   expect(screen.queryByTestId('design-link-preview')).toBeNull();
 });
 
-test('a finished thread opened from its original link retains the exact Design target', async () => {
+test('a parked thread opened from its original link retains the exact Design target', async () => {
   const id = mockData.show.thread_id;
   const row = { ...mockData.timeline.entries[0], dashboard_link: { dashboard: 'design', target: {
     project_id: 'example', design_id: 'orders', view_id: 'phone' }, title: 'Phone screen' },
     attachments: [{ key: 'c'.repeat(64), mime: 'image/png' }] };
   mockRead.mockReset().mockImplementation(async ({ type }) => {
     if (type === 'thread_ledger.thread.list') return { ...mockData.list, view: 'open_attention', threads: [] };
-    if (type === 'thread_ledger.thread.show') return { ...mockData.show, state: 'finished', lead: null,
-      lead_qualifies: false, append_target: null, closed_protocol: 'composite_v2' };
+    if (type === 'thread_ledger.thread.show') return { ...mockData.show, state: 'parked', lead: null,
+      lead_qualifies: false, append_target: null };
     if (type === 'thread_ledger.timeline') return { ...mockData.timeline, entries: [row],
       next_key: [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream] };
     throw new Error('Unexpected fixture request');

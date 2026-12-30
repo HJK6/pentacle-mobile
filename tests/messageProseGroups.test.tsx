@@ -9,6 +9,7 @@ import { parseInline } from 'pentacle-chat-core';
 import { assistantProseRuns, assistantRenderUnits, FormattedAssistantText, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import MessageSelectableText, { MessageTextRow, MessageTextStill, proseGroupRuns } from '../src/components/MessageSelectableText';
 import { CROSS_BLOCK_SELECTION_TEXT } from '../src/harness/screenshotFixtures';
+import * as finishedThreads from '../src/services/finishedThreads';
 
 jest.mock('expo-router', () => ({ router: { push: jest.fn() } }));
 
@@ -281,6 +282,8 @@ describe('rendered rows', () => {
   test.each(['ios', 'android'] as const)('a Home message opens its exact thread on %s', os => {
     const platform = jest.replaceProperty(Platform, 'OS', os);
     const open = jest.spyOn(require('react-native').Linking, 'openURL').mockResolvedValue(undefined);
+    // The thread is not finished. That question has its own tests.
+    jest.spyOn(finishedThreads, 'openUnlessFinished').mockImplementation((_id, go) => go());
     try {
       const view = render(<TranscriptRow item={item(`Planner [Open thread](${threadLink})`)} chrome={chrome} />);
       if (os === 'ios') {

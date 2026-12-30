@@ -340,344 +340,181 @@ function noDestinationControls() {
   expect(screen.queryAllByText('Choose a destination')).toHaveLength(0);
   expect(screen.queryAllByRole('radio')).toHaveLength(0);
 }
-async function seedLegacy(input: string, decision: Record<string, string>, refused: boolean) {
-  await act(async () => {
-    await mockStore.prepareThreadIntent({ threadId: thread_id, requestId: 'legacy-request', protocol: 'composite_v2', input,
-      closedDecision: decision as never });
-    await mockStore.beginThreadDispatch('legacy-request', thread_id);
-    if (refused) await mockStore.recordThreadRefusal('legacy-request', thread_id, 'thread_transition_invalid');
-  });
-}
+const ended = { type: append + '.error', error_code: 'thread_transition_invalid' };
+const mainBox = () => { const { draftText } = require('../src/services/composerDrafts'); return draftText(require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID); };
+const listShown = () => waitFor(() => expect(screen.queryAllByLabelText('Back to threads').length).toBe(0));
 
-describe('a finished thread offers the ordinary composer', () => {
-  test('Send saves the message there once with the reopen decision for the shown revision', async () => {
-    show = finished('rev');
-    appendReply = savedFor;
-    await open();
-    noDestinationControls();
-    send('Continue here');
-    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
-    expect(frames(append)).toEqual([{ type: append, thread_id, request_id: expect.any(String), input: 'Continue here',
-      closed_decision: { route: 'reopen', expected_revision: 'rev' } }]);
-    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ destinationThreadId: thread_id });
-    expect(composer().props.value).toBe('');
-    expect(screen.getAllByText('Continue here')).toHaveLength(1);
-    for (const verb of [legacy, start]) expect(frames(verb)).toHaveLength(0);
+describe('a finished thread', () => {
+  const drafts = () => require('../src/services/composerDrafts') as typeof import('../src/services/composerDrafts');
+  const chat = { stream_id: 'hostc:lead', generation: 'one' };
+  const withChat = { ...capable, lead: chat, lead_qualifies: true, chat } as any;
+  const later = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+  const renew = async () => {
+    await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+    await act(async () => welcome());
+    await later(0);
+  };
+  const nothingSent = () => { for (const verb of [append, legacy, start, 'send']) expect(frames(verb)).toHaveLength(0); };
+  const sayMain = (text: string) => act(() => drafts().setDraft(require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID, text));
+  const states = new Set<(state: string) => void>();
+  beforeEach(() => {
+    states.clear();
+    jest.spyOn(require('react-native').AppState, 'addEventListener').mockImplementation((...args: unknown[]) => {
+      const tell = args[1] as (state: string) => void;
+      states.add(tell);
+      return { remove: () => states.delete(tell) };
+    });
   });
+  afterEach(() => { sayMain(''); jest.restoreAllMocks(); });
 
-  test('Back keeps a separate draft per finished thread and sends nothing', async () => {
-    const second = 'thr-' + '1'.repeat(32);
-    list = { ...wire.list, threads: [wire.list.threads[0], { ...wire.list.threads[0], title: 'Other',
-      thread_id: second, canonical_thread_id: second }] };
-    show = finished('rev');
-    await open();
-    fireEvent.changeText(composer(), 'One');
-    await back();
-    show = { ...finished('rev'), title: 'Other', thread_id: second, canonical_thread_id: second };
-    timeline = { ...timeline, thread_id: second };
-    fireEvent.press(screen.getByLabelText('Open Other'));
-    await waitFor(() => expect(composer().props.editable).toBe(true));
-    expect(composer().props.value).toBe('');
-    fireEvent.changeText(composer(), 'Two');
-    noDestinationControls();
-    await back();
-    show = finished('rev');
-    timeline = { ...timeline, thread_id };
-    fireEvent.press(screen.getByLabelText('Open Existing'));
-    await waitFor(() => expect(composer().props.value).toBe('One'));
-    expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(false);
-    expect(mockStore.snapshot().threadDrafts[second]).toBe('Two');
-    expect(frames('thread_ledger.thread.list').filter(frame => !frame.view)).toHaveLength(0);
-    for (const verb of [append, legacy, start]) expect(frames(verb)).toHaveLength(0);
-  });
-
-  test('a changed revision after Back sends with the newly shown revision', async () => {
-    show = finished('rev');
-    appendReply = savedFor;
-    await open();
-    fireEvent.changeText(composer(), 'Keep');
-    await back();
-    show = finished('changed');
-    fireEvent.press(screen.getByLabelText('Open Existing'));
-    await waitFor(() => expect(composer().props.value).toBe('Keep'));
-    fireEvent.press(screen.getByLabelText('Send message'));
-    await waitFor(() => expect(frames(append)).toHaveLength(1));
-    expect(frames(append)[0].closed_decision).toEqual({ route: 'reopen', expected_revision: 'changed' });
-  });
-
-  test('a thread reopened elsewhere before Send gets a plain message', async () => {
-    show = finished('rev');
-    await open();
-    fireEvent.changeText(composer(), 'Plain now');
-    await back();
-    show = capable;
-    fireEvent.press(screen.getByLabelText('Open Existing'));
-    await waitFor(() => expect(composer().props.value).toBe('Plain now'));
-    fireEvent.press(screen.getByLabelText('Send message'));
-    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
-    expect(frames(append)).toEqual([{ type: append, thread_id, request_id: expect.any(String), input: 'Plain now' }]);
-  });
-
-  test.each([
-    ['finished at a newer revision', () => finished('rev2'), { route: 'reopen', expected_revision: 'rev2' }],
-    ['open again', () => capable, undefined],
-  ] as const)('one revision race resubmits the same request when the thread is %s', async (_, next, decision) => {
-    show = finished('rev');
-    appendReply = frame => {
-      if (frames(append).length > 1) return savedFor(frame);
-      show = next();
-      return conflict;
+  /** How the phone hears of it. */
+  const NEWS: [string, () => Promise<unknown>][] = [
+    ['while it is open', () => later(15_000)],
+    ['after the background', async () => {
+      await act(async () => { for (const tell of [...states]) tell('background'); });
+      await act(async () => { for (const tell of [...states]) tell('active'); await jest.advanceTimersByTimeAsync(0); });
+    }],
+    ['after a new connection', renew],
+    ['when the list has lost it', async () => { list = { ...wire.list, threads: [] }; await renew(); }],
+  ];
+  const input = () => screen.getByTestId('composer-input');
+  describe.each([['without a chat of its own', false], ['with the chat of its agent', true]])('%s', (_kind, own) => {
+    const key = threadChatDraftKey(thread_id);
+    /** Opens the thread and writes into its box, as its composer does. */
+    const write = async (text: string) => {
+      show = own ? withChat : capable;
+      render(<ThreadsScreen initialThreadId={thread_id} />);
+      if (!own) { await waitFor(() => expect(composer().props.editable).toBe(true)); fireEvent.changeText(composer(), text); return; }
+      await waitFor(() => expect(screen.queryByTestId('chat-stream') || screen.queryByLabelText('Connecting to agent')).toBeTruthy());
+      act(() => drafts().setDraft(key, text));
+      await later(0);
     };
-    await open();
-    const reads = frames('thread_ledger.thread.show').length;
-    send('Race once');
-    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
-    const [first, second] = frames(append);
-    expect(frames(append)).toHaveLength(2);
-    expect(first).toMatchObject({ input: 'Race once', closed_decision: { route: 'reopen', expected_revision: 'rev' } });
-    expect(second).toEqual({ type: append, thread_id, request_id: first.request_id, input: 'Race once',
-      ...(decision && { closed_decision: decision }) });
-    // The resubmit decided from a fresh read of the thread.
-    expect(frames('thread_ledger.thread.show').length).toBeGreaterThan(reads);
-    expect(mockStore.snapshot().threadIntents).toHaveLength(1);
-    expect(mockStore.snapshot().threadIntents[0].intent.closedDecision).toEqual(decision);
-    expect(composer().props.value).toBe('');
-    expect(screen.queryByRole('alert')).toBeNull();
-  });
+    const kept = () => own ? drafts().draftText(key) : mockStore.snapshot().threadDrafts[thread_id];
 
-  test('a second revision race keeps the words with the refused message, and a restart never resubmits it again', async () => {
-    show = finished('rev');
-    let revision = 1;
-    appendReply = () => { show = finished('rev' + ++revision); return conflict; };
-    await open();
-    send('Race twice');
-    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
-    expect(screen.getByText('Message was not sent')).toBeTruthy();
-    const sent = frames(append);
-    expect(sent.map(frame => frame.closed_decision)).toEqual([
-      { route: 'reopen', expected_revision: 'rev' }, { route: 'reopen', expected_revision: 'rev2' }]);
-    expect(new Set(sent.map(frame => frame.request_id)).size).toBe(1);
-    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_revision_conflict' });
-    expect(screen.queryByText('Sending')).toBeNull();
-    await waitFor(() => expect(composer().props.value).toBe(''));
-    await refresh();
-    expect(frames(append)).toHaveLength(2);
-    await restart();
-    await refresh();
-    expect(frames(append)).toHaveLength(0);
-    expect(composer().props.value).toBe('');
-    // Explicit Retry keeps the request and uses the new reopen revision.
-    fireEvent.press(screen.getByLabelText('Retry message “Race twice”'));
-    await waitFor(() => expect(frames(append)).toHaveLength(1));
-    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_revision_conflict' }));
-    expect(frames(append)[0]).toMatchObject({ request_id: sent[0].request_id, input: 'Race twice',
-      closed_decision: { route: 'reopen', expected_revision: 'rev3' } });
-    await refresh();
-    expect(frames(append)).toHaveLength(1);
-    await waitFor(() => expect(composer().props.value).toBe(''));
-  });
-
-  // The reread after a race fails: a malformed show, or the thread now has a registered Chat.
-  const registeredChat = { stream_id: 'fixture:lead', generation: 'g1' };
-  const failedReads = [
-    ['a malformed show', () => ({ type: 'thread_ledger.thread.show.ok', thread_id })],
-    ['a registered Chat', () => ({ ...capable, lead: registeredChat, chat: registeredChat, lead_qualifies: true })],
-  ] as const;
-
-  test.each(failedReads)('a race whose reread gives %s never uses the cached open show, and Retry sends once', async (_, failed) => {
-    show = finished('r1');
-    receipt = undefined;
-    await open();
-    send('Reread fails');
-    await waitFor(() => expect(frames(append)).toHaveLength(1));
-    const first = frames(append)[0];
-    // A refresh while waiting caches the thread open again.
-    show = capable;
-    const reads = frames('thread_ledger.thread.show').length;
-    await refresh();
-    expect(frames('thread_ledger.thread.show').length).toBeGreaterThan(reads);
-    const before = frames('thread_ledger.thread.show').length;
-    await act(async () => {
-      show = failed() as typeof capable;
-      socket.message({ ...conflict, request_id: first.request_id });
+    test.each(NEWS)('closes itself %s, keeps the draft in the thread, and has it once when the assistant opens it again', async (_name, news) => {
+      sayMain('Words of the main chat');
+      await write('Half written');
+      show = finished('rev');
+      await news();
+      await listShown();
+      expect(kept()).toBe('Half written');
+      expect(mainBox()).toBe('Words of the main chat');
+      await renew();
+      await later(20_000);
+      await listShown();
+      expect(kept()).toBe('Half written');
+      expect(mainBox()).toBe('Words of the main chat');
+      nothingSent();
+      // The assistant opens it again.
+      list = wire.list;
+      show = capable;
+      await renew();
+      await act(async () => { fireEvent.press(await screen.findByLabelText('Open Existing')); });
+      await waitFor(() => expect(input().props.value).toBe('Half written'));
+      await renew();
+      await waitFor(() => expect(input().props.value).toBe('Half written'));
+      expect(mainBox()).toBe('Words of the main chat');
+      nothingSent();
+      fireEvent.press(screen.getByLabelText('Send message'));
+      await waitFor(() => expect(frames(append)).toEqual([{ type: append, thread_id, request_id: expect.any(String), input: 'Half written' }]));
     });
-    await waitFor(() => expect(frames('thread_ledger.thread.show').length).toBeGreaterThan(before));
-    await waitFor(() => expect(screen.getByText('Message was not sent')).toBeTruthy());
-    expect(frames(append)).toEqual([first]);
-    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_revision_conflict' });
-    expect(mockStore.snapshot().threadIntents[0].autoResubmitted).toBeUndefined();
-    expect(screen.queryByTestId('composer-input')?.props.value ?? '').toBe('');
-    show = capable;
-    appendReply = savedFor;
-    fireEvent.press(screen.getByLabelText('Retry message “Reread fails”'));
-    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
-    expect(frames(append)).toEqual([first, { type: append, thread_id, request_id: first.request_id, input: 'Reread fails' }]);
   });
 
-  test.each([1, 2])('a revision race after %i conflict(s) never touches a newer draft', async races => {
+  test('started from New thread closes, too', async () => {
+    list = { ...wire.list, chat_spawn: true };
+    render(<ThreadsScreen />);
+    await pickAgent();
+    show = withChat;
+    await act(async () => socket.message({ type: spawn + '.ok', request_id: frames(spawn)[0].request_id, thread_id, chat }));
+    await waitFor(() => expect(screen.queryByLabelText('New thread')).toBeNull());
     show = finished('rev');
-    appendReply = frame => frames(append).length === 1 ? undefined : frames(append).length <= races ? conflict : savedFor(frame);
-    await open();
-    send('Original words');
-    await waitFor(() => expect(frames(append)).toHaveLength(1));
-    fireEvent.changeText(composer(), 'Newer draft');
-    await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Newer draft'));
-    const { request_id } = frames(append)[0];
-    await act(async () => {
-      show = finished('rev2');
-      socket.message({ ...conflict, request_id });
-    });
-    await waitFor(() => expect(frames(append)).toHaveLength(2));
-    if (races === 1) await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
-    else await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.refusalCode).toBe('thread_revision_conflict'));
-    expect(frames(append)[1]).toMatchObject({ request_id, input: 'Original words',
-      closed_decision: { route: 'reopen', expected_revision: 'rev2' } });
-    expect(composer().props.value).toBe('Newer draft');
-    expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Newer draft');
-    if (races === 2) expect(screen.getByLabelText('Retry message “Original words”')).toBeTruthy();
-    await refresh();
-    expect(frames(append)).toHaveLength(2);
+    await later(15_000);
+    expect(await screen.findByLabelText('New thread')).toBeTruthy();
+    nothingSent();
   });
 
-  test('a race into a merged thread stays refused with the words', async () => {
+  test('a pushed screen goes back to where it was opened from', async () => {
+    const back = jest.fn();
+    render(<ThreadsScreen initialThreadId={thread_id} onBack={back} />);
+    await waitFor(() => expect(composer().props.editable).toBe(true));
     show = finished('rev');
-    appendReply = () => { show = { ...finished('rev2'), merged_into: 'thr-' + '3'.repeat(32) }; return conflict; };
+    await later(15_000);
+    expect(back).toHaveBeenCalledTimes(1);
+  });
+
+  test('a refused message ends as not sent, the view closes at once, and nothing goes out again by itself', async () => {
     await open();
+    appendReply = () => { show = finished('rev'); return ended; };
     send('Too late');
-    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.refusalCode).toBe('thread_revision_conflict'));
-    expect(screen.queryByTestId('composer-input')?.props.value ?? '').toBe('');
-    expect(mockStore.snapshot().threadIntents[0].intent.input).toBe('Too late');
+    await listShown();
     expect(frames(append)).toHaveLength(1);
+    expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ refusalCode: 'thread_transition_invalid', intent: expect.objectContaining({ input: 'Too late' }) })]);
+    await renew();
+    await later(20_000);
+    expect(frames(append)).toHaveLength(0);
+    // Open again, it stands there as not sent.
+    show = capable;
+    await act(async () => { fireEvent.press(await screen.findByLabelText('Open Existing')); });
+    expect(await screen.findByLabelText('Retry message “Too late”')).toBeTruthy();
+    expect(frames(append)).toHaveLength(0);
   });
 
-  test.each([
-    ['merged', { ...finished('rev'), merged_into: 'thr-' + '3'.repeat(32) }],
-    ['offered without closed_protocol', { ...finished('rev'), closed_protocol: undefined }],
-  ] as const)('a finished thread %s keeps the unavailable state of today', async (_, row) => {
-    show = row as typeof capable;
+  test('a sending that is under way ends before the view closes', async () => {
+    await open();
+    receipt = undefined;
+    send('Under way');
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    show = finished('rev');
+    await later(15_000);
+    expect(screen.getByLabelText('Back to threads')).toBeTruthy();
+    await act(async () => { socket.message({ ...ended, request_id: frames(append)[0].request_id }); });
+    await listShown();
+    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_transition_invalid', intent: { input: 'Under way' } });
+  });
+
+  test('a message that waited for the connection is not sent and stays with the thread', async () => {
+    await open();
+    await act(async () => { socket.close(); });
+    fireEvent.changeText(composer(), 'Written offline');
+    fireEvent.press(screen.getByLabelText('Send message'));
+    show = finished('rev');
+    await later(5000);
+    await act(async () => welcome());
+    await later(0);
+    await listShown();
+    nothingSent();
+    expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ intent: expect.objectContaining({ input: 'Written offline' }) })]);
+  });
+
+  test('a message that an earlier version saved with a reopen is not sent', async () => {
+    await act(async () => { await mockStore.prepareThreadIntent({ threadId: thread_id, requestId: 'legacy-request', protocol: 'composite_v2', input: 'Old choice',
+      closedDecision: { route: 'reopen', expected_revision: 'rev' } }); });
+    show = finished('rev');
     render(<ThreadsScreen initialThreadId={thread_id} />);
     await waitFor(() => expect(frames('thread_ledger.thread.show').length).toBeGreaterThan(0));
-    await act(async () => { jest.advanceTimersByTime(0); });
-    noDestinationControls();
-    const input = screen.queryByTestId('composer-input');
-    if (input) {
-      fireEvent.changeText(input, 'Not offered');
-      expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(true);
-    }
-    expect(frames(append)).toHaveLength(0);
+    await later(1000);
+    await listShown();
+    nothingSent();
   });
 
-  test('thread_evolution_disabled keeps the words and sends once', async () => {
+  test('its name does nothing, the name of an open thread opens', async () => {
+    const { openExistingThread } = require('../src/services/threadNavigation');
+    const go = jest.fn(), route = { pathname: '/pentacle/thread/[threadId]', params: { threadId: thread_id } };
     show = finished('rev');
-    receipt = { type: append + '.error', error_code: 'thread_evolution_disabled' };
-    await open();
-    send('Service says no');
-    await waitFor(() => expect(screen.getByText('Message was not sent')).toBeTruthy());
-    await waitFor(() => expect(composer().props.value).toBe(''));
-    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_evolution_disabled' });
-    await refresh();
-    expect(frames(append)).toHaveLength(1);
-  });
-
-  // The app is killed while Send waits for its answer, at revision rev; the restart shows the thread at revision.
-  async function killDuringSend(revision: string) {
-    show = finished('rev');
-    receipt = undefined;
-    await open();
-    send('Kill now');
-    await waitFor(() => expect(frames(append)).toHaveLength(1));
-    const original = frames(append)[0];
-    show = finished(revision);
-    await restart();
-    await waitFor(() => expect(frames(status)).toHaveLength(1));
-    expect(frames(status)[0]).toMatchObject({ thread_id, original_request_id: original.request_id });
-    return original;
-  }
-
-  test('a kill during Send looks up the exact request and never replays it against a changed revision', async () => {
-    // The stand-in answers the third lookup as saved. On the repaired code that is the one after the fresh read.
-    lookupReply = () => frames(status).length > 2 ? { state: 'saved', dispatch_id: 'route', destination_thread_id: thread_id } : undefined;
-    const original = await killDuringSend('changed');
-    await refresh();
-    await refresh();
-    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ state: 'saved', destinationThreadId: thread_id }));
-    expect(frames(status).length).toBeGreaterThanOrEqual(3);
-    for (const frame of frames(status)) expect(frame).toMatchObject({ thread_id, original_request_id: original.request_id });
-    expect(frames(append)).toHaveLength(0);
-    expect(mockStore.snapshot().threadIntents).toHaveLength(1);
-    expect(mockStore.snapshot().threadIntents[0].refusalCode).toBeUndefined();
-    expect(composer().props.value).toBe('');
-    expect(screen.queryByLabelText('Resume message “Kill now”')).toBeNull();
-    expect(screen.queryByText('Message was not sent')).toBeNull();
-  });
-
-  test('a kill during Send that both lookups miss after the revision changed offers Retry and sends once', async () => {
-    const original = await killDuringSend('changed');
-    await refresh();
-    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_revision_conflict' }));
-    expect(frames(append)).toHaveLength(0);
-    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ intent: { requestId: original.request_id, input: 'Kill now' } });
-    expect(mockStore.snapshot().threadIntents[0].state).toBeUndefined();
-    appendReply = savedFor;
-    fireEvent.press(await screen.findByLabelText('Retry message “Kill now”'));
-    expect(composer().props.value).toBe('');
-    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
-    expect(frames(append)).toEqual([{ type: append, thread_id, request_id: original.request_id, input: 'Kill now',
-      closed_decision: { route: 'reopen', expected_revision: 'changed' } }]);
-    await refresh();
-    expect(frames(append)).toHaveLength(1);
-  });
-
-  test('a kill during Send that the lookup misses at the same revision is not given back', async () => {
-    const original = await killDuringSend('rev');
-    await refresh();
-    // Today's replay of the exact frame, never a draft.
-    await waitFor(() => expect(frames(append)).toEqual([original]));
-    expect(mockStore.snapshot().threadIntents).toHaveLength(1);
-    expect(mockStore.snapshot().threadIntents[0].refusalCode).toBeUndefined();
-    expect(mockStore.snapshot().threadIntents[0].state).toBeUndefined();
-    expect(screen.queryByLabelText('Resume message “Kill now”')).toBeNull();
-    expect(composer().props.value).toBe('');
-  });
-
-  test.each([
-    ['new', 'rev', { route: 'new', expected_revision: 'rev' }],
-    ['existing', 'rev', { route: 'existing', expected_revision: 'rev', destination_id: 'thr-' + '1'.repeat(32) }],
-    ['new', 'changed', { route: 'new', expected_revision: 'rev' }],
-  ] as const)('a refused saved %s choice resumes exactly as chosen on revision %s', async (_, revision, decision) => {
-    show = finished('rev');
-    appendReply = savedFor;
-    await open();
-    await seedLegacy('Old choice', decision, true);
-    show = finished(revision);
-    await restart();
-    const retry = await screen.findByLabelText('Retry message “Old choice”');
-    expect(composer().props.value).toBe('');
-    fireEvent.press(retry);
-    if (revision === 'rev') {
-      await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
-      expect(frames(append)).toEqual([{ type: append, thread_id, request_id: 'legacy-request', input: 'Old choice', closed_decision: decision }]);
-      expect(mockStore.snapshot().threadIntents[0].destinationThreadId).toBe(savedFor({ closed_decision: decision }).destination_thread_id);
-    } else {
-      expect(retry.props.accessibilityState.disabled).toBe(true);
-      expect(frames(append)).toHaveLength(0);
-      expect(composer().props.value).toBe('');
-      expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_transition_invalid',
-        intent: { closedDecision: decision } });
-    }
-  });
-
-  test('an old saved request to another thread recovers by lookup after restart', async () => {
-    const destination = 'thr-' + '1'.repeat(32);
-    show = finished('rev');
-    await open();
-    await seedLegacy('Continue', { route: 'existing', expected_revision: 'rev', destination_id: destination }, false);
-    show = { ...wire.show, state: 'finished', pending_protocol: 'composite_v2' };
-    lookup = { state: 'saved', dispatch_id: 'r', destination_thread_id: destination };
-    await restart();
-    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ destinationThreadId: destination }));
-    expect(frames(status)[0]).toMatchObject({ thread_id, original_request_id: 'legacy-request' });
-    expect(frames(append)).toHaveLength(0);
+    openExistingThread(thread_id, go);
+    await later(5000);
+    expect(go).not.toHaveBeenCalled();
+    show = capable;
+    openExistingThread(thread_id, go); openExistingThread(thread_id, go);
+    await later(0);
+    expect(go.mock.calls).toEqual([[route]]);
+    // Without an answer it opens after a short wait.
+    holdNextShow = true;
+    openExistingThread(thread_id, go);
+    await later(1000);
+    expect(go).toHaveBeenCalledTimes(1);
+    await later(600);
+    expect(go).toHaveBeenCalledTimes(2);
   });
 
   test('neither the phone app nor its shared core contains a destination control', () => {
@@ -1134,7 +971,7 @@ test('mounted composer saves without a lead through the opted-in socket and keep
 });
 
 test('a second device without outbox data sees pending work beyond the first page with writes off', async () => {
-  show = { ...capable, append_protocol: undefined, state: 'finished' };
+  show = { ...deferred, append_protocol: undefined };
   page = (after) => ({ pending: [{ thread_id, request_id: after ? 'b' : 'a', dispatch_id: after ? 'db' : 'da', state: 'saved' }], next_key: after ? null : 4 });
   await open();
   await waitFor(() => expect(frames(pending)).toHaveLength(2));
@@ -1330,23 +1167,6 @@ test('a missing append replays the exact persisted frame after backoff, preservi
   expect(frames(legacy)).toHaveLength(0);
 });
 
-test.each(['rev', 'different'])('missing Closed reply checks the exact decision against revision %s', async revision => {
-  show = finished('rev');
-  receipt = undefined;
-  await open();
-  send('One reopen only');
-  await waitFor(() => expect(frames(append)).toHaveLength(1));
-  const original = frames(append)[0];
-  expect(original.closed_decision).toEqual({ route: 'reopen', expected_revision: 'rev' });
-  show = finished(revision);
-  receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved', destination_thread_id: thread_id };
-  await restart();
-  await waitFor(() => expect(frames(status)).toHaveLength(1));
-  await refresh();
-  expect(frames(append)).toEqual(revision === 'rev' ? [original] : []);
-  expect(frames(start)).toHaveLength(0);
-});
-
 test('lost receipt across restart uses only fresh status reads even after rollback and unknown', async () => {
   receipt = undefined;
   await open();
@@ -1411,30 +1231,6 @@ test('a failed local claim can only retry explicitly with the same ID and unchan
   expect(frames(append)).toEqual([{ type: append, thread_id, input: 'Not yet submitted', request_id: entry.intent.requestId }]);
   expect(mockStore.snapshot().threadIntents).toHaveLength(1);
   expect(screen.queryByText('Retry')).toBeNull();
-});
-
-test('a closed refusal racing a newer draft preserves both originals on restart and never replays', async () => {
-  receipt = undefined;
-  await open();
-  send('Original\n  kept');
-  await waitFor(() => expect(frames(append)).toHaveLength(1));
-  const { request_id } = frames(append)[0];
-  fireEvent.changeText(composer(), 'Newer draft');
-  await act(async () => { socket.message({ type: append + '.error', request_id, error_code: 'thread_transition_invalid' }); });
-  await waitFor(() => expect(screen.getAllByText('Retry')).toHaveLength(1));
-  expect(screen.queryByText('Failed')).toBeNull();
-  expect(screen.getByText('Original\n  kept', {exact:false})).toBeTruthy();
-  expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Newer draft');
-  expect(composer().props.value).toBe('Newer draft');
-  show = { ...capable, append_protocol: undefined, state: 'finished' };
-  await restart();
-  expect(composer().props.value).toBe('Newer draft');
-  expect(screen.getByText('Original\n  kept', { exact: false })).toBeTruthy();
-  expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_transition_invalid',
-    intent: { requestId: request_id, input: 'Original\n  kept' } });
-  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(true);
-  expect(frames(status)).toHaveLength(0);
-  expect(frames(append)).toHaveLength(0);
 });
 
 test.each(['thread_transition_invalid', 'thread_public_append_unauthorized'])('definitive %s retains the failed row, and only explicit V2 send may consume it', async (error_code) => {
@@ -1773,7 +1569,6 @@ test('Deferred without a lead sends once, stays Working while Active and returns
 test.each([
   ['Deferred with reads only', { ...deferred, append_protocol: undefined }],
   ['legacy parked with a lead', { ...wire.show, state: 'parked' }],
-  ['Closed with an invalid write advertisement', { ...capable, state: 'finished' }],
 ] as const)('%s keeps the draft and disallows both sends', async (_, detail) => {
   show = detail;
   await open();
@@ -2499,79 +2294,23 @@ describe('thread media on the shared composer', () => {
     expect(frames('transcribe_blob')).toHaveLength(1);
   });
 
-  test('a voice message in a finished thread saves there with the reopen decision', async () => {
-    show = {...finished('rev'), media_protocol:'thread_media_v1'};
-    appendReply = savedFor;
-    await editor(false, 'composer-mic-button');
-    fireEvent.press(screen.getByTestId('composer-mic-button'));
-    fireEvent.press(await screen.findByLabelText('Stop and send'));
-    await waitFor(() => expect(frames(append)).toHaveLength(1));
-    expect(frames(append)[0]).toMatchObject({ thread_id, input: 'Voice note', voice: { duration_s: 2.5 },
-      closed_decision: { route: 'reopen', expected_revision: 'rev' } });
-    await waitFor(() => expect(screen.getAllByText('Voice note')).toHaveLength(1));
-    await waitFor(() => expect(voiceServices().voiceDelivery.snapshot().takes).toHaveLength(0));
-    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ state: 'saved', destinationThreadId: thread_id });
-  });
-
-  test('a voice kill after the race rewrote the decision looks up the saved record with that decision', async () => {
-    show = {...finished('rev'), media_protocol:'thread_media_v1'};
-    appendReply = () => {
-      if (frames(append).length > 1) return undefined;
-      show = {...finished('rev2'), media_protocol:'thread_media_v1'};
-      return conflict;
-    };
-    await editor(false, 'composer-mic-button');
-    fireEvent.press(screen.getByTestId('composer-mic-button'));
-    fireEvent.press(await screen.findByLabelText('Stop and send'));
-    await waitFor(() => expect(frames(append)).toHaveLength(2));
-    const [first, second] = frames(append);
-    expect(second).toMatchObject({ request_id: first.request_id, input: 'Voice note',
-      closed_decision: { route: 'reopen', expected_revision: 'rev2' } });
-    lookup = { state: 'saved', dispatch_id: 'route', destination_thread_id: thread_id };
-    appendReply = savedFor;
-    await reopen(false);
-    await act(async () => { jest.advanceTimersByTime(2000); });
-    await waitFor(() => expect(frames(status).some(frame => frame.original_request_id === first.request_id)).toBe(true));
-    await waitFor(() => expect(screen.getAllByText('Voice note')).toHaveLength(1));
-    expect(frames(append)).toHaveLength(0);
-    expect(voiceServices().voiceDelivery.snapshot().takes).toHaveLength(0);
-    expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ state: 'saved', destinationThreadId: thread_id,
-      intent: expect.objectContaining({ closedDecision: { route: 'reopen', expected_revision: 'rev2' } }) })]);
-  });
-
-  test.each([
-    ['a malformed show', () => ({ type: 'thread_ledger.thread.show.ok', thread_id })],
-    ['a registered Chat', () => ({ ...capable, media_protocol: 'thread_media_v1', lead: { stream_id: 'fixture:lead', generation: 'g1' },
-      chat: { stream_id: 'fixture:lead', generation: 'g1' }, lead_qualifies: true })],
-  ] as const)('a voice race whose reread gives %s keeps the take refused, and Retry sends once', async (_, failed) => {
-    show = {...finished('r1'), media_protocol:'thread_media_v1'};
-    receipt = undefined;
-    await editor(false, 'composer-mic-button');
-    fireEvent.press(screen.getByTestId('composer-mic-button'));
-    fireEvent.press(await screen.findByLabelText('Stop and send'));
-    await waitFor(() => expect(frames(append)).toHaveLength(1));
-    const first = frames(append)[0];
-    // A refresh while waiting shows the thread open again.
+  test('a recording that is under way ends before the view of a finished thread closes, and keeps its words', async () => {
     show = {...capable, media_protocol:'thread_media_v1'};
+    holdVoiceTranscript = true;
+    appendReply = () => ended;
+    await editor(false, 'composer-mic-button');
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    fireEvent.press(await screen.findByLabelText('Stop and send'));
+    await waitFor(() => expect(frames('transcribe_blob')).toHaveLength(1));
+    show = {...finished('rev'), media_protocol:'thread_media_v1'};
     await refresh();
-    const before = frames('thread_ledger.thread.show').length;
-    await act(async () => {
-      show = failed() as typeof capable;
-      socket.message({ ...conflict, request_id: first.request_id });
-    });
-    await waitFor(() => expect(frames('thread_ledger.thread.show').length).toBeGreaterThan(before));
-    await screen.findByTestId('voice-send-failed');
-    expect(frames(append)).toEqual([first]);
-    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_revision_conflict' });
-    expect(mockStore.snapshot().threadIntents[0].autoResubmitted).toBeUndefined();
-    expect(voiceServices().voiceDelivery.snapshot().takes).toHaveLength(1);
-    show = {...capable, media_protocol:'thread_media_v1'};
-    appendReply = savedFor;
-    fireEvent.press(screen.getByTestId('voice-send-retry'));
-    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
-    const { closed_decision: _decision, ...plain } = first;
-    expect(frames(append)).toEqual([first, plain]);
-    await waitFor(() => expect(voiceServices().voiceDelivery.snapshot().takes).toHaveLength(0));
+    expect(screen.queryByTestId('composer-input')).toBeTruthy();
+    const { router } = require('expo-router');
+    router.back.mockClear();
+    await act(async () => { socket.message({ type: 'transcribe_blob.ok', request_id: frames('transcribe_blob')[0].request_id, text: 'Voice note', duration_s: 2.5 }); });
+    await waitFor(() => expect(voiceServices().voiceDelivery.snapshot().takes[0]).toMatchObject({ status: 'failed', transcription: { transcript: { text: 'Voice note' } } }));
+    await waitFor(() => expect(router.back).toHaveBeenCalled());
+    expect(mainBox()).toBe('');
   });
 
   async function reopen(first: boolean) {
@@ -2711,19 +2450,51 @@ describe('thread media on the shared composer', () => {
     expect(frames(start)).toHaveLength(1);
   });
 
-  test('a photo in a finished thread saves there with the reopen decision', async () => {
-    show = {...finished('rev'), media_protocol:'thread_media_v1'};
-    appendReply = savedFor;
+  test.each([['without a chat of its own', false], ['with the chat of its agent', true]])(
+    'a chosen photo and its words wait in a finished thread, %s, and stand once in the box when it is opened again', async (_kind, own) => {
+      const { setStagedAttachments } = require('../src/services/composerAttachments'), { setDraft } = require('../src/services/composerDrafts');
+      const media = {...capable, media_protocol:'thread_media_v1'}, chat = { stream_id: 'hostc:lead', generation: 'one' };
+      const renew = async () => {
+        await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+        await act(async () => { welcome(); await jest.advanceTimersByTimeAsync(0); });
+      };
+      show = own ? { ...media, lead: chat, lead_qualifies: true, chat } as any : media;
+      render(<ThreadsScreen initialThreadId={thread_id} />);
+      if (own) {
+        await waitFor(() => expect(screen.queryByTestId('chat-stream') || screen.queryByLabelText('Connecting to agent')).toBeTruthy());
+        act(() => {
+          setStagedAttachments(threadChatDraftKey(thread_id), [{ uri: 'file:///example.jpg', bytes: 123, mimeType: 'image/jpeg', width: 10, height: 10 }]);
+          setDraft(threadChatDraftKey(thread_id), 'Photo caption');
+        });
+      } else {
+        await waitFor(() => expect(screen.getByTestId('composer-plus-button').props.accessibilityState.disabled).toBe(false));
+        fireEvent.changeText(screen.getByTestId('composer-input'), 'Photo caption');
+        await stagePhoto();
+      }
+      show = {...finished('rev'), media_protocol:'thread_media_v1'};
+      await refresh();
+      await listShown();
+      await renew();
+      show = media;
+      await renew();
+      await act(async () => { fireEvent.press(await screen.findByLabelText('Open Existing')); });
+      await screen.findByTestId('composer-attachment-thumb-0');
+      expect(screen.queryAllByTestId('composer-attachment-thumb-1').length).toBe(0);
+      await waitFor(() => expect(screen.getByTestId('composer-input').props.value).toBe('Photo caption'));
+      expect([mainBox(), mockUpload.mock.calls.length, frames(append).length]).toEqual(['', 0, 0]);
+    });
+
+  test('a photo that a finished thread refuses stays with the thread', async () => {
+    show = {...capable, media_protocol:'thread_media_v1'};
+    appendReply = () => { show = finished('rev'); return ended; };
     render(<ThreadsScreen initialThreadId={thread_id} />);
     await waitFor(() => expect(screen.getByTestId('composer-plus-button').props.accessibilityState.disabled).toBe(false));
-    noDestinationControls();
     fireEvent.changeText(screen.getByTestId('composer-input'), 'Photo caption');
     await photo();
-    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
-    expect(frames(append)).toEqual([{ type: append, thread_id, request_id: expect.any(String), input: 'Photo caption',
-      attachments: [mockImage], closed_decision: { route: 'reopen', expected_revision: 'rev' } }]);
-    expect(mockUpload).toHaveBeenCalledTimes(1);
-    expect([...frames(start), ...frames(legacy)]).toEqual([]);
+    await listShown();
+    expect(frames(append)).toHaveLength(1);
+    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_transition_invalid', intent: { input: 'Photo caption', attachments: [mockImage] } });
+    expect(mainBox()).toBe('');
   });
 
   test('changing accounts during first-message voice transcription drops the result', async () => {
@@ -3026,9 +2797,9 @@ describe('open_attention browsing', () => {
     noWrites();
   });
 
-  test.each(['finished', 'parked'])('cold %s link reads the omitted thread, Back restores only filtered rows', async state => {
+  test('cold parked link reads the omitted thread, Back restores only filtered rows', async () => {
     list = filtered(wire.list.threads.slice(1));
-    show = state === 'parked' ? deferred : finished('rev');
+    show = deferred;
     await open();
     expect(frames(detail).map(frame => frame.thread_id)).toEqual([thread_id]);
     expect(historyFrames().map(frame => frame.thread)).toEqual([thread_id]);
@@ -3098,7 +2869,7 @@ describe('open_attention browsing', () => {
     list = filtered([wire.list.threads[0], source]);
     show = { ...capable, linked_from: source.thread_id };
     await open();
-    show = { ...capable, ...source };
+    show = { ...capable, ...source, state: 'open' };
     fireEvent.press(screen.getByLabelText('Open source'));
     await screen.findByText('Prior');
     list = filtered();
@@ -3263,12 +3034,29 @@ describe('history and destination authorization', () => {
     show = { ...capable, linked_from: origin.thread_id };
     await open();
     expect(frames(detail).map(frame => frame.thread_id)).toEqual([thread_id]);
-    show = { ...capable, ...origin, state: 'finished' };
+    show = { ...capable, ...origin, state: 'open' };
     timeline = { ...timeline, thread_id: origin.thread_id };
     fireEvent.press(screen.getByLabelText('Open source'));
     expect(await screen.findByText('Prior')).toBeTruthy();
-    expect(frames(detail).map(frame => frame.thread_id)).toEqual([thread_id, origin.thread_id]);
+    // The first read tells whether there is anything to open.
+    expect(frames(detail).map(frame => frame.thread_id)).toEqual([thread_id, origin.thread_id, origin.thread_id]);
     expect(historyFrames().map(frame => frame.thread)).toEqual([thread_id, origin.thread_id]);
+    expect([...frames(append), ...frames(legacy), ...frames(start), ...frames('send')]).toEqual([]);
+  });
+
+  test.each(['full', 'filtered'])('the link to a finished source does nothing, from a %s listing', async mode => {
+    const origin = { ...wire.list.threads[1], canonical_thread_id: wire.list.threads[1].thread_id, merged_into: null };
+    list = mode === 'full' ? { ...wire.list, threads: [wire.list.threads[0], origin] } : filtered([wire.list.threads[0]]);
+    show = { ...capable, linked_from: origin.thread_id };
+    await open();
+    expect(frames(detail).map(frame => frame.thread_id)).toEqual([thread_id]);
+    show = { ...capable, ...origin, state: 'finished' };
+    timeline = { ...timeline, thread_id: origin.thread_id };
+    fireEvent.press(screen.getByLabelText('Open source'));
+    await act(async () => { await jest.advanceTimersByTimeAsync(100); });
+    expect(screen.getByLabelText('Open source')).toBeTruthy();
+    expect(frames(detail).map(frame => frame.thread_id)).toEqual([thread_id, origin.thread_id]);
+    expect(historyFrames().map(frame => frame.thread)).toEqual([thread_id]);
     expect([...frames(append), ...frames(legacy), ...frames(start), ...frames('send')]).toEqual([]);
   });
 
@@ -3281,7 +3069,7 @@ describe('history and destination authorization', () => {
       ...(state === 'unregistered' ? { canonical_thread_id: origin.thread_id, merged_into: null } : {}) };
     fireEvent.press(screen.getByLabelText('Open source'));
     expect(await screen.findByText('Thread unavailable')).toBeTruthy();
-    expect(frames(detail).map(row => row.thread_id)).toEqual([thread_id, origin.thread_id]);
+    expect(frames(detail).map(row => row.thread_id)).toEqual([thread_id, origin.thread_id, origin.thread_id]);
     expect(historyFrames().map(row => row.thread)).toEqual([thread_id]);
     expect(screen.queryByLabelText('Send message')).toBeNull();
     expect([...frames(append), ...frames(legacy), ...frames(start), ...frames('send')]).toEqual([]);
@@ -3351,26 +3139,6 @@ describe('history and destination authorization', () => {
     expect(screen.queryByText('Thread unavailable')).toBeNull();
     expect(composer().props.value).toBe('Keep the current draft on screen');
   });
-});
-
-test.each(['full', 'filtered'])('a finished reply from a %s list reads no destination inventory', async mode => {
-  const source = wire.list.threads[0];
-  const destination = { ...wire.list.threads[1], title: 'Scheduled follow-up', state: 'parked',
-    canonical_thread_id: wire.list.threads[1].thread_id, merged_into: null };
-  inventory = { ...wire.list, threads: [source, destination] };
-  list = mode === 'full' ? inventory
-    : { ...wire.list, threads: [], view: 'open_attention' };
-  show = finished('rev');
-  await open();
-  fireEvent.changeText(composer(), 'Keep this draft');
-  await act(async () => { jest.advanceTimersByTime(0); });
-  noDestinationControls();
-  expect(frames('thread_ledger.thread.list').filter(row => !row.view)).toHaveLength(0);
-  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(false);
-  expect(composer().props.value).toBe('Keep this draft');
-  await back();
-  if (mode === 'filtered') expect(screen.queryByLabelText('Open Scheduled follow-up')).toBeNull();
-  expect([...frames(append), ...frames(legacy), ...frames(start), ...frames('send')]).toEqual([]);
 });
 
 describe('ordinary desk thread reading and sending', () => {
@@ -4079,7 +3847,7 @@ describe('ordinary desk thread reading and sending', () => {
     });
 
     test.each([
-      ['a waiting question', { waiting_for_operator: ['q-1'] }], ['held work', { held: [{}] }], ['a finished thread', { state: 'finished' }],
+      ['a waiting question', { waiting_for_operator: ['q-1'] }], ['held work', { held: [{}] }],
       ['a hold', { rolling: { ...rolling, hold: { revision: 'hold', until: null } } }],
       ['a proposal', { rolling: { ...rolling, proposal: { revision: 'close' } } }],
       ['a listed question', { rolling: { ...rolling, question_ids: ['q-1'] } }],
@@ -10269,9 +10037,9 @@ describe('ordinary desk thread reading and sending', () => {
     expect(frames('send')).toHaveLength(0);
   }
 
-  test.each(['saved lead-only', 'new lead-only', 'finished exact link'])(
+  test.each(['saved lead-only', 'new lead-only', 'parked exact link'])(
     'projects %s through ordinary Chat without showing registry metadata', async mode => {
-      const linked = mode === 'finished exact link';
+      const linked = mode === 'parked exact link';
       const opened = threadEvent(0, 'opened', planner);
       const assigned = threadEvent(1, 'lead_set', 'fixture:first @ initial-generation');
       const changed = threadEvent(6, 'lead_set', 'fixture:second @ next-generation replaces fixture:first @ initial-generation');
@@ -10283,7 +10051,7 @@ describe('ordinary desk thread reading and sending', () => {
       // A genuine bubble can contain the same words as an operational record.
       const content = [reply(3, assigned.opening_words), entry(2, planner)];
       if (linked) {
-        show = { ...finished('finished-fixture'), title: planner, lead, lead_qualifies: true };
+        show = { ...deferred, title: planner, lead, lead_qualifies: true } as any;
         list = { ...list, threads: [] };
       }
       timeline = asPage(mode === 'new lead-only' ? [assigned, opened] : [...content, assigned, opened]);
@@ -11571,7 +11339,7 @@ describe('Status when the connection is renewed', () => {
     await openStatus();
     fireEvent.press(screen.getByLabelText('Back to conversation'));
     await back();
-    show = { ...capable, ...second };
+    show = { ...capable, ...second, state: 'open' };
     fireEvent.press(screen.getByLabelText('Open Prior'));
     await settle();
     expect(isOpen()).toBe(false);
