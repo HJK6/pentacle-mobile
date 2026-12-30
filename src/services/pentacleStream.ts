@@ -5401,8 +5401,12 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
           if (refusesPhone(code)) announceAccessRefusal();
           if (expected === 'thread_ledger.thread.spawn') {
             // Only a terminal rejection frees the launch key. A slow or lost confirmation may have created the agent.
-            const rejected = ['spawn_failed', 'spawn_catalog_version_conflict', 'spawn_queue_timeout', 'spawn_queue_evicted'].includes(code);
-            const reason = code === 'thread_spawn_pending' ? 'Still connecting. Retry to check this agent.'
+            // These start nothing either. Only a person at that computer can go on, and the service says how.
+            const needsPerson = ['claude_folder_trust_required', 'claude_permission_mode_required', 'codex_sign_in_required'].includes(code);
+            const rejected = needsPerson || ['spawn_failed', 'spawn_catalog_version_conflict', 'spawn_queue_timeout', 'spawn_queue_evicted'].includes(code);
+            const words = needsPerson && typeof message.error === 'string' && message.error.startsWith(`${code}: `)
+              ? message.error.slice(code.length + 2) : '';
+            const reason = words ? words : code === 'thread_spawn_pending' ? 'Still connecting. Retry to check this agent.'
               : rejected ? 'Agent could not start. Check the selection and retry.' : 'Could not confirm the agent. Retry to check this launch.';
             pending.reject(Object.assign(new Error(reason), { errorCode: rejected ? code : 'spawn_indeterminate' }));
             return;
