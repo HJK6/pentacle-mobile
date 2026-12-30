@@ -7,7 +7,7 @@ import type { Delivery } from '../chat/Delivery';
 import type { DashboardLink, ThreadMedia } from 'pentacle-chat-core';
 import type { PentacleMessageSummary } from 'pentacle-chat-core';
 import type { RecordSend, ThreadMediaDraft } from '../../services/threadSendProtocol';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { Fonts } from '../../../constants/Colors';
@@ -21,6 +21,7 @@ import { usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
 import Starfield from '../Starfield';
 import { useTabInsets } from '../TabScreen';
 import { SavedCover } from './SavedChat';
+import { openUnlessFinished } from '../../services/finishedThreads';
 import { Chat, ThreadQuestions, useChatQuestions } from '../chat/Chat';
 import type { ThreadTimeline, ThreadLead, ThreadTimelineKey, ThreadTimelineEntry } from '../../services/threadLedger';
 import { ThreadStatusDetail } from './ThreadStatusDetail';
@@ -81,6 +82,9 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
   const selectedId = selectedThreadId === undefined ? localSelectedId : selectedThreadId;
   const select = (id: string | null) => { if (selectedThreadId === undefined) setLocalSelectedId(id); onSelectThread?.(id); };
+  const shown = useRef(selectedThreadId);
+  shown.current = selectedThreadId;
+  const openSource = (id: string) => openUnlessFinished(id, () => { if (shown.current === selectedThreadId) select(id); });
   const selected = threads.find((thread) => thread.id === selectedId);
   // Status needs only the keys of compact messages in the selected ledger.
   const pages = selected?.chat ? undefined : selected?.pages;
@@ -173,7 +177,7 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
             coveredConfirmed: selected.coveredConfirmed, delivery: delivery?.source, intents, remote, loadingEarlier, mediaDraft,
             draft: drafts?.[selected.id], canSend: !!sendEnabled && !sendPending}}
           actions={{
-            delivery: delivery?.actions, onSource: select,
+            delivery: delivery?.actions, onSource: openSource,
             onLoadEarlier: onLoadEarlier ? cursor => onLoadEarlier(selected.id, cursor) : undefined,
             onDraftChange: onDraftChange ? text => onDraftChange(selected.id, text) : undefined,
             onSend: onSend ? (...args) => onSend(selected.id, ...args) : undefined,

@@ -1,5 +1,5 @@
 import { uuid } from 'expo-modules-core';
-import { closedRevision, createThreadReplayBackoff, decodeThreadShow, type ClosedDecision } from 'pentacle-chat-core';
+import { createThreadReplayBackoff, decodeThreadShow, type ClosedDecision } from 'pentacle-chat-core';
 import { outboxStore, type ThreadOutboxIntent } from './outboxStore';
 import { createThreadSendBinding, readThreadLedger, voiceTransportSnapshot } from './pentacleStream';
 import { threadShowRequest } from './threadLedger';
@@ -14,7 +14,7 @@ export type ThreadVoiceDeliveryResult =
 // The normal thread coordinator owns lookup and exact-ID replay. Its existing
 // backoff survives the fresh authorization binding for each voice attempt.
 const replayDue = createThreadReplayBackoff();
-// A reopen, or no decision at all, is what Send picks from the thread it reads.
+// A reopen comes from an earlier version. Only the assistant opens a finished thread again.
 const automatic = (decision?: ClosedDecision) => !decision || decision.route === 'reopen';
 const withDecision = (intent: ThreadOutboxIntent, decision?: ClosedDecision): ThreadOutboxIntent => {
   const { closedDecision: _old, ...rest } = intent;
@@ -71,11 +71,7 @@ export async function deliverThreadVoice(take: VoiceTakeManifest, text: string, 
   const current = await readShow();
   if (!current) throw new VoiceStorageError('thread_destination_unavailable');
   if (previous?.refusalCode && !allowRefusedRetry) return { state: 'failed', code: previous.refusalCode };
-  // A new or refused send takes its automatic decision from this read; an unsent saved one keeps its own.
-  if (!previous || previous.refusalCode) {
-    const revision = closedRevision(current, threadId);
-    intent = withDecision(intent, chosen ?? (revision ? { route: 'reopen', expected_revision: revision } : undefined));
-  }
+  if (!previous || previous.refusalCode) intent = withDecision(intent, chosen);
   if (!previous?.state && (!previous?.transportStarted || previous.refusalCode)
     && !threadTargetMatches(intent, current, true)) throw new VoiceStorageError('thread_destination_unavailable');
   try {

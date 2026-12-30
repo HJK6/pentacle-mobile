@@ -1,11 +1,11 @@
 import { router } from 'expo-router';
 import { Linking } from 'react-native';
 import type { MdInline } from 'pentacle-chat-core';
-import { threadRoute } from './threadNavigation';
+import { openExistingThread } from './threadNavigation';
 
 export function openMessageLink(href: string): void {
   const thread = /^\/next\/\?thread=(thr-[a-f0-9]{32})$/.exec(href);
-  if (thread) router.push(threadRoute(thread[1]));
+  if (thread) openExistingThread(thread[1], router.push);
   else void Linking.openURL(href).catch(() => undefined);
 }
 

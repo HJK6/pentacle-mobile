@@ -14,6 +14,7 @@ import { threadLaneDecoration, threadLaneLabel, threadMarks, type ThreadListPosi
 import { type CatalogRevision, type ReviewLink, type RetainedReview, type OpenThreadQuestion } from '../../services/threadStatusContext';
 import { threadChatCache, type ChatShow as Detail } from '../../services/threadChatCache';
 import { savedThreads } from '../../services/savedThreads';
+import { threadFinished, useThreadWork } from '../../services/finishedThreads';
 import { useThreadStatusContext } from './useThreadStatusContext';
 import { useThreadMilestones } from './useThreadMilestones';
 import { useThreadStatus, type WarmStatus } from './useThreadStatus';
@@ -314,6 +315,24 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       else if (active.current) setRead({ ...active.current, verifiedOn: refreshKey, combinedTitle: next.title });
     } catch { /* Leave the neutral unavailable view until the next access check. */ }
   }, [isShowCurrent, reader, refreshKey, rejectRead, setRead]);
+  // A finished thread has no view. What is running for it ends first, then the screen goes back to where it was opened from.
+  // Every check says it anew, so an end that nothing else tells is seen by the next one.
+  const [finished, setFinished] = useState<{ id: string }>();
+  const leave = useRef(() => {});
+  const working = useThreadWork(finished?.id) || !!sendPending || !!delivery?.source.submitting?.length;
+  useEffect(() => {
+    if (!finished || working) return;
+    const { id } = finished;
+    setFinished(undefined);
+    if (active.current?.threadId !== id) return;
+    epoch.current += 1;
+    endRecap();
+    warm.last = undefined;
+    threadChatCache.drop(id);
+    savedThreads.drop(id);
+    reads.invalidateShow(id);
+    leave.current();
+  }, [finished, working, endRecap, warm, reads]);
   const signalRead = useRef<((kind: Signal) => void) | undefined>(undefined);
   const signal = useCallback((kind: Signal) => signalRead.current?.(kind), []);
   // Keep the permission object across equal answers. A slower page can still
@@ -382,6 +401,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         if (!isShowCurrent(version, token)) return;
         if (following && !destination(row, threadId)) { rejectRead(threadId, true); return; }
         if (row?.merged_into) return checkCombined(threadId, row.merged_into, token, row);
+        if (threadFinished(row)) { setFinished({ id: threadId }); return; }
         const show = detail(row, threadId, reader, renew);
         if (show === 'pending' || (show && !show.chat)) {
           threadChatCache.keep(ticket, chatScope, threadId);
@@ -425,6 +445,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     })();
   }, [reader, readLatest, setRead, acceptPages, onReadFailure, onSelection, onShow, isCurrent, isShowCurrent, refreshKey, rejectRead, reads, chatScope, warm, checkCombined,
     openRecap, endRecap, readShow]);
+  leave.current = onBack ?? (() => select(null));
   const openedInitial = useRef<string | undefined>(undefined);
   useEffect(() => {
     // A saved list row is not a live one: a link opens once the live list has answered, as before saved lists.
@@ -459,6 +480,10 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     })();
   }, [reader, setRead, acceptPages, onReadFailure, isCurrent, refreshKey, rejectRead]);
   const awaitingReply = useThreadSignals(current?.threadId, current?.reader === reader ? current.show : null, intents, signal);
+  // The service refused a message as one for a finished thread. The view does not wait for its next check.
+  const late = (intents ?? []).flatMap(entry => entry.kind === 'thread_intent' && entry.refusalCode === 'thread_transition_invalid'
+    && entry.intent.threadId === current?.threadId ? [entry.intent.requestId] : []).join();
+  useEffect(() => { if (late) signal('access'); }, [late, signal]);
   // The screen retires its attention facts a minute after a list read without an answer.
   const list = useRef({ overviews, listPending });
   list.current = { overviews, listPending };
@@ -548,6 +573,8 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
           await handlers.current.checkCombined(id, row.merged_into, token, row);
           return;
         }
+        if (threadFinished(row)) { noHistory(); setFinished({ id }); return; }
+        setFinished(undefined);
         if (active.current?.combinedTarget && !destination(row, id)) {
           noHistory();
           handlers.current.rejectRead(id, true);
@@ -776,6 +803,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         await checkCombined(id, row.merged_into, token, row);
         return null;
       }
+      if (threadFinished(row)) { setFinished({ id }); return null; }
       const show = detail(row, id, reader);
       if (!show || show === 'pending' || show.thread_id !== id || show.canonical_thread_id !== id
         || show.merged_into !== null || show.state === 'unregistered') {

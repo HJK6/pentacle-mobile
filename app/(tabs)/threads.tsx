@@ -11,7 +11,7 @@ import type { Delivery } from '../../src/components/chat/Delivery';
 import { useActiveTheme } from '../../constants/themes';
 import { Fonts } from '../../constants/Colors';
 import { useIsFocused, useNavigation, type NavigationProp, type NavigationState, type ParamListBase } from '@react-navigation/native';
-import { threadMedia, type ThreadMedia, canWriteThreadRecord, closedRevision } from 'pentacle-chat-core';
+import { threadMedia, type ThreadMedia, canWriteThreadRecord } from 'pentacle-chat-core';
 import { isThreadVoiceRequestId, supportsThreadMedia, threadChatDraftKey, threadPhotoInput, threadTargetMatches } from '../../src/services/threadSendProtocol';
 import type { PhotoClaim } from '../../src/services/threadSendProtocol';
 import { holdThreadSend, holdsThreadSend, useHeldThreadSends } from '../../src/services/heldThreadSends';
@@ -272,8 +272,6 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       latest: id => scopedRead(() => readLatestThreadTimeline(id, newId())),
     };
   }, [authScope, viewScope]);
-  // A finished thread offered for closed sends takes an ordinary message and reopens with it.
-  const closed = selected && closedRevision(showRef.current?.show ?? null, selected);
   const openCreated = (id: string, chat: ThreadLead) => {
     onLeaveLink?.();
     const created = { scope: transport.scopeGeneration, id, chat };
@@ -539,12 +537,11 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   }, [retireInput]);
   // The words go to their row at the tap. A later message waits behind an earlier one that is still held.
   const sendLater = (id: string, input: string, show: ThreadShow, onConsumed?: () => void) => {
-    const closed = closedRevision(show, id), record = !!closed || canWriteThreadRecord(show, id, true);
+    const record = canWriteThreadRecord(show, id, true);
     if (!input.trim() || !record && !hasThreadAppendTarget(show, id, true)) return;
     const saved = outboxStore.snapshot();
     const intent: ThreadOutboxIntent = { threadId: id, requestId: newId(), input,
       draftRevision: draftRevisions.current[id] ?? saved.threadDraftRevisions[id] ?? newId(),
-      ...(closed ? { closedDecision: { route: 'reopen' as const, expected_revision: closed } } : {}),
       ...(record ? { protocol: 'composite_v2' as const } : { expectedLead: { ...show.append_target! } }) };
     onConsumed?.();
     draftRevisions.current[id] = newId();
@@ -566,10 +563,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     const away = awayShow(id) ?? (holdsThreadSend(id) && current?.isCurrent() ? target?.show : undefined);
     if (away && !media && !draftResumeIds.current[id]) return sendLater(id, text, away, onConsumed);
     if ((busyRef.current && pendingInput.current) || !current?.isCurrent() || selectedRef.current !== id || !target || (!text.trim() && !media?.attachments?.length)) return;
-    // The show used for Send decides: a finished thread reopens at the revision it shows.
-    const closed = closedRevision(target.show, id);
-    const reopen = closed ? { route: 'reopen' as const, expected_revision: closed } : undefined;
-    const record = !!closed || canWriteThreadRecord(target.show, id, true);
+    const record = canWriteThreadRecord(target.show, id, true);
     if (!record && !hasThreadAppendTarget(target.show, id, true)) return;
     if (media && (!record || !supportsThreadMedia(target.show))) { setError('Thread media unavailable'); return; }
     const input = threadPhotoInput(text, media);
@@ -578,9 +572,9 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     const prior = resumedId ? current.snapshot()?.threadIntents.find((entry) => entry.intent.requestId === resumedId && entry.intent.threadId === id && resumable(entry) && entry.intent.input === input) : undefined;
     // Editing a restored photo selection starts a different request.
     const resumed = prior && JSON.stringify(threadMedia(prior.intent)) === JSON.stringify(media ?? {}) ? prior : undefined;
-    // A saved new or existing choice repeats exactly and is never redirected to this thread.
+    // A saved new or existing choice repeats exactly and is never redirected to this thread. A reopen of an earlier version is left out.
     const saved = resumed?.intent.closedDecision;
-    const decision = saved && saved.route !== 'reopen' ? saved : reopen;
+    const decision = saved?.route === 'reopen' ? undefined : saved;
     const retryTarget = resumed?.refusalCode && record
       ? {...resumed.intent, closedDecision: decision} : resumed?.intent;
     if ((resumedId && !prior) || (retryTarget && !threadTargetMatches(retryTarget, target.show, true))) {
@@ -589,7 +583,6 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     }
     const intent: ThreadOutboxIntent = resumed?.intent ?? {
       threadId: id, requestId: claim?.requestId ?? newId(), input, draftRevision: revision, ...media,
-      ...(reopen ? {closedDecision: reopen} : {}),
       ...(record ? { protocol: 'composite_v2' as const } : { expectedLead: { ...target.show.append_target! } }),
     };
     pendingInput.current = onConsumed ? { binding: current, id, revision, retire: onConsumed } : null;
@@ -670,10 +663,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       if (!current?.isCurrent() || id !== entry.intent.threadId || statusInFlight.current.has(key)) return;
       statusInFlight.current.add(key); setError('');
       const claimed = () => updateIntents(current, id);
-      const closed = showRef.current && closedRevision(showRef.current.show, id);
       const saved = entry.intent.closedDecision;
-      const decision = saved && saved.route !== 'reopen' ? saved
-        : closed ? {route:'reopen' as const, expected_revision:closed} : undefined;
+      const decision = saved?.route === 'reopen' ? undefined : saved;
       const work = entry.error === 'not_saved' ? current.coordinator.send(entry.intent, claimed)
         : current.coordinator.resumeUnstarted(entry.intent, claimed, entry.refusalCode ? async () => true : undefined, decision);
       void work
@@ -720,12 +711,11 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const resumedId = selected ? draftResumeIds.current[selected] : undefined;
   const submittedRevision = !resumedId && !!selected && !!draftRevisions.current[selected] && intents.some((entry) => entry.intent.draftRevision === draftRevisions.current[selected]);
   const resumedEntry = resumedId ? intents.find((entry) => entry.intent.requestId === resumedId && resumable(entry)) : undefined;
-  const recordEnabled = !!selected && (canWriteThreadRecord(showRef.current?.show ?? null, selected, !!binding?.isCurrent())
-    || !!closed && !!binding?.isCurrent());
+  const recordEnabled = !!selected && canWriteThreadRecord(showRef.current?.show ?? null, selected, !!binding?.isCurrent());
   const resumedTargetReady = !resumedId || (!!resumedEntry && (resumedEntry.refusalCode
     && resumedEntry.intent.protocol === 'composite_v2' ? recordEnabled : targetMatches(resumedEntry)));
   const away = awayShow(selected);
-  const canSend = !!away && !!selected && (canWriteThreadRecord(away, selected, true) || !!closedRevision(away, selected) || hasThreadAppendTarget(away, selected, true))
+  const canSend = !!away && !!selected && (canWriteThreadRecord(away, selected, true) || hasThreadAppendTarget(away, selected, true))
     || !!binding?.isCurrent() && !!selected && !!showRef.current
     && (recordEnabled || hasThreadAppendTarget(showRef.current.show, selected, true))
     && !submittedRevision && resumedTargetReady && error !== 'Draft could not be saved';
@@ -766,12 +756,10 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     actions: { resume, retry, checkStatus, retryText: async (id, input, replacesTextId, saved) => {
       const current = bindingRef.current, target = showRef.current;
       if (id !== selectedRef.current || !current?.isCurrent() || !target || target.show.chat) throw new Error('Thread unavailable');
-      const revision = closedRevision(target.show, id);
-      const record = !!revision || canWriteThreadRecord(target.show, id, true);
+      const record = canWriteThreadRecord(target.show, id, true);
       if (!record && !hasThreadAppendTarget(target.show, id, true)) throw new Error('Thread unavailable');
       // The current draft and its attachments have no part in this Retry.
       const intent: ThreadOutboxIntent = {threadId:id, input, replacesTextId, requestId:newId(),
-        ...(revision && {closedDecision:{route:'reopen' as const, expected_revision:revision}}),
         ...(record ? {protocol:'composite_v2' as const} : {expectedLead:{...target.show.append_target!}})};
       try { await current.coordinator.send(intent, () => updateIntents(current, id), saved); }
       finally { if (current.isCurrent() && bindingRef.current === current) updateIntents(current, id); }

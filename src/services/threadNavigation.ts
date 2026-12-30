@@ -5,5 +5,7 @@ export function threadRoute(threadId: string): ThreadRoute {
   return { pathname: '/pentacle/thread/[threadId]', params: { threadId } };
 }
 export function openExistingThread(threadId: string, navigate: (route: ThreadRoute) => void): void {
-  navigate(threadRoute(threadId));
+  const route = threadRoute(threadId);
+  const { openUnlessFinished } = require('./finishedThreads') as typeof import('./finishedThreads');
+  openUnlessFinished(threadId, () => navigate(route));
 }
