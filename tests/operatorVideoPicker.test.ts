@@ -1,12 +1,14 @@
-import { pickImagesFromLibrary } from '../src/services/imageCapture';
+import { ImageFileRefusedError, pickImagesFromLibrary } from '../src/services/imageCapture';
 import { uploadStagedAttachments } from '../src/services/attachmentUpload';
+import * as tracks from '../src/services/videoTracks';
+import * as fs from 'expo-file-system/legacy';
 import { launchImageLibraryAsync } from 'expo-image-picker';
 
 jest.mock('expo-image-picker', () => ({
   launchImageLibraryAsync:jest.fn(), requestMediaLibraryPermissionsAsync:async () => ({granted:true}),
   VideoExportPreset:{Passthrough:0,H264_1920x1080:7},UIImagePickerPreferredAssetRepresentationMode:{Current:'current'},
 }));
-jest.mock('expo-file-system/legacy',()=>({EncodingType:{Base64:'base64'},readAsStringAsync:async(_:string,o:{position:number,length:number})=>mockSample.subarray(o.position,o.position+o.length).toString('base64'), getInfoAsync:async()=>({exists:true,size:mockLength})}));
+jest.mock('expo-file-system/legacy',()=>({__esModule:true,EncodingType:{Base64:'base64'},readAsStringAsync:async(_:string,o:{position:number,length:number})=>mockSample.subarray(o.position,o.position+o.length).toString('base64'), getInfoAsync:async()=>({exists:true,size:mockLength})}));
 jest.mock('expo-image-manipulator',()=>({}));
 jest.mock('../src/services/pentacleStream',()=>({}));
 const choose = (assets:unknown[]) => (launchImageLibraryAsync as jest.Mock).mockResolvedValueOnce({assets});
@@ -75,6 +77,47 @@ test('spatial audio alone is refused, as is an incompatible export',async()=>{
   mockLength=mockSample.length;
   choose([clip]);
   await expect(pickImagesFromLibrary(5,offer)).rejects.toThrow('Try another video.');
-  (launchImageLibraryAsync as jest.Mock).mockRejectedValueOnce({code:'ERR_FAILED_TO_TRANSCODE_VIDEO'});
-  await expect(pickImagesFromLibrary(5,offer)).rejects.toThrow('Try another video.');
+  for (const code of ['ERR_UNSUPPORTED_VIDEO_EXPORT_PRESET','ERR_FAILED_TO_TRANSCODE_VIDEO']) {
+    (launchImageLibraryAsync as jest.Mock).mockRejectedValueOnce({code});
+    await expect(pickImagesFromLibrary(5,offer)).rejects.toThrow('Try another video.');
+  }
+});
+
+test.each(['ERR_FAILED_TO_PICK_VIDEO','ERR_FAILED_TO_READ_VIDEO','ERR_FAILED_TO_READ_VIDEO_SIZE',
+  'ENOSPC','provider_unavailable'])('passes %s to the library failure handler',async code=>{
+  const error=Object.assign(new Error('picker failed'),{code});
+  (launchImageLibraryAsync as jest.Mock).mockRejectedValueOnce(error);
+  await expect(pickImagesFromLibrary(1,offer)).rejects.toBe(error);
+});
+
+test('an unavailable export is not a format refusal',async()=>{
+  for (const info of [{exists:false},{exists:true,isDirectory:true},{exists:true,isDirectory:false,size:0}]) {
+    const stat=jest.spyOn(fs,'getInfoAsync').mockResolvedValueOnce(info as fs.FileInfo);
+    try {
+      choose([clip]);
+      const result=pickImagesFromLibrary(1,offer);
+      await expect(result).rejects.toThrow();
+      await expect(result).rejects.not.toBeInstanceOf(ImageFileRefusedError);
+    } finally { stat.mockRestore(); }
+  }
+});
+
+test('a failed range read reaches the library failure handler',async()=>{
+  mockSample=example('avc1','mp4a');
+  mockLength=mockSample.length;
+  const error=new Error('read interrupted');
+  const read=jest.spyOn(fs,'readAsStringAsync').mockRejectedValueOnce(error);
+  try {
+    choose([clip]);
+    await expect(pickImagesFromLibrary(1,offer)).rejects.toBe(error);
+  } finally { read.mockRestore(); }
+});
+
+test('an unexpected validator error cannot supply visible text',async()=>{
+  const error=new Error('This video is unavailable');
+  const check=jest.spyOn(tracks,'checkVideoTracks').mockRejectedValueOnce(error);
+  try {
+    choose([clip]);
+    await expect(pickImagesFromLibrary(1,offer)).rejects.toBe(error);
+  } finally { check.mockRestore(); }
 });

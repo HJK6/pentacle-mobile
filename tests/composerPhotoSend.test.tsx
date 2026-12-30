@@ -1047,14 +1047,15 @@ test('a single library video takes its caption on Send and leaves the next edit 
     expect(attachmentUpload.uploadStagedAttachments).not.toHaveBeenCalled();
   } finally { send.mockRestore(); current.mockRestore(); available.mockRestore(); }
 });
-test.each(['cancel','fail'])('library export shows progress and keeps the exact caption on %s', async outcome => {
+test.each(['cancel','fail','read'])('library export shows progress and keeps the exact caption on %s', async outcome => {
   const caption='  Cafe\u0301  ';
   const worker=require('../src/services/operatorVideoSend');
   const available=jest.spyOn(worker,'videoOffer').mockResolvedValue({maxBytes:200000000});
   const alert=jest.spyOn(require('react-native').Alert,'alert').mockImplementation(()=>undefined);
   let finish!: () => void;
   imageCapture.pickImagesFromLibrary.mockImplementationOnce(() => new Promise((resolve,reject) => {
-    finish=() => outcome==='cancel' ? resolve([]) : reject(new imageCapture.ImageFileRefusedError('This video cannot be played in chat. Try another video.'));
+    finish=() => outcome==='cancel' ? resolve([]) : outcome==='read' ? reject(new Error('read interrupted'))
+      : reject(new imageCapture.ImageFileRefusedError('This video cannot be played in chat. Try another video.'));
   }));
   try {
     render(<SessionScreen />);
@@ -1072,6 +1073,7 @@ test.each(['cancel','fail'])('library export shows progress and keeps the exact 
     expect(mockActions.sendTurn).not.toHaveBeenCalled();
     expect(attachmentUpload.uploadStagedAttachments).not.toHaveBeenCalled();
     if (outcome==='cancel') expect(alert).not.toHaveBeenCalled();
+    else if (outcome==='read') expect(alert).toHaveBeenCalledWith('Pentacle','Could not open the photo library.');
     else expect(alert).toHaveBeenCalledWith('Pentacle','This video cannot be played in chat. Try another video.');
   } finally { available.mockRestore(); alert.mockRestore(); }
 });

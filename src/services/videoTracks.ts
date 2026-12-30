@@ -1,8 +1,8 @@
 import { readVoiceRange } from './voiceUpload';
-import { VIDEO_FORMAT } from './operatorVideoUpload';
+import { VIDEO_FORMAT, VideoFileRefusedError } from './operatorVideoUpload';
 
 type Box = { type:string; start:number; end:number };
-const fail = (): never => { throw new Error(VIDEO_FORMAT); };
+const fail = (): never => { throw new VideoFileRefusedError(VIDEO_FORMAT); };
 
 /** Check sample descriptions before upload. Skip payloads by offset, including
  * when moov is after mdat. The service independently probes the actual streams. */
@@ -10,7 +10,7 @@ export async function checkVideoTracks(uri:string, size:number) {
   let remaining = 1024;
   const read = async (start:number,length:number,end:number) => {
     if (--remaining < 0 || start+length > end) return fail();
-    const bytes = await readVoiceRange(uri,start,length).catch(fail);
+    const bytes = await readVoiceRange(uri,start,length);
     return new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
   };
   const four = (data:DataView,offset:number) => String.fromCharCode(

@@ -12,13 +12,14 @@ export type VideoRpc = (verb: 'begin'|'append'|'finish'|'get'|'cancel'|'limits',
 
 export const ONE_VIDEO = 'Send one video at a time, without other attachments.';
 export const VIDEO_FORMAT = 'This video cannot be played in chat. Try another video.';
+export class VideoFileRefusedError extends Error {}
 export const videoError = (code: string) => Object.assign(new Error(code), {code});
 export const videoId = (value: unknown): value is string => typeof value === 'string' && /^vid-[0-9a-f]{32}$/.test(value);
 
 export function checkVideoSize(bytes: number, limit: number) {
   if (!Number.isSafeInteger(limit) || limit <= 0) throw videoError('operator_videos_disabled');
-  if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error(VIDEO_FORMAT);
-  if (bytes > limit) throw new Error(`This video is ${chatVideoSizeLabel(bytes)}. A video can be up to ${chatVideoSizeLabel(limit)}.`);
+  if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new VideoFileRefusedError(VIDEO_FORMAT);
+  if (bytes > limit) throw new VideoFileRefusedError(`This video is ${chatVideoSizeLabel(bytes)}. A video can be up to ${chatVideoSizeLabel(limit)}.`);
 }
 
 export function checkedVideo(asset: {type?:string|null; fileName?:string|null; mimeType?:string|null; duration?:number|null; uri:string},
@@ -26,7 +27,7 @@ export function checkedVideo(asset: {type?:string|null; fileName?:string|null; m
   checkVideoSize(bytes, limit);
   const name = chatVideoFilename(asset.fileName || asset.uri.split('/').pop());
   if (asset.type !== 'video' || !asset.uri.startsWith('file:///') || !/\.(mp4|mov)$/i.test(name)
-    || (asset.mimeType && !/^video\/(mp4|quicktime)$/i.test(asset.mimeType))) throw new Error(VIDEO_FORMAT);
+    || (asset.mimeType && !/^video\/(mp4|quicktime)$/i.test(asset.mimeType))) throw new VideoFileRefusedError(VIDEO_FORMAT);
   const durationMs = Math.round(asset.duration ?? 0);
   return { name, bytes, durationMs: Number.isSafeInteger(durationMs) && durationMs > 0 ? durationMs : 0 };
 }

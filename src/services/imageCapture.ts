@@ -1,4 +1,4 @@
-import { checkedVideo, ONE_VIDEO, VIDEO_FORMAT, type PickedVideo, type VideoOffer } from './operatorVideoUpload';
+import { checkedVideo, ONE_VIDEO, VIDEO_FORMAT, VideoFileRefusedError, type PickedVideo, type VideoOffer } from './operatorVideoUpload';
 import { checkVideoTracks } from './videoTracks';
 import { Alert, Image, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
@@ -177,8 +177,7 @@ export async function pickImagesFromLibrary(
     selectionLimit,
     quality: 0.9,
   }).catch(error => {
-    if (offer && ['ERR_FAILED_TO_TRANSCODE_VIDEO', 'ERR_UNSUPPORTED_VIDEO_EXPORT_PRESET',
-      'ERR_FAILED_TO_READ_VIDEO', 'ERR_FAILED_TO_READ_VIDEO_SIZE', 'ERR_FAILED_TO_PICK_VIDEO'].includes(error?.code)) {
+    if (offer && ['ERR_FAILED_TO_TRANSCODE_VIDEO', 'ERR_UNSUPPORTED_VIDEO_EXPORT_PRESET'].includes(error?.code)) {
       throw new ImageFileRefusedError(VIDEO_FORMAT);
     }
     throw error;
@@ -187,17 +186,19 @@ export async function pickImagesFromLibrary(
   const clip = result.assets.find(a => a.type === 'video' || a.type === 'pairedVideo' || a.mimeType?.startsWith('video/'));
   if (clip) {
     if (!offer || result.assets.length !== 1) throw new ImageFileRefusedError(ONE_VIDEO);
-    if (!clip.uri.startsWith('file:///')) throw new ImageFileRefusedError(VIDEO_FORMAT);
+    if (!clip.uri.startsWith('file:///')) throw new Error('Picked file is not readable');
     const info = await FileSystem.getInfoAsync(clip.uri);
-    if (!info.exists || info.isDirectory) throw new ImageFileRefusedError(VIDEO_FORMAT);
+    if (!info.exists || info.isDirectory || !Number.isSafeInteger(info.size) || info.size <= 0) {
+      throw new Error('Picked file is not readable');
+    }
     try {
       const file = checkedVideo(clip,info.size,offer.maxBytes);
       await checkVideoTracks(clip.uri,file.bytes);
       return [{uri:clip.uri, fileName:file.name, mimeType:clip.mimeType || 'video/mp4',
         width:clip.width, height:clip.height, bytes:file.bytes, video:{uri:clip.uri,file,offer}}];
     } catch (error) {
-      throw new ImageFileRefusedError(error instanceof Error && error.message.startsWith('This video is ')
-        ? error.message : VIDEO_FORMAT);
+      if (error instanceof VideoFileRefusedError) throw new ImageFileRefusedError(error.message);
+      throw error;
     }
   }
   return result.assets.slice(0, selectionLimit).map(toProcessed);
