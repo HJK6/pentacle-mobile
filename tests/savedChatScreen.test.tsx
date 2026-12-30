@@ -154,6 +154,18 @@ test('a long message of the person shows its short points in the saved chat, as 
   expect(savedWords()).not.toContain('Please look at');
 });
 
+test.each(['agent', 'record'])('saved %s thread shows a confirmed message as sent on the first frame', async mode => {
+  await again([said(1, 'Blue box', { kind: 'USER', optimistic_id: 'mine', message_id: 'mine' })], () => {
+    if (mode === 'agent') app.saved.hold(a, { chat: { stream_id: 'hosta:lead', generation: 'one' } });
+    else app.saved.hold(b, { pages: [page(entry(b, 'Blue box', { request_id: 'mine', subject_id: 'mine' }))] });
+  });
+  await show('threads');
+  await step(() => fireEvent.press(screen.getByText(mode === 'agent' ? 'Agent thread' : 'Record thread')));
+  const saved = within(screen.getByTestId('saved-chat'));
+  expect(saved.getByText('Blue box')).toBeTruthy();
+  expect(saved.getByText('Sent')).toBeTruthy();
+});
+
 test('the points of a long message are saved in a thread without an agent, too', async () => {
   await again([], () => app.saved.hold(b, { pages: [page(entry(b, OWN, { summary: POINTS }))] }));
   await show('threads');

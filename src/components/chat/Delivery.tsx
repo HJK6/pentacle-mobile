@@ -11,7 +11,7 @@ type Action = (entry: ThreadIntentEntry) => void;
 export type Delivery = {
   source: {
     pending: {entry: ThreadIntentEntry; restored: boolean; canResume: boolean; canCheck: boolean; canRetry: boolean; matches: boolean}[];
-    submitting?: readonly { requestId: string }[];
+    submitting?: readonly { requestId: string; held?: boolean }[];
     threadTitle: string; linkedFrom?: string; busy: boolean;
   };
   actions: { resume: Action; checkStatus: Action; retry: Action; retryText?: RetryInRecord };

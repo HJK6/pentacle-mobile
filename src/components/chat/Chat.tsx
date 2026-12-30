@@ -13,7 +13,7 @@ import { useThreadReply } from './useThreadReply';
 import { DeliveryControls, PriorChatTexts, type Delivery } from './Delivery';
 import { isLinkedMessage, useLinkedHistory, type LinkedHistorySource } from '../threads/useLinkedHistory';
 import type { ThreadMessageView } from '../threads/ThreadBrowser';
-import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
+import { threadEchoSent, threadHistorySent, threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 import { registeredDraftKey, isThreadVoiceRequestId, threadInputRowId, threadVoiceRequestId } from '../../services/threadSendProtocol';
 import type { VoiceTake } from '../../services/voiceDelivery';
 import { sourceIdentity, EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNavigation, type ChatMarker, type QuoteTarget, type ThreadSourceNavigation } from '../../../src/components/threads/threadSourceNavigation';
@@ -2220,9 +2220,11 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const linked = useLinkedHistory(linkedSource, oldestNative, streamId);
   const linkedEntries = useMemo(() => mergeThreadTimelinePages(linked.pages)
     .filter(entry => isLinkedMessage(entry, streamId)), [linked.pages, streamId]);
-  const conversationFeed = useMemo<ChatFeed>(() => ({
-    ...feed, events: withPromiseReceipts(feed.events ?? [], threadBinding?.threadId, props.promiseReceipts), linkedEntries,
-  }), [feed, linkedEntries, threadBinding?.threadId, props.promiseReceipts]);
+  const conversationFeed = useMemo<ChatFeed>(() => {
+    const events = withPromiseReceipts(feed.events ?? [], threadBinding?.threadId, props.promiseReceipts);
+    return { ...feed, linkedEntries, events: !threadBinding ? events : events.map(row =>
+      !row.receiptCaption && threadEchoSent(row) ? { ...row, receiptCaption: 'sent' as const } : row) };
+  }, [feed, linkedEntries, threadBinding?.threadId, props.promiseReceipts]);
   const voiceScope = voiceTransportSnapshot?.()?.scopeGeneration;
   const voiceKeys = useMemo(() => new Map<string, string>(), [streamId, voiceScope]);
   const transcriptData = useChatTranscript(conversationFeed, sourceNavigation?.exact, voiceKeys);
@@ -4510,12 +4512,7 @@ export const TranscriptRow = memo(function TranscriptRow({
         ) : null}
         {sendAffordance === 'none' && photoDiscardAllowed ? <PhotoDiscardControl optimisticId={item.optimisticId as string} ownLine={styles.userSendStatusRow} /> : null}
         {inputResult === 'failed' ? <SendFailedRow testID="user-input-failed" label="Could not get a reply" /> : null}
-        {isSentAffordance && inputResult !== 'failed' ? (
-          <View style={styles.userSendStatusRow} testID="user-send-sent">
-            <FontAwesome name="check" size={10} color={P.muted} />
-            <Text {...NON_SELECTABLE_TEXT} style={styles.queuedSentText}>Sent</Text>
-          </View>
-        ) : null}
+        {isSentAffordance && inputResult !== 'failed' ? <SentCaption /> : null}
       </Animated.View>
     );
   }
@@ -4707,6 +4704,13 @@ export const TranscriptRow = memo(function TranscriptRow({
     </Animated.View>
   );
 });
+
+export function SentCaption() {
+  return <View style={styles.userSendStatusRow} testID="user-send-sent">
+    <FontAwesome name="check" size={10} color={P.muted} />
+    <Text {...NON_SELECTABLE_TEXT} style={styles.queuedSentText}>Sent</Text>
+  </View>;
+}
 
 /** The box of the person's own message, in the live chat and in the saved one. */
 export function OwnBubble({ children, failed = false, summary = false }: { children: React.ReactNode; failed?: boolean; summary?: boolean }) {
@@ -5531,6 +5535,7 @@ function ledgerEvent(entry: ThreadTimelineEntry & {delivery?: string}, inline: S
     ...(!dashboardLink && accessible && kind === 'reply' && threadFilmMedia(entry)),
     // A summary needs his full words behind it, so a preview or missing source shows none.
     ...(accessible && kind === 'input' && { summary: decodeMessageSummary(entry.summary) })});
+  if (threadHistorySent(entry)) return { ...row, receiptCaption: 'sent' as const };
   return entry.delivery === 'not_delivered' && row.isUser && hasChatVideo(row.attachments)
     ? {...row, sendState: 'failed' as const} : row;
 }
@@ -5568,10 +5573,15 @@ function ledgerReceipts(turns: readonly ThreadTurn[], submitting?: Delivery['sou
     if (intent.protocol !== 'composite_v2' && state && state !== 'admitted' && state !== 'delivered') continue;
     const saved = threadTurnAccepted(turn);
     const time = new Date(createdAt);
-    receipts.push({confirmed:saved, row:ledgerMessage({kind:'input', id:inputKey(id), requestId:id, author:'You',
+    const row = ledgerMessage({kind:'input', id:inputKey(id), requestId:id, author:'You',
       text:intent.input, localIntent:true, ...threadMedia(intent),
-      ...(typed && !saved && submitting?.some(send => send.requestId === id) && {label:'Sending'}),
-      timestamp: !saved && Number.isFinite(time.getTime()) ? time.toISOString() : undefined})});
+      timestamp: !saved && Number.isFinite(time.getTime()) ? time.toISOString() : undefined});
+    // A saved record has reached the thread even while its answer is pending.
+    // A held send is queued only until transport starts. The voice player owns uploads.
+    const active = typed && submitting?.find(send => send.requestId === id);
+    if (saved && state !== 'dropped') row.receiptCaption = 'sent';
+    else if (active && !state && !turn.refusalCode) row.receiptCaption = active.held && !turn.transportStarted ? 'queued' : 'sending';
+    receipts.push({confirmed:saved, row});
   }
   return receipts;
 }

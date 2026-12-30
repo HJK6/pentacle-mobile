@@ -1,4 +1,5 @@
-import { threadRecordPresentation } from 'pentacle-chat-core';
+import { threadRecordPresentation, type PentacleTranscriptItem } from 'pentacle-chat-core';
+import type { ThreadTimelineEntry } from './threadLedger';
 import type { PendingRecord } from './threadSendCoordinator';
 import type { ThreadIntentEntry } from './outboxStore';
 
@@ -66,4 +67,19 @@ export function threadIntentDetail(entry: ThreadTurn, title: string): string {
   if (entry.refusalCode) return 'Request declined';
   if (!entry.transportStarted) return 'Saved on this device';
   return entry.state === 'failed_after_delivery' ? 'No reply received' : entry.state === 'not_delivered' ? `Original message · ${title}` : '';
+}
+
+/** Only a full, durable input in the thread can take over a receipt from the outbox. */
+export function threadHistorySent(entry: ThreadTimelineEntry): boolean {
+  return entry.subject_kind === 'operator_message' && entry.entry_kind === 'operator_message'
+    && entry.subject_stream.startsWith('thread:') && !!entry.request_id && entry.request_id === entry.subject_id
+    && entry.full_text === true
+    && !entry.source_missing && typeof entry.text === 'string' && entry.delivery === undefined;
+}
+
+/** History may arrive after the client send has been retired. Never infer from text or a local id alone. */
+export function threadEchoSent(row: PentacleTranscriptItem): boolean {
+  return row.isUser && row.kind === 'USER' && !!row.optimisticId && row.optimisticId === row.messageId
+    && row.daemonSeq != null && !row.pending && !row.sendState && !row.inputResult && !row.queuedWhileWorking
+    && (!row.receiptCaption || row.receiptCaption === 'sent');
 }
