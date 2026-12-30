@@ -1,10 +1,11 @@
-import { ImageFileRefusedError, pickImagesFromLibrary } from '../src/services/imageCapture';
+import { ImageFileRefusedError, captureImageFromCamera, pickImagesFromLibrary } from '../src/services/imageCapture';
 import { uploadStagedAttachments } from '../src/services/attachmentUpload';
 import * as tracks from '../src/services/videoTracks';
 import * as fs from 'expo-file-system/legacy';
-import { launchImageLibraryAsync } from 'expo-image-picker';
+import { launchCameraAsync, launchImageLibraryAsync } from 'expo-image-picker';
 
 jest.mock('expo-image-picker', () => ({
+  launchCameraAsync:jest.fn(), requestCameraPermissionsAsync:async () => ({granted:true}),
   launchImageLibraryAsync:jest.fn(), requestMediaLibraryPermissionsAsync:async () => ({granted:true}),
   VideoExportPreset:{Passthrough:0,H264_1920x1080:7},UIImagePickerPreferredAssetRepresentationMode:{Current:'current'},
 }));
@@ -120,4 +121,28 @@ test('an unexpected validator error cannot supply visible text',async()=>{
     choose([clip]);
     await expect(pickImagesFromLibrary(1,offer)).rejects.toBe(error);
   } finally { check.mockRestore(); }
+});
+
+test('the camera records only while video is offered and checks the recording like a library video',async()=>{
+  const record = (asset:unknown) => (launchCameraAsync as jest.Mock).mockResolvedValueOnce({assets:[asset]});
+  mockSample=example('hvc1','mp4a'); mockLength=mockSample.length;
+  record(clip);
+  await expect(captureImageFromCamera(offer)).resolves.toMatchObject({bytes:mockLength,
+    video:{offer,uri:clip.uri,file:{bytes:mockLength,name:'pick.mov',durationMs:24500}}});
+  expect(launchCameraAsync).toHaveBeenLastCalledWith({mediaTypes:['images','videos'],videoExportPreset:7,quality:0.9});
+  record({uri:'file:///shot.jpg',type:'image',width:4,height:3});
+  const photo=await captureImageFromCamera(offer);
+  expect(photo).toMatchObject({uri:'file:///shot.jpg',mimeType:'image/jpeg'});
+  expect(photo?.video).toBeUndefined();
+  record(clip);
+  mockLength=200000001;
+  await expect(captureImageFromCamera({...offer,maxBytes:200000000})).rejects.toThrow('This video is 201 MB. A video can be up to 200 MB.');
+  mockSample=example('vp09'); mockLength=mockSample.length;
+  record(clip);
+  await expect(captureImageFromCamera(offer)).rejects.toThrow('This video cannot be played in chat. Try another video.');
+  (launchCameraAsync as jest.Mock).mockRejectedValueOnce({code:'ERR_FAILED_TO_TRANSCODE_VIDEO'});
+  await expect(captureImageFromCamera(offer)).rejects.toThrow('This video cannot be played in chat. Try another video.');
+  record(clip);
+  await expect(captureImageFromCamera()).rejects.toThrow('one video');
+  expect(launchCameraAsync).toHaveBeenLastCalledWith({mediaTypes:['images'],quality:0.9});
 });

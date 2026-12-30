@@ -6801,12 +6801,12 @@ export function ComposerBar({
           ? await pickImageFromFiles(documents, MESSAGE_MAX_BYTES - messageBytes(stagedAttachments)) : await pickImageFromFiles(documents);
         release = file?.release;
         picked = [file?.asset ?? null];
-      } else if (source === 'camera') picked = [await captureImageFromCamera()];
-      else {
+      } else {
         const offer = videoDestination && !stagedAttachments.length && !savedCount && !mediaDraft?.saved?.voice
           ? await videoOffer(videoDestination).catch(() => undefined) : undefined;
         if (scope !== stagingGeneration() || epoch !== mediaEpoch.current) return;
-        picked = offer ? await pickImagesFromLibrary(remaining,offer) : await pickImagesFromLibrary(remaining);
+        picked = source === 'camera' ? [offer ? await captureImageFromCamera(offer) : await captureImageFromCamera()]
+          : offer ? await pickImagesFromLibrary(remaining,offer) : await pickImagesFromLibrary(remaining);
         const asset = picked.find(item => item?.video);
         if (asset?.video) {
           if (!offer || picked.length !== 1 || staging[2]().length) return;

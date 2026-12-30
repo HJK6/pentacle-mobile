@@ -150,6 +150,38 @@ export async function compressForUpload(
   };
 }
 
+/** The one video in a selection, measured and checked, or undefined for photos. */
+async function selectedVideo(assets: ImagePicker.ImagePickerAsset[], offer?: VideoOffer): Promise<ProcessedAsset | undefined> {
+  const clip = assets.find(a => a.type === 'video' || a.type === 'pairedVideo' || a.mimeType?.startsWith('video/'));
+  if (!clip) return undefined;
+  if (!offer || assets.length !== 1) throw new ImageFileRefusedError(ONE_VIDEO);
+  if (!clip.uri.startsWith('file:///')) throw new Error('Picked file is not readable');
+  const info = await FileSystem.getInfoAsync(clip.uri);
+  if (!info.exists || info.isDirectory || !Number.isSafeInteger(info.size) || info.size <= 0) {
+    throw new Error('Picked file is not readable');
+  }
+  try {
+    const file = checkedVideo(clip,info.size,offer.maxBytes);
+    await checkVideoTracks(clip.uri,file.bytes);
+    return {uri:clip.uri, fileName:file.name, mimeType:clip.mimeType || 'video/mp4',
+      width:clip.width, height:clip.height, bytes:file.bytes, video:{uri:clip.uri,file,offer}};
+  } catch (error) {
+    if (error instanceof VideoFileRefusedError) throw new ImageFileRefusedError(error.message);
+    throw error;
+  }
+}
+
+// Expo exports a new cache file. Keep the original and measure only the result.
+const videoExport = () => ({videoExportPreset: Platform.OS === 'ios'
+  ? ImagePicker.VideoExportPreset.H264_1920x1080 : ImagePicker.VideoExportPreset.Passthrough});
+
+function refusedExport(error: { code?: string }, offer?: VideoOffer): never {
+  if (offer && ['ERR_FAILED_TO_TRANSCODE_VIDEO', 'ERR_UNSUPPORTED_VIDEO_EXPORT_PRESET'].includes(error?.code ?? '')) {
+    throw new ImageFileRefusedError(VIDEO_FORMAT);
+  }
+  throw error;
+}
+
 /**
  * Pick one or more images from the library (multi-select). The caller passes a
  * dynamic `selectionLimit` (the remaining slots under the 5-image cap, D2) so a
@@ -169,54 +201,32 @@ export async function pickImagesFromLibrary(
   }
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: offer ? ['images','videos'] : ['images'],
-    // Expo exports a new cache file. Keep the library original and measure only the result.
-    ...(offer && {videoExportPreset: Platform.OS === 'ios'
-      ? ImagePicker.VideoExportPreset.H264_1920x1080 : ImagePicker.VideoExportPreset.Passthrough,
+    ...(offer && {...videoExport(),
       preferredAssetRepresentationMode:ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current}),
     allowsMultipleSelection: true,
     selectionLimit,
     quality: 0.9,
-  }).catch(error => {
-    if (offer && ['ERR_FAILED_TO_TRANSCODE_VIDEO', 'ERR_UNSUPPORTED_VIDEO_EXPORT_PRESET'].includes(error?.code)) {
-      throw new ImageFileRefusedError(VIDEO_FORMAT);
-    }
-    throw error;
-  });
+  }).catch(error => refusedExport(error, offer));
   if (result.canceled || !result.assets?.length) return [];
-  const clip = result.assets.find(a => a.type === 'video' || a.type === 'pairedVideo' || a.mimeType?.startsWith('video/'));
-  if (clip) {
-    if (!offer || result.assets.length !== 1) throw new ImageFileRefusedError(ONE_VIDEO);
-    if (!clip.uri.startsWith('file:///')) throw new Error('Picked file is not readable');
-    const info = await FileSystem.getInfoAsync(clip.uri);
-    if (!info.exists || info.isDirectory || !Number.isSafeInteger(info.size) || info.size <= 0) {
-      throw new Error('Picked file is not readable');
-    }
-    try {
-      const file = checkedVideo(clip,info.size,offer.maxBytes);
-      await checkVideoTracks(clip.uri,file.bytes);
-      return [{uri:clip.uri, fileName:file.name, mimeType:clip.mimeType || 'video/mp4',
-        width:clip.width, height:clip.height, bytes:file.bytes, video:{uri:clip.uri,file,offer}}];
-    } catch (error) {
-      if (error instanceof VideoFileRefusedError) throw new ImageFileRefusedError(error.message);
-      throw error;
-    }
-  }
+  const video = await selectedVideo(result.assets, offer);
+  if (video) return [video];
   return result.assets.slice(0, selectionLimit).map(toProcessed);
 }
 
-/** Capture a single photo with the camera. Returns null on deny/cancel. */
-export async function captureImageFromCamera(): Promise<ProcessedAsset | null> {
+/** Capture a single photo, or one video while it is offered. Returns null on deny/cancel. */
+export async function captureImageFromCamera(offer?: VideoOffer): Promise<ProcessedAsset | null> {
   const permission = await ImagePicker.requestCameraPermissionsAsync();
   if (!permission.granted) {
     Alert.alert('Camera access needed', 'Allow camera access to take a photo.');
     return null;
   }
   const result = await ImagePicker.launchCameraAsync({
-    mediaTypes: ['images'],
+    mediaTypes: offer ? ['images','videos'] : ['images'],
+    ...(offer && videoExport()),
     quality: 0.9,
-  });
+  }).catch(error => refusedExport(error, offer));
   if (result.canceled || !result.assets?.[0]) return null;
-  return toProcessed(result.assets[0]);
+  return await selectedVideo(result.assets, offer) ?? toProcessed(result.assets[0]);
 }
 
 // Web's per-image ceiling. A larger source is refused before it is decoded.

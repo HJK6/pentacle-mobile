@@ -1077,3 +1077,25 @@ test.each(['cancel','fail','read'])('library export shows progress and keeps the
     else expect(alert).toHaveBeenCalledWith('Pentacle','This video cannot be played in chat. Try another video.');
   } finally { available.mockRestore(); alert.mockRestore(); }
 });
+
+test('a recorded video stages under the offer read before the camera opened', async () => {
+  const worker=require('../src/services/operatorVideoSend');
+  const offer={maxBytes:200000000};
+  const video={offer,uri:'file:///shot.mov',file:{name:'shot.mov',durationMs:23000,bytes:40000000}};
+  const available=jest.spyOn(worker,'videoOffer').mockResolvedValue(offer);
+  const current=jest.spyOn(worker,'videoSelectionCurrent').mockResolvedValue(true);
+  const shoot = async () => {
+    act(() => { fireEvent.press(screen.getByTestId('composer-plus-button')); });
+    await act(async () => { fireEvent.press(screen.getByTestId('composer-camera-button')); });
+  };
+  try {
+    imageCapture.captureImageFromCamera.mockResolvedValue({...libraryAsset(0),video,uri:video.uri,
+      fileName:video.file.name,bytes:video.file.bytes,mimeType:'video/quicktime'});
+    render(<SessionScreen />);
+    await shoot();
+    expect(imageCapture.captureImageFromCamera).toHaveBeenCalledWith(offer);
+    expect(current).toHaveBeenCalledWith(offer,expect.anything());
+    expect(screen.getByText('0:23 · 40 MB')).toBeTruthy();
+    expect(imageCapture.compressForUpload).not.toHaveBeenCalled();
+  } finally { current.mockRestore(); available.mockRestore(); }
+});
