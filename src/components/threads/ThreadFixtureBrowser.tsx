@@ -302,8 +302,11 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     threadChatCache.drop(id);
     savedThreads.drop(id);
     reads.invalidateShow(id);
+    // It leaves the open list in the same step. Only an answer asked for later can bring it back.
+    onReadDenied?.(id);
+    reader.refreshOverview?.();
     leave.current();
-  }, [finished, working, endRecap, warm, reads]);
+  }, [finished, working, endRecap, warm, reads, onReadDenied, reader]);
   const signalRead = useRef<((kind: Signal) => void) | undefined>(undefined);
   const signal = useCallback((kind: Signal) => signalRead.current?.(kind), []);
   // Keep the permission object across equal answers. A slower page can still

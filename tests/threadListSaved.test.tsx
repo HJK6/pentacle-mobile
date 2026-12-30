@@ -452,7 +452,7 @@ test('an older answer of a closed screen arriving after the newer list of the ne
   expect(keptTitles()).toEqual(['Prior']);
 });
 
-describe('the list is read when something happened, never by the clock', () => {
+describe('the list is read when something happened, and once a minute in front', () => {
   const notice = () => act(async () => { mockNotices.forEach(listener => listener()); });
   test('a change of thread origins reads it once more and keeps the connection\'s own identity', async () => {
     await confirmedOnce();
@@ -519,21 +519,24 @@ describe('the list is read when something happened, never by the clock', () => {
     expect(rows()).toBe('Prior');
     expect(answers).toHaveLength(2);
   });
-  test('a hidden or disconnected list does not read, and time alone reads nothing', async () => {
+  test('a hidden or disconnected list does not read, not even by the clock', async () => {
     const view = await confirmedOnce();
-    await act(async () => { jest.advanceTimersByTime(10 * 60_000); });
-    expect(listReads()).toBe(1);
+    const minutes = (count: number) => act(async () => { await jest.advanceTimersByTimeAsync(count * 60_000); });
     mockFocused = false; view.rerender(<Screen />); await flush();
     await notice();
+    await minutes(10);
     expect(listReads()).toBe(1);
     mockFocused = true; view.rerender(<Screen />); await flush();
     expect(listReads()).toBe(2);
     await act(async () => { setTransport({ ...account('first', false), socketGeneration: 2 }); });
     await notice();
+    await minutes(10);
     expect(listReads()).toBe(2);
     await act(async () => { setTransport({ ...account('first'), socketGeneration: 2 }); });
     await flush();
     expect(listReads()).toBe(3);
+    await minutes(1);
+    expect(listReads()).toBe(4);
     view.unmount();
     expect(mockNotices.size).toBe(0);
   });

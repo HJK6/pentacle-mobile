@@ -497,6 +497,65 @@ describe('a finished thread', () => {
     nothingSent();
   });
 
+  describe('the open list while nobody touches the phone', () => {
+    const other = { ...wire.list.threads[0], thread_id: 'thr-' + '1'.repeat(32), canonical_thread_id: 'thr-' + '1'.repeat(32), title: 'Other' };
+    const fresh = { ...wire.list.threads[0], thread_id: 'thr-' + '2'.repeat(32), canonical_thread_id: 'thr-' + '2'.repeat(32), title: 'Just opened' };
+    const both = { ...wire.list, threads: [wire.list.threads[0], other] }, left = { ...wire.list, threads: [other] };
+    const notice = (stream_id: string) => act(async () => { socket.message({ type: 'assistant.thread_origins.changed', stream_id, refresh_only: true }); await jest.advanceTimersByTimeAsync(0); });
+    const listed = (label: string) => screen.queryAllByLabelText('Open ' + label).length;
+    const shown = async () => { list = both; render(<ThreadsScreen />); await screen.findByLabelText('Open Existing'); };
+
+    test.each(['hosta:other-front-desk', 'assistant'])('a notice of the service, from the main chat %s, takes a finished thread out and brings a new one', async stream_id => {
+      await shown();
+      list = left;
+      await notice(stream_id);
+      expect([listed('Existing'), listed('Other')]).toEqual([0, 1]);
+      list = { ...wire.list, threads: [fresh, other] };
+      await notice(stream_id);
+      expect([listed('Just opened'), listed('Other')]).toEqual([1, 1]);
+    });
+
+    /** The service answers signs of life, so the connection stands. */
+    const alive = async (ms: number) => {
+      for (let left = ms; left > 0; left -= 5000) {
+        await later(Math.min(left, 5000));
+        await act(async () => { socket.message({ type: 'pong' }); });
+      }
+    };
+    test('without a notice the list is right within a minute, and is not read while the app is away', async () => {
+      const { AppState } = require('react-native'), before = AppState.currentState;
+      try {
+        AppState.currentState = 'active';
+        await shown();
+        const reads = () => frames('thread_ledger.thread.list').length, first = reads();
+        await alive(59_000);
+        expect(reads()).toBe(first);
+        list = { ...wire.list, threads: [fresh, other] };
+        await alive(1_500);
+        expect([listed('Existing'), listed('Just opened'), listed('Other')]).toEqual([0, 1, 1]);
+        AppState.currentState = 'background';
+        const then = reads();
+        await alive(180_000);
+        expect(reads()).toBe(then);
+        expect(ThreadSocket.instances.at(-1)).toBe(socket);
+      } finally { AppState.currentState = before; }
+    });
+
+    test('a thread whose view has just closed is not in the list, even before the list has answered, and is back when it is opened again', async () => {
+      list = both;
+      await open();
+      show = finished('rev');
+      holdBrowse = true;
+      await later(15_000);
+      await listShown();
+      expect([listed('Existing'), listed('Other')]).toEqual([0, 1]);
+      holdBrowse = false;
+      list = both; show = capable;
+      await renew();
+      expect(listed('Existing')).toBe(1);
+    });
+  });
+
   test('its name does nothing, the name of an open thread opens', async () => {
     const { openExistingThread } = require('../src/services/threadNavigation');
     const go = jest.fn(), route = { pathname: '/pentacle/thread/[threadId]', params: { threadId: thread_id } };
@@ -8209,13 +8268,14 @@ describe('ordinary desk thread reading and sending', () => {
     expect(require('expo-router').useRouter().push).toHaveBeenLastCalledWith({pathname:'/pentacle/thread/[threadId]',params:{threadId:thread_id}});
     list = {...list,threads:[hidden]};
     show = {...show,title:'Renamed offline project'};
-    // The focused chat reads its list every 120 seconds; the thread left it, so its record is read again.
+    // The focused chat reads its list every 120 seconds; the thread left it, so its record is read again. The strip of
+    // open threads above it reads its own once a minute.
     const lists = frames('thread_ledger.thread.list').length;
     await liveFor(119_000, [request, answer]);
-    expect(frames('thread_ledger.thread.list')).toHaveLength(lists);
+    expect(frames('thread_ledger.thread.list')).toHaveLength(lists + 1);
     expect(path()).not.toBe(initial);
     await liveFor(1_000, [request, answer]);
-    expect(frames('thread_ledger.thread.list')).toHaveLength(lists + 1);
+    expect(frames('thread_ledger.thread.list')).toHaveLength(lists + 3);
     expect(path()).toBe(initial);
     expect(screen.getByLabelText('Reply in Renamed offline project')).toBeTruthy();
     expect(frames('thread_ledger.thread.list').every(frame => frame.view === 'open_attention')).toBe(true);

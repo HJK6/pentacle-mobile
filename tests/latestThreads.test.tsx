@@ -76,11 +76,13 @@ test('a tap opens that thread once, and again after coming back', async () => {
   expect(push).toHaveBeenCalledTimes(2);
 });
 
-test('it reads on focus and never by the clock', async () => {
+test('it reads on focus and once a minute, for a notice that was missed', async () => {
   render(<LatestThreads />);
   await flush();
-  await act(async () => { await jest.advanceTimersByTimeAsync(600_000); });
-  expect(mockRead.mock.calls.map(([request]) => request.type)).toEqual(['thread_ledger.thread.list']);
+  await act(async () => { await jest.advanceTimersByTimeAsync(59_000); });
+  expect(mockRead).toHaveBeenCalledTimes(1);
+  await act(async () => { await jest.advanceTimersByTimeAsync(122_000); });
+  expect(mockRead.mock.calls.map(([request]) => request.type)).toEqual(Array(4).fill('thread_ledger.thread.list'));
 });
 
 test('saved chips paint at once with colour and attention, and attention goes after one minute offline, also across the two surfaces', async () => {
