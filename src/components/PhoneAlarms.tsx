@@ -3,6 +3,7 @@ import { AppState, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, Sc
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts, Tokens } from '../../constants/Colors';
 import { themedStyles } from '../../constants/themes';
+import { StillPart } from './MessageSelectableText';
 import { alarmModule, type AlarmList, type AlarmMode } from '../../modules/pentacle-alarms';
 
 function parse(mode: AlarmMode, raw: string) {
@@ -20,9 +21,11 @@ export default function PhoneAlarms({ suggestion }: { suggestion?: string }) {
   const mode = (match?.[1] ?? 'nap') as AlarmMode;
   if (suggestion !== undefined && (!match || parse(mode, match[2]) === null)) return null;
   return <>
-    <Pressable accessibilityRole="button" onPress={() => setOpen(true)} style={s.button}>
-      <Text style={s.action}>{match ? 'Review alarm' : 'Alarms'}</Text>
-    </Pressable>
+    <StillPart>
+      <Pressable accessibilityRole="button" onPress={() => setOpen(true)} style={s.button}>
+        <Text style={s.action}>{match ? 'Review alarm' : 'Alarms'}</Text>
+      </Pressable>
+    </StillPart>
     {open && <AlarmPanel initial={mode} input={match?.[2]} close={() => setOpen(false)} />}
   </>;
 }

@@ -14,6 +14,10 @@ export const MessageSelectionOrder = createContext<MessageSelectionOrderValue | 
 // Set around messages that open nothing. Their text needs no selection, and it stands at its full height in
 // the first frame: the native view reports its own height only after that.
 export const MessageTextStill = createContext(false);
+/** Out of reach in such a message: whatever is no text and does not only move sideways. */
+export function StillPart({ children }: { children: React.ReactNode }) {
+  return useContext(MessageTextStill) ? <View pointerEvents="none">{children}</View> : <>{children}</>;
+}
 type InlineStyles = Partial<Record<'strong' | 'em' | 'code' | 'link', StyleProp<TextStyle>>>;
 
 type Props = {
@@ -136,7 +140,7 @@ function StillText({ runs, shrinkToFit, style, testID, onNaturalWidth }: { runs:
       {spaced && index === paragraph.length - 1 ? run.text.replace(/\n$/, paragraph.length > 1 ? '' : ' ') : run.text}
     </Text>)}
   </Text>;
-  return <View testID={testID} style={style}>
+  return <View testID={testID} pointerEvents="none" style={style}>
     {paragraphs.map((paragraph, index) => {
       const [first] = paragraph;
       const marker = !!first.tabStop && first.text.endsWith('\t');

@@ -96,7 +96,7 @@ function pieces(text: string, mine: boolean) {
 }
 /**
  * The words of a message. A long one ends between two words, and never inside a mark, a link or a row of a table: what is
- * left has to read as the beginning of the whole message does.
+ * left has to read as the beginning of the whole message does. After 40 marks in a row it gives up more words at once.
  */
 function messageWords(text: string, mine: boolean) {
   const start = plain(text, SAVED_TEXT);
@@ -107,7 +107,8 @@ function messageWords(text: string, mine: boolean) {
   for (let tries = 0; cut && tries < 50; tries++) {
     const left = pieces(cut, mine);
     if (left.every((piece, index) => index < left.length - 1 ? piece === whole[index] : whole[index]?.startsWith(piece))) return cut;
-    cut = cut.slice(0, Math.max(...[...'\n*_`[|'].map(mark => cut.lastIndexOf(mark)), 0)).trimEnd();
+    const end = tries < 40 ? Math.max(...[...'\n*_`[|'].map(mark => cut.lastIndexOf(mark))) : cut.lastIndexOf(' ', cut.length - SAVED_TEXT / 10);
+    cut = cut.slice(0, Math.max(end, 0)).trimEnd();
   }
   return NOT_SAVED;
 }

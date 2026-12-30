@@ -78,14 +78,28 @@ function live(item: Item, chrome = chat().hostChrome('hosta', 'assistant_composi
 /** The words of the saved rows, oldest first, without the time below each. */
 const fromFile = () => find(screen.toJSON() as Tree, 'saved-message').reverse().map(row => drawn((row as Exclude<Tree, string>).children!.slice(0, -1)));
 const WHERE = ` | `;
-/** The words alone, one line for each row. A clock depends on the place of the phone. */
-const wordsOf = (rows: string[][]) => rows.map(runs => runs.map(run => run.slice(0, run.lastIndexOf(WHERE))).join('').replace(/\d{1,2}:\d\d\s?[AP]M/g, '<clock>'));
+/** The words alone, one line for each row. A time depends on the place of the phone, and the test runs in any. */
+const wordsOf = (rows: string[][]) => rows.map(runs => runs.map(run => run.slice(0, run.lastIndexOf(WHERE))).join('').replace(/\d{1,2}:\d\d\s?[AP]M [\w:+-]+/g, '<time>'));
 /** Marks and protocol that no reader may see. */
 const RAW = /\*\*|__|`|\]\(|^#+ |^[-*] |\|\s*-{3}|^\||\d\d:\d\dZ|notification_id|notification\.answer|pentacle-notice|Answering your question/m;
 const readable = (rows: string[][]) => wordsOf(rows).forEach(words => expect(words).not.toMatch(RAW));
 /** The messages of a chat as the live screen puts them together, oldest first. */
 const assembled = (stream: string) => chat().assembleChatRows({ events: selectSessionDetail(app!.stream.getPentacleStreamState() as never, stream, { includeDraft: false })!.transcriptItems })
   .filter(item => ['user', 'assistant'].includes(chat().transcriptRowKind(item))).reverse();
+/** What a finger reaches in the saved rows: the words that move sideways, and whatever else would answer to it. */
+function reach() {
+  const moves: string[] = [], answers: unknown[] = [];
+  const walk = (node: Tree) => {
+    if (typeof node === 'string') return;
+    const { props } = node, pointerEvents = props.pointerEvents ?? StyleSheet.flatten(props.style)?.pointerEvents ?? 'auto';
+    if (pointerEvents === 'none') return;
+    if (props.horizontal && props.scrollEnabled !== false) moves.push(wordsOf([drawn(node)])[0]);
+    if (props.onClick || props.onPress || props.selectable || pointerEvents === 'box-only') answers.push([node.type, drawn(node)]);
+    (node.children ?? []).forEach(walk);
+  };
+  find(screen.toJSON() as Tree, 'saved-message').forEach(walk);
+  return { moves, answers };
+}
 const step = (work: () => unknown) => act(async () => { await work(); await flush(); });
 async function reopened() {
   app!.turn('background');
@@ -176,8 +190,11 @@ test('the texts below hold every block and span they are named after', () => {
   expect(parseInline(LINK)).toBeTruthy();
 });
 
+/** An answer that proposes an alarm. The live chat has a button for it. */
+const ALARM = '```pentacle-alarm\ndaily 07:35\n```';
 const CASES: [string, string, Record<string, unknown>][] = [
   ...Object.entries({ ...BLOCKS, ...SPANS, ...UNITS }).map(([name, text]) => [`an answer with ${name}`, text, {}] as [string, string, Record<string, unknown>]),
+  ['an answer with an alarm', ALARM, {}], ['an answer with an edit and more', `${UNITS.edit}\n\n${ALARM}\n\n${BLOCKS.table}`, {}],
   ...Object.entries(OWN).map(([name, { text, summary }]) => [`the person's ${name}`, text, { kind: 'USER', ...(summary && { summary }) }] as [string, string, Record<string, unknown>]),
 ];
 /** Rows of a thread that has no agent's chat. */
@@ -193,11 +210,13 @@ const SHOWN: Record<string, string> = {
   'an answer with heading': 'Plan for today', 'an answer with paragraph': 'Two words here.', 'an answer with list': '◦first step◦second step',
   'an answer with code_block': 'Run:shnpm test', 'an answer with table': TABLE, 'an answer with hr': 'AboveBelow', 'an answer with text': 'Plain words.',
   'an answer with strong': 'A strong word.', 'an answer with em': 'An odd word.', 'an answer with code': 'Call npm test now.', 'an answer with link': 'See the gate.',
-  'an answer with break': 'One lineand the next', 'an answer with prose': 'The gate opens at <clock> CST.', 'an answer with text-block': 'npm test',
+  'an answer with break': 'One lineand the next', 'an answer with prose': 'The gate opens at <time>.', 'an answer with text-block': 'npm test',
+  'an answer with an alarm': 'pentacle-alarmdaily 07:35Review alarm',
+  'an answer with an edit and more': 'Edited src/gate.ts+2 -1+ const open = true;pentacle-alarmdaily 07:35Review alarm' + TABLE,
   'an answer with md-block': TABLE, 'an answer with edit': 'Edited src/gate.ts+2 -1+ const open = true;', 'an answer with command': 'npm testall green',
-  "the person's words": 'Hello, **not** formatted, `as typed`', "the person's link": `See ${LINK} now`, "the person's time": 'The gate opens at <clock> CST',
+  "the person's words": 'Hello, **not** formatted, `as typed`', "the person's link": `See ${LINK} now`, "the person's time": 'The gate opens at <time>',
   "the person's code": 'Look:npm testThen tell me.', "the person's long code": 'npm test -- '.repeat(12) + 'last', "the person's long": LONG,
-  "the person's long with points": '•Shelf first•Chairs at <clock> CST', "the person's answer single": 'Deployhost_c',
+  "the person's long with points": '•Shelf first•Chairs at <time>', "the person's answer single": 'Deployhost_c',
   "the person's answer multiSelect": 'Toppings•Cheese•Mushrooms', "the person's answer multiQuestion": 'Hosthost_cPriorityNow',
   "the person's answer freeText": 'Use caseI need a machine\nthat can run tests.', "the person's answer optionWithNote": ['Deploy', 'hosta', 'Use the orchestrator.'].join(''),
   "the person's answer noteOnly": 'DecisionI need more context.',
@@ -218,6 +237,12 @@ test.each(CASES)('%s looks the same from the saved file and live', async (name, 
   const first = await openHome();
   expect(wordsOf(first)).toEqual([SHOWN[name], 'Done.']);
   if (name !== "the person's words") readable(first);
+  // Nothing in it answers a finger but what moves sideways.
+  const { moves, answers } = reach();
+  expect(answers).toEqual([]);
+  expect(moves.length > 0).toBe(/code|text-block|md-block|table|alarm|edit and/.test(name) && name !== 'an answer with code');
+  for (const button of screen.queryAllByText('Review alarm', { includeHiddenElements: true })) await step(() => fireEvent.press(button));
+  expect(screen.queryByText('Alarms', { includeHiddenElements: true })).toBeNull();
   expect(first).toEqual(items.map(item => live(item)));
 });
 
@@ -314,6 +339,12 @@ test('a message too long to be saved whole ends before the mark, link or table r
     expect([text, over, shown(whole, mine).startsWith(shown(kept, mine))]).toEqual([text, over, true]);
   }
 });
+test('a message whose end is one long mark full of others keeps its beginning', () => {
+  const { savedRow } = saved(), before = 'word '.repeat(1570);
+  const { text } = savedRow({ ...base, isUser: false, ...ROWS.assistant[0], text: `${before}**${'a_'.repeat(60)}${'more words '.repeat(4)}**` } as Item)!;
+  expect(before.startsWith(text)).toBe(true);
+  expect(text.length).toBeGreaterThan(6_000);
+});
 test.each([
   ['code of the person', true, '```\n' + 'npm test\n'.repeat(1200) + '```'], ['code of an answer', false, '```sh\n' + 'npm test\n'.repeat(1200) + '```'],
   ['a table', false, '| Shelf | What |\n| --- | --- |\n' + '| Left | The `blue` jar |\n'.repeat(400)], ['a list', false, '- a **bold** step\n'.repeat(600)],
@@ -341,17 +372,8 @@ test('without a connection wide code and tables move under a finger, and nothing
     saidAtHome(3, `| Shelf | What |\n| --- | --- |\n| Left | ${line} |`), saidAtHome(4, UNITS.edit), saidAtHome(5, `See ${LINK} and [the gate](${LINK})`)]);
   const rows = await openHome();
   expect(rows).toHaveLength(5);
-  const wide: string[] = [], pressed: unknown[] = [];
-  const walk = (node: Tree, reached: boolean) => {
-    if (typeof node === 'string') return;
-    const { pointerEvents = StyleSheet.flatten(node.props.style)?.pointerEvents ?? 'auto' } = node.props;
-    reached &&= pointerEvents === 'auto' || pointerEvents === 'box-none';
-    if (node.props.horizontal) { expect([reached, node.props.scrollEnabled]).toEqual([true, undefined]); wide.push(wordsOf([drawn(node)])[0]); }
-    if (reached && (node.props.onClick || node.props.onPress) && !node.props.accessibilityState?.disabled) pressed.push(node.type);
-    (node.children ?? []).forEach(child => walk(child, reached));
-  };
-  find(screen.toJSON() as Tree, 'saved-chat').forEach(node => find(node, 'saved-message').forEach(message => walk(message, true)));
+  const { moves: wide, answers } = reach();
   expect(wide).toHaveLength(3);
   for (const words of wide) expect(words).toContain('shelf last');
-  expect(pressed).toEqual([]);
+  expect(answers).toEqual([]);
 });

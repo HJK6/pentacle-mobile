@@ -217,7 +217,7 @@ import {
   type InlineSecretView,
 } from '../../../src/services/agentQuestionNotifications';
 import { handleChatCopy, type ChatCopyKind } from '../../../src/utils/chatCopy';
-import MessageSelectableText, { MessageSelectionOrder, MessageTextRow, MessageTextStill, TranscriptSelectionHost, messageTextRuns, proseGroupRuns } from '../../../src/components/MessageSelectableText';
+import MessageSelectableText, { MessageSelectionOrder, MessageTextRow, StillPart, TranscriptSelectionHost, messageTextRuns, proseGroupRuns } from '../../../src/components/MessageSelectableText';
 import { useTranscriptExtendedSelection } from '../../../src/hooks/useTranscriptExtendedSelection';
 import type { MessageTextRun } from '../../../modules/pentacle-message-text';
 import CredentialRetry from '../../../src/components/CredentialRetry';
@@ -4728,6 +4728,10 @@ export function OwnWords({ text: words, timestamp, points }: { text: string; tim
     : <MessageSelectableText key={blockId} shrinkToFit style={styles.userText} blockId={blockId} nodes={messageLinkNodes(text)}>{text}</MessageSelectableText>)}</>;
 }
 
+/** Whether something in a message moves sideways: code, or a table. */
+export const movesSideways = (text: string, mine: boolean) => mine ? userTextBlocks({ text }).some(({ code }) => code)
+  : assistantRenderUnits(text).some(({ type }) => type === 'text-block' || type === 'md-block');
+
 /** The words of an agent's message, in the live chat and in the saved one. */
 export function AssistantWords({ id, text, timestamp, chrome, onCopy }: { id: string; text: string; timestamp?: string; chrome: HostChrome; onCopy?: CopyHandler }) {
   return <MessageTextRow.Provider value={id}>
@@ -4736,7 +4740,7 @@ export function AssistantWords({ id, text, timestamp, chrome, onCopy }: { id: st
       if (unit.type === 'prose') return <ProseGroupText key={unit.blockId} blocks={unit.blocks} blockId={unit.blockId} />;
       if (unit.type === 'text-block') return renderTextBlockBreaker(unit.block, unit.index, unit.prefix, unit.key);
       if (unit.type === 'md-block') return renderMdBlock(unit.block, unit.key);
-      return renderAssistantCard(unit.block, unit.chunk, id, chrome, onCopy);
+      return <StillPart key={`card-${unit.chunk}`}>{renderAssistantCard(unit.block, unit.chunk, id, chrome, onCopy)}</StillPart>;
     }) : parseAssistantBlocks(text).map((block, index) => block.type === 'edit' || block.type === 'command'
       ? renderAssistantCard(block, index, id, chrome, onCopy)
       : <FormattedAssistantText key={`${id}-text-${index}`} text={block.text} rowId={id} blockId={`text-${index}`} onCopy={onCopy} />)}
@@ -4904,7 +4908,6 @@ export function FileActionCard({
   onCopy?: CopyHandler;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const still = React.useContext(MessageTextStill);
   const bodyPreview = truncateTranscriptLines(body, expanded ? Number.POSITIVE_INFINITY : 6);
   const hasBody = Boolean(body.trim());
   const hasHiddenLines = bodyPreview.hiddenLines > 0;
@@ -4913,7 +4916,6 @@ export function FileActionCard({
     <View style={[styles.fileCard, { backgroundColor: chrome.surface, borderColor: chrome.border }]}>
       <Pressable
         style={styles.fileHeader}
-        disabled={still}
         onPress={() => {
           if (hasBody) setExpanded((current) => !current);
         }}
