@@ -8,7 +8,7 @@ import { ASSISTANT_STREAM_ID } from './assistantIdentity';
 import * as stream from './pentacleStream';
 import { threadChatCache } from './threadChatCache';
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, threadQualifiedLead, type ThreadLead, type ThreadOverview, type ThreadTimeline } from './threadLedger';
-import { threadEchoSent, threadHistorySent } from './threadTurnPresentation';
+import { threadReceipts, threadEchoSent, threadHistorySent } from './threadTurnPresentation';
 import { threadListCache } from './threadListCache';
 import { voiceScopeHash } from './voiceTakeStore';
 
@@ -210,9 +210,10 @@ function savedOrigin(origin: PentacleTranscriptItem['threadOrigin']): Pick<Saved
   return {};
 }
 function chatMessages(state: StreamState, streamId: string): SavedMessage[] {
+  const receipts = streamId !== ASSISTANT_STREAM_ID && threadReceipts(peekEventsForStream(state, streamId));
   return (selectSessionDetail(state, streamId, { visibleCount: SAVED_MESSAGES, includeDraft: false })?.transcriptItems ?? []).flatMap(row => {
     const copy = savedRow(row);
-    return copy && streamId !== ASSISTANT_STREAM_ID && threadEchoSent(row) ? { ...copy, sent: true as const } : copy ?? [];
+    return copy && receipts && threadEchoSent(row, receipts) ? { ...copy, sent: true as const } : copy ?? [];
   });
 }
 

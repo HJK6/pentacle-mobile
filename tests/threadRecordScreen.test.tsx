@@ -2542,6 +2542,7 @@ describe('thread media on the shared composer', () => {
     await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
     expect(frames(append)).toHaveLength(0);
     expect(images()).toHaveLength(1);
+    expect(screen.getByTestId('user-send-sending')).toBeTruthy();
     const {id, threadRequestId: request_id} = images()[0];
     expect(id).toBe('thread-input-' + request_id);
     expect(images()[0].attachments).toEqual([expect.objectContaining({uri: 'file:///example.jpg'})]);
@@ -4194,12 +4195,31 @@ describe('ordinary desk thread reading and sending', () => {
     return {home, saved, session, stream_id, event, events};
   }
 
-  test('registered thread history keeps a sent caption on a confirmed phone message', async () => {
+  test('two registered sends keep their own receipts when echoed during the same visit', async () => {
+    storage.io.now = () => Date.now();
+    const { event, stream_id } = await mountJourney('registered');
+    for (const [i, text] of ['First blue box', 'Second blue box'].entries()) {
+      fireEvent.changeText(input(), text);
+      fireEvent.press(sendButton());
+      await tick(100);
+      const { optimistic_id, request_id } = frames('send')[i];
+      await act(async () => {
+        socket.message({type:'send.result', request_id, delivery:'landed', to_stream_id:stream_id});
+        socket.message({type:'chat.event', event:{...event(5+i,text), kind:'USER', optimistic_id, request_id,
+          receipt_id:'receipt-' + i, receipt_state:'accepted', receipt_delivery:'accepted'}});
+      });
+      await tick(100);
+      expect(screen.queryAllByTestId('user-send-sent').length).toBe(i + 1);
+    }
+  });
+
+  test.each(['accepted', 'landed', 'not_landed', 'unknown'])('registered thread history uses the %s receipt', async state => {
     const { event } = await mountJourney('registered');
-    const own = { ...event(4, 'Confirmed from this phone'), kind: 'USER', optimistic_id: 'local-four', message_id: 'local-four' };
+    const own = { ...event(4, 'Confirmed from this phone'), kind: 'USER', optimistic_id: 'local-four',
+      request_id: 'send-four', receipt_id: 'receipt-four', receipt_state: state, receipt_delivery: state };
     await act(async () => socket.message({ type: 'chat.event', event: own }));
     await screen.findByText(own.text);
-    expect(screen.getAllByTestId('user-send-sent')).toHaveLength(1);
+    expect(screen.queryAllByTestId('user-send-sent').length).toBe(['accepted','landed'].includes(state) ? 1 : 0);
   });
 
   const expectHistoryReads = (...cursors: (ThreadTimelineKey | null | undefined)[]) => {

@@ -1,4 +1,4 @@
-import { threadRecordPresentation, type PentacleTranscriptItem } from 'pentacle-chat-core';
+import { threadRecordPresentation, type PentacleEvent, type PentacleTranscriptItem } from 'pentacle-chat-core';
 import type { ThreadTimelineEntry } from './threadLedger';
 import type { PendingRecord } from './threadSendCoordinator';
 import type { ThreadIntentEntry } from './outboxStore';
@@ -77,9 +77,28 @@ export function threadHistorySent(entry: ThreadTimelineEntry): boolean {
     && !entry.source_missing && typeof entry.text === 'string' && entry.delivery === undefined;
 }
 
-/** History may arrive after the client send has been retired. Never infer from text or a local id alone. */
-export function threadEchoSent(row: PentacleTranscriptItem): boolean {
-  return row.isUser && row.kind === 'USER' && !!row.optimisticId && row.optimisticId === row.messageId
-    && row.daemonSeq != null && !row.pending && !row.sendState && !row.inputResult && !row.queuedWhileWorking
+/** A native thread can reopen after its local sends have retired. The service
+ * stamps the receipt on the USER event. Its message id need not be the phone id. */
+export function threadReceipts(events: readonly PentacleEvent[]) {
+  const confirmed = new Map<number, string>();
+  for (const event of events) {
+    if (event.kind !== 'USER' || !event.optimistic_id || !event.request_id || !event.receipt_id) continue;
+    if (event.client_origin && !event.receiptDirectMatch) continue;
+    const seq = event.correlatedDaemonSeq ?? event.daemon_seq;
+    if (!Number.isSafeInteger(seq) || seq <= 0) continue;
+    const receipt = event as PentacleEvent & { receipt_state?: unknown; receipt_delivery?: unknown };
+    const evidence = [receipt.receipt_state, receipt.receipt_delivery, event.raw?.receipt_state, event.raw?.receipt_delivery]
+      .filter(value => value != null);
+    if (evidence.length && evidence.every(value => value === 'landed' || value === 'accepted')) {
+      confirmed.set(seq, event.optimistic_id);
+    }
+  }
+  return confirmed;
+}
+
+export function threadEchoSent(row: PentacleTranscriptItem, receipts: ReadonlyMap<number, string>): boolean {
+  const seq = row.correlatedDaemonSeq ?? row.daemonSeq;
+  return row.isUser && row.kind === 'USER' && !!row.optimisticId && seq != null && receipts.get(seq) === row.optimisticId
+    && !row.pending && !row.sendState && !row.inputResult && !row.queuedWhileWorking
     && (!row.receiptCaption || row.receiptCaption === 'sent');
 }

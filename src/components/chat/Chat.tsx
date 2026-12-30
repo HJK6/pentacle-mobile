@@ -13,7 +13,7 @@ import { useThreadReply } from './useThreadReply';
 import { DeliveryControls, PriorChatTexts, type Delivery } from './Delivery';
 import { isLinkedMessage, useLinkedHistory, type LinkedHistorySource } from '../threads/useLinkedHistory';
 import type { ThreadMessageView } from '../threads/ThreadBrowser';
-import { threadEchoSent, threadHistorySent, threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
+import { threadReceipts, threadEchoSent, threadHistorySent, threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 import { registeredDraftKey, isThreadVoiceRequestId, threadInputRowId, threadVoiceRequestId } from '../../services/threadSendProtocol';
 import type { VoiceTake } from '../../services/voiceDelivery';
 import { sourceIdentity, EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNavigation, type ChatMarker, type QuoteTarget, type ThreadSourceNavigation } from '../../../src/components/threads/threadSourceNavigation';
@@ -1118,7 +1118,7 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
     } else if (echoes.has(id) || (receipt.confirmed && covered?.has(id))) continue;
     (receipt.confirmed ? confirmed : provisional).push(receipt.row);
   }
-  if (upload?.requestId && !echoes.has(upload.requestId)) provisional.push(ledgerMessage(upload));
+  if (upload?.requestId && !echoes.has(upload.requestId)) provisional.push({ ...ledgerMessage(upload), receiptCaption: 'sending' });
   const retained = new Map<string, ThreadRow>();
   for (const take of takes) {
     const row: ThreadRow = voiceTakeRow(take);
@@ -2220,11 +2220,17 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const linked = useLinkedHistory(linkedSource, oldestNative, streamId);
   const linkedEntries = useMemo(() => mergeThreadTimelinePages(linked.pages)
     .filter(entry => isLinkedMessage(entry, streamId)), [linked.pages, streamId]);
+  const threadSources = usePentacleStreamSelectorWhen(!!threadBinding && isFocused, state => {
+    if (!threadBinding || !state.sessions.some(item => item.stream_id === threadBinding.stream_id
+      && item.session_generation === threadBinding.generation)) return undefined;
+    return peekEventsForStream(state, threadBinding.stream_id);
+  }, Object.is);
+  const receipts = useMemo(() => threadSources && threadReceipts(threadSources), [threadSources]);
   const conversationFeed = useMemo<ChatFeed>(() => {
     const events = withPromiseReceipts(feed.events ?? [], threadBinding?.threadId, props.promiseReceipts);
-    return { ...feed, linkedEntries, events: !threadBinding ? events : events.map(row =>
-      !row.receiptCaption && threadEchoSent(row) ? { ...row, receiptCaption: 'sent' as const } : row) };
-  }, [feed, linkedEntries, threadBinding?.threadId, props.promiseReceipts]);
+    return { ...feed, linkedEntries, events: !receipts?.size ? events : events.map(row =>
+      !row.receiptCaption && threadEchoSent(row, receipts) ? { ...row, receiptCaption: 'sent' as const } : row) };
+  }, [feed, linkedEntries, threadBinding?.threadId, props.promiseReceipts, receipts]);
   const voiceScope = voiceTransportSnapshot?.()?.scopeGeneration;
   const voiceKeys = useMemo(() => new Map<string, string>(), [streamId, voiceScope]);
   const transcriptData = useChatTranscript(conversationFeed, sourceNavigation?.exact, voiceKeys);
@@ -2233,11 +2239,6 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   // The native history can be empty while rows added from the thread show.
   // Receipts come with the thread, so they wait until that history has answered.
   const hasAddedRows = isFocused && transcriptData.some(row => row.linkedHome ? includeLinked : isLoadedEmpty && isPromiseReceipt(row));
-  const threadSources = usePentacleStreamSelectorWhen(!!sourceNavigation && !!threadBinding && isFocused, state => {
-    if (!sourceNavigation || !threadBinding || !state.sessions.some(item => item.stream_id === threadBinding.stream_id
-      && item.session_generation === threadBinding.generation)) return undefined;
-    return peekEventsForStream(state, threadBinding.stream_id);
-  }, Object.is);
   useEffect(() => {
     const correlationId = chatOpenCorrelationIdRef.current;
     const firstAuthoritative = transcriptData.find((item) => !String(item.id).startsWith('fallback:'));
@@ -5578,7 +5579,7 @@ function ledgerReceipts(turns: readonly ThreadTurn[], submitting?: Delivery['sou
       timestamp: !saved && Number.isFinite(time.getTime()) ? time.toISOString() : undefined});
     // A saved record has reached the thread even while its answer is pending.
     // A held send is queued only until transport starts. The voice player owns uploads.
-    const active = typed && submitting?.find(send => send.requestId === id);
+    const active = !intent.voice && submitting?.find(send => send.requestId === id);
     if (saved && state !== 'dropped') row.receiptCaption = 'sent';
     else if (active && !state && !turn.refusalCode) row.receiptCaption = active.held && !turn.transportStarted ? 'queued' : 'sending';
     receipts.push({confirmed:saved, row});
