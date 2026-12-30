@@ -425,6 +425,9 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
         setChatDraft(key, current => current.slice(carried.length).replace(/^\n/, ''));
       }
       if (!next.isCurrent() || bindingRef.current !== next || selectedRef.current !== id) return;
+      // So do the photos chosen there.
+      const staged = stagingKey(id);
+      if (staged && !draftLeaving(key)) moveStagedAttachments(key, staged, true);
       if (revision) draftRevisions.current[id] = revision;
       if (state.threadDraftResumeIds?.[id]) draftResumeIds.current[id] = state.threadDraftResumeIds[id];
       setSavedMedia(state.threadDraftMedia?.[id]);
@@ -447,7 +450,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       // binding must never release the loading state of a newer selection.
       if (selection.current === generation && selectedRef.current === id && showRef.current === target) setLocalProjectionPending(false);
     });
-  }, [select, reconcile, launch]);
+  }, [select, reconcile, launch, accountScope]);
   const stagingKey = (id: string) => accountScope ? JSON.stringify(['thread-reply', accountScope, id]) : undefined;
   const returning = useRef<(() => void) | null>(null);
   useEffect(() => () => returning.current?.(), []);

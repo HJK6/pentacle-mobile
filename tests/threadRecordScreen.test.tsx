@@ -2450,6 +2450,40 @@ describe('thread media on the shared composer', () => {
     expect(frames(start)).toHaveLength(1);
   });
 
+  test.each([['without a chat of its own', false], ['with the chat of its agent', true]])(
+    'a chosen photo and its words wait in a finished thread, %s, and stand once in the box when it is opened again', async (_kind, own) => {
+      const { setStagedAttachments } = require('../src/services/composerAttachments'), { setDraft } = require('../src/services/composerDrafts');
+      const media = {...capable, media_protocol:'thread_media_v1'}, chat = { stream_id: 'hostc:lead', generation: 'one' };
+      const renew = async () => {
+        await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+        await act(async () => { welcome(); await jest.advanceTimersByTimeAsync(0); });
+      };
+      show = own ? { ...media, lead: chat, lead_qualifies: true, chat } as any : media;
+      render(<ThreadsScreen initialThreadId={thread_id} />);
+      if (own) {
+        await waitFor(() => expect(screen.queryByTestId('chat-stream') || screen.queryByLabelText('Connecting to agent')).toBeTruthy());
+        act(() => {
+          setStagedAttachments(threadChatDraftKey(thread_id), [{ uri: 'file:///example.jpg', bytes: 123, mimeType: 'image/jpeg', width: 10, height: 10 }]);
+          setDraft(threadChatDraftKey(thread_id), 'Photo caption');
+        });
+      } else {
+        await waitFor(() => expect(screen.getByTestId('composer-plus-button').props.accessibilityState.disabled).toBe(false));
+        fireEvent.changeText(screen.getByTestId('composer-input'), 'Photo caption');
+        await stagePhoto();
+      }
+      show = {...finished('rev'), media_protocol:'thread_media_v1'};
+      await refresh();
+      await listShown();
+      await renew();
+      show = media;
+      await renew();
+      await act(async () => { fireEvent.press(await screen.findByLabelText('Open Existing')); });
+      await screen.findByTestId('composer-attachment-thumb-0');
+      expect(screen.queryAllByTestId('composer-attachment-thumb-1').length).toBe(0);
+      await waitFor(() => expect(screen.getByTestId('composer-input').props.value).toBe('Photo caption'));
+      expect([mainBox(), mockUpload.mock.calls.length, frames(append).length]).toEqual(['', 0, 0]);
+    });
+
   test('a photo that a finished thread refuses stays with the thread', async () => {
     show = {...capable, media_protocol:'thread_media_v1'};
     appendReply = () => { show = finished('rev'); return ended; };
