@@ -302,7 +302,10 @@ async function openFile(v: number, texts: { mine: boolean; text: string }[]) {
   app.turn('background');
   const file = JSON.parse(mockDisk.get(FILE)!.toString());
   app.end();
-  mockDisk.set(FILE, Buffer.from(JSON.stringify({ ...file, v, home: { ...file.home, rows }, chats: [{ thread, at: file.home.at, rows }] })));
+  mockDisk.set(FILE, Buffer.from(JSON.stringify({ ...file, v, home: { ...file.home, rows }, chats: [
+    { thread, at: file.home.at, rows },
+    { thread: threadId('c'), at: file.home.at, rows, chat: ['local:one', 'generation'] },
+  ] })));
   phone.state = 'active';
   app = await open();
   const Screen = require('../app/(tabs)/assistant').default;
@@ -320,6 +323,7 @@ test('upgrading from the snapshot without thread labels reloads Home and retains
   expect(await openFile(2, [{ mine: true, text: 'Older message' }])).toEqual([]);
   expect(app!.saved.home()).toBeUndefined();
   expect(app!.saved.chat(thread)?.rows[0].text).toBe('Older message');
+  expect(app!.saved.chat(threadId('c'))).toBeUndefined();
   expect(app!.list.snapshot().saved?.rows.map(({ title }) => title)).toEqual(['Agent thread']);
 });
 

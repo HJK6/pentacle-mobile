@@ -309,9 +309,10 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
     const decoded = found === 'locked' ? null : decode(found);
     if (!decoded || decoded.scope !== scope || owed.includes(scope)) { removeFile(); return; }
     written = found;
-    // Earlier Home snapshots lack thread origins and can omit delivered messages.
-    // Let the live screen load once instead of presenting that partial history.
-    const kept: Saved = decoded.v === 3 ? decoded : { ...decoded, v: 3, home: undefined, chats: decoded.v === 2 ? decoded.chats : [] };
+    // Both Home and agent chats used the old echo filter, so their saved
+    // streams can omit delivered messages. Ledger pages were unaffected.
+    const kept: Saved = decoded.v === 3 ? decoded : { ...decoded, v: 3, home: undefined,
+      chats: decoded.v === 2 ? decoded.chats.filter(copy => !copy.chat) : [] };
     show(current(owed.length ? permitted(kept, owed.map(id => id.replace(`${scope}:`, ''))) : kept));
     if (saved !== decoded) commit();
     if (owed.length && !off) io.owe([]);
