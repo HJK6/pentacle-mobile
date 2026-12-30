@@ -4195,6 +4195,46 @@ describe('ordinary desk thread reading and sending', () => {
     return {home, saved, session, stream_id, event, events};
   }
 
+  test('two registered sends wait offline as Queued and show Sending only after dispatch', async () => {
+    storage.io.now = () => Date.now();
+    const { session, events } = await mountJourney('registered');
+    await act(async () => socket.close());
+    await tick(1500);
+    for (const text of ['First blue box', 'Second blue box']) {
+      fireEvent.changeText(input(), text);
+      fireEvent.press(sendButton());
+      await tick(1500);
+      expect(screen.getByText(text)).toBeTruthy();
+    }
+    expect(frames('send')).toHaveLength(0);
+    expect(screen.queryAllByText('Queued')).toHaveLength(2);
+    expect(screen.queryByText('Sending')).toBeNull();
+    expect(screen.queryByLabelText('Send now')).toBeNull();
+    await act(async () => {
+      socket = ThreadSocket.instances.at(-1)!;
+      greet(socket);
+      socket.message({ type: 'snapshot', sessions: [session], events });
+    });
+    await tick(2000);
+    expect(frames('send')).toHaveLength(2);
+    expect(screen.queryAllByText('Sending')).toHaveLength(2);
+    expect(screen.queryByText('Queued')).toBeNull();
+    await act(async () => socket.close());
+    await tick(1500);
+    expect(screen.queryByText('Queued')).toBeNull();
+    expect(screen.queryByText('Sent')).toBeNull();
+  });
+
+  test('registered thread history does not certify an unmatched client echo', async () => {
+    const { event } = await mountJourney('registered');
+    const other = { ...event(4, 'Another client'), kind: 'USER', optimistic_id: 'other-client',
+      client_origin: true, request_id: 'other-send', receipt_id: 'other-receipt',
+      receipt_state: 'accepted', receipt_delivery: 'accepted' };
+    await act(async () => socket.message({ type: 'chat.event', event: other }));
+    await screen.findByText(other.text);
+    expect(screen.queryByTestId('user-send-sent')).toBeNull();
+  });
+
   test('two registered sends keep their own receipts when echoed during the same visit', async () => {
     storage.io.now = () => Date.now();
     const { event, stream_id } = await mountJourney('registered');

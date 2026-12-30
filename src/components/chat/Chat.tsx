@@ -4233,6 +4233,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   showTurnDuration = true,
   attachments,
   queuedWhileWorking = false,
+  waitingForConnection = false,
   onPressAttachment,
   onOpenDesign,
   onOpenDashboard,
@@ -4259,6 +4260,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   attachments?: RenderAttachment[];
   // Positive provider queue receipt, never inferred from a busy/origin hint.
   queuedWhileWorking?: boolean;
+  waitingForConnection?: boolean;
   onPressAttachment?: (uri: string, attachmentIndex: number) => void;
   onOpenDesign?: (target?: DesignTarget) => void;
   // A link to a catalog dashboard the app can open: its catalog id and target path.
@@ -4317,7 +4319,8 @@ export const TranscriptRow = memo(function TranscriptRow({
   // The service took a message it names, whatever the local receipt still says.
   const deskQueued = inputResult === 'queued';
   const sendAffordance = deskQueued ? 'queued'
-    : inputResult && (localAffordance === 'queued' || localAffordance === 'sending') ? 'sent' : localAffordance;
+    : inputResult && (localAffordance === 'queued' || localAffordance === 'sending') ? 'sent'
+    : waitingForConnection && localAffordance === 'sending' ? 'queued' : localAffordance;
   // The item carries no reason. The send itself does, and a new failure renders the item again.
   const droppedVideo = item.source === 'thread-timeline' && !item.optimisticId && hasChatVideo(item.attachments);
   const failedLabel = usePentacleStreamSelectorWhen(false, state => failedSendLabel(state.optimisticSends?.[item.optimisticId ?? '']));
@@ -4473,7 +4476,7 @@ export const TranscriptRow = memo(function TranscriptRow({
           <View style={styles.userSendStatusRow} testID="queued-message-row">
             <Text {...NON_SELECTABLE_TEXT} style={styles.queuedChevron}>❯</Text>
             <Text {...NON_SELECTABLE_TEXT} style={styles.queuedSentText}>Queued</Text>
-            {!deskQueued && item.optimisticId && onSendNow ? (
+            {!deskQueued && !waitingForConnection && item.optimisticId && onSendNow ? (
               <Pressable testID="queued-send-now" accessibilityRole="button" accessibilityLabel="Send now"
                 accessibilityState={{ disabled: !canSendNow }} disabled={!canSendNow} hitSlop={8}
                 onPress={() => onSendNow(item.optimisticId as string)}>
@@ -5911,6 +5914,11 @@ function ChatViewport({
     [inspecting, ready, sourceNavigation?.filings, transcriptData, dragEarlier]);
   const isOverdue = useOverdueRows(transcriptData, promises);
   const readOnly = inspecting || composer === null;
+  // A registered thread shares Chat's outbox. Only an undispatched local
+  // message is waiting offline. A lost connection cannot undo a send.
+  const registered = !!native?.threadBinding;
+  const offlineQueue = usePentacleStreamSelectorWhen(registered && isFocused,
+    state => registered && !state.connected ? state.optimisticSends : undefined);
   const renderTranscriptItem = useCallback(({ item, index }: { item: ThreadRow; index: number }) => (
     <ChatMessageRow readOnly={readOnly || !!item.linkedHome} expanded={harnessExpandedRowId === item.id}
       item={item} notice={isOverdue(item) ? OVERDUE : item.notice}
@@ -5925,6 +5933,8 @@ function ChatViewport({
       onCopy={copyFromChat}
       showTurnDuration={showTurnDuration}
       queuedWhileWorking={item.queuedWhileWorking === true}
+      waitingForConnection={!!item.optimisticId && offlineQueue?.[item.optimisticId]?.status === 'queued'
+        && offlineQueue[item.optimisticId].dispatched_at == null}
       onPressAttachment={(_uri, attachmentIndex) => openImageViewer(item.id, attachmentIndex)}
       onOpenDesign={openDesign}
       onOpenDashboard={openDashboard}
@@ -5940,7 +5950,7 @@ function ChatViewport({
       selectionRowPosition={transcriptData.length - 1 - index}
       onOpenDirectChildThread={openChild}
     />
-	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, openFiling, isOverdue, readOnly, confirmed]);
+	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, openFiling, isOverdue, readOnly, confirmed, offlineQueue]);
   // The inverted list ends just below the fixed header. Native accessibility
   // can still find a clipped button behind it. Keep its space while it is out
   // of reach so exposing the button cannot itself change the scroll offset.
