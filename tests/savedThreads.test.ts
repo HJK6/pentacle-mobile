@@ -53,6 +53,29 @@ test('a change is on the disk half a minute later without leaving the app', asyn
   expect(onDisk()).toContain('Second');
 });
 
+test('the front desk chat is saved from the newest part that a first start reads, and only once that is complete', async () => {
+  app = await open([homeSession()]);
+  const reading = app.stream.requestStreamEvents(home, 300, { purpose: 'focused-refetch' } as never);
+  await flush();
+  const { request_id, session_generation } = app.socket.frames('request_stream_events').filter(frame => frame.stream_id === home).at(-1)!;
+  const answer = (type: string, events: unknown[], complete: boolean) => app.socket.message({ type: `request_stream_events.${type}`, request_id, stream_id: home, session_generation, events, complete });
+  answer('chunk', [saidAtHome(2, 'The end')], false);
+  app.turn('background');
+  expect(app.saved.home()).toBeUndefined();
+  app.turn('active');
+  answer('ok', [saidAtHome(1, 'The start'), saidAtHome(2, 'The end')], true);
+  await reading;
+  app.turn('background');
+  expect(texts(app.saved.home())).toEqual(['The start', 'The end']);
+  // On the next connection it has to be given again.
+  app.turn('active');
+  app.socket.close();
+  await app.accept([homeSession()]);
+  const at = app.saved.home()!.at;
+  jest.advanceTimersByTime(60_000);
+  app.turn('background');
+  expect(app.saved.home()!.at).toBe(at);
+});
 test('a late row that arrives before the history does not replace the saved messages', async () => {
   await used();
   await again();
