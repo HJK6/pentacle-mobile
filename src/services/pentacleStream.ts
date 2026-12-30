@@ -4277,9 +4277,9 @@ function refetchFocusedTailAfterInventory() {
   if (!held || held.generation !== currentSocketGeneration) return;
   focusedTailAfterInventory = null;
   const work = held.streamId === focusedStreamId ? refetchFocusedStreamTail(true) : undefined;
-  if (work && held.homeMount && state.homeProfile) {
+  if (work && held.homeMount) {
     // The first inventory identifies a cold mount that joined before the snapshot.
-    held.homeMount.reader = homeReader(state.homeProfile);
+    if (state.homeProfile) held.homeMount.reader = homeReader(state.homeProfile);
     const tail = streamEventsInFlight.get(streamEventsInFlightKey(held.streamId, 'focused-refetch'));
     if (tail?.purpose === 'focused-refetch') tail.homeMount = held.homeMount;
   }
@@ -4301,7 +4301,7 @@ function sharedFocusedTail(streamId: string, purpose: StreamEventsRequestPurpose
   const active = streamEventsInFlight.get(streamEventsInFlightKey(streamId, 'focused-refetch'));
   const tail = held?.generation === currentSocketGeneration && held.streamId === streamId ? held
     : active?.purpose === 'focused-refetch' && (active.limit ?? 0) >= limit ? active : undefined;
-  if (tail && streamId === getAssistantStreamId() && (state.homeProfile || tail === held)) {
+  if (tail && streamId === getAssistantStreamId()) {
     tail.homeMount ??= { history: state.eventBucketsByStream?.[streamId]?.requestsByWindow?.history };
   }
   return tail;
@@ -6708,7 +6708,8 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
             let page = applyStreamEventsFinalState(next, token, result);
             // A shared read also answered Home's mount. Keep that result when a later
             // freshness check reuses the tail window, even when no rows rendered.
-            const mount = state.homeProfile && token.purpose === 'focused-refetch'
+            // Without a profile only an empty answer needs it: rows show by themselves.
+            const mount = (state.homeProfile || !accumulated.length) && token.purpose === 'focused-refetch'
               ? streamEventsInFlight.get(streamEventsInFlightKey(token.streamId, token.purpose))?.homeMount
               : undefined;
             const history = next.eventBucketsByStream?.[token.streamId]?.requestsByWindow?.history;
