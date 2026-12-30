@@ -62,13 +62,13 @@ export function DeliveryControls({source, actions, navigate}: Delivery & {naviga
   // The transcript owns accepted messages. Only unresolved sends need recovery controls.
   const recovery = pending.map(({entry, restored, canResume, canCheck, canRetry, matches}) => {
     const prefix = entry.intent.input.trim().replace(/\s+/g, ' ').slice(0, 64);
-    const excerpt = !prefix && entry.intent.attachments?.length ? 'Photo'
+    const excerpt = !prefix && entry.intent.attachments?.length ? (entry.intent.operator_video_target ? '' : 'Photo')
       : (counts.get(prefix) ?? 0) > 1 ? entry.intent.input : prefix;
     const legacyDraft = restored && entry.kind === 'thread_intent' && entry.intent.protocol !== 'composite_v2';
     const failedText = canRetry && !entry.state && !entry.intent.voice && !entry.intent.attachments && !!entry.intent.draftRevision;
     // Nobody knows yet whether it got through. Retry looks that up first and says nothing before.
     const delivered = canCheck && entry.state === 'delivered';
-    const wordless = failedText || canCheck;
+    const wordless = failedText || canCheck || !!entry.intent.operator_video_target;
     const title = delivered ? 'Sent' : wordless ? '' : legacyDraft ? 'Draft restored' : threadIntentStatus(entry);
     const detail = wordless ? '' : legacyDraft ? 'Unsent' : threadIntentDetail(entry, threadTitle);
     const description = <View style={styles.recoveryText}>
@@ -78,8 +78,8 @@ export function DeliveryControls({source, actions, navigate}: Delivery & {naviga
     return <View key={entry.intent.requestId} style={[styles.recovery, { borderColor: palette.line }]}>
       {description}
       {canResume && button(`Resume message “${excerpt}”`, 'Resume', () => resume(entry))}
-      {canCheck && !delivered && button(`Retry message “${excerpt}”`, 'Retry', () => checkStatus(entry))}
-      {canRetry && button(`Retry message “${excerpt}”`, 'Retry', () => retry(entry), !matches)}
+      {canCheck && !delivered && button(entry.intent.operator_video_target ? 'Retry' : `Retry message “${excerpt}”`, 'Retry', () => checkStatus(entry))}
+      {canRetry && button(entry.intent.operator_video_target ? 'Retry' : `Retry message “${excerpt}”`, 'Retry', () => retry(entry), !matches)}
     </View>;
   });
   return <>

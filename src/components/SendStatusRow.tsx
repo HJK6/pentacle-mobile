@@ -57,14 +57,14 @@ export function SendFailedRow({
   onDiscard?: () => void;
   retryDisabled?: boolean;
   accent?: string;
-  label?: '' | 'Failed sending' | 'Not delivered: approval prompt waiting' | 'Could not get a reply'
+  label?: '' | 'Failed sending' | 'Retry' | 'Not delivered: approval prompt waiting' | 'Could not get a reply'
     | 'Could not save the message. Free storage and retry.';
 }) {
   return (
     <View style={styles.row} testID={testID}>
       <FontAwesome name="exclamation-circle" size={10} color={Tokens.palette.amber} />
       {label ? <Text {...NON_SELECTABLE} style={styles.failed}>{label}</Text> : null}
-      {onRetry ? (
+      {onRetry || retryDisabled ? (
         <Pressable
           testID={retryTestID}
           accessibilityRole="button"

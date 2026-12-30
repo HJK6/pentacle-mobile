@@ -1,5 +1,6 @@
-import { registeredDraftKey, isRecordRefusal, sameThreadIntent, type RecordRefusal } from './threadSendProtocol';
-import { threadMedia, type ThreadMedia, logTelemetry, validThreadOpening, validDecision, type ClosedDecision, type ThreadOpening, type OpeningChange } from 'pentacle-chat-core';
+import { registeredDraftKey, isRecordRefusal, sameThreadIntent, videoThreadIntent, type RecordRefusal } from './threadSendProtocol';
+import type { VideoTarget, VideoFile } from './operatorVideoUpload';
+import { chatVideoAttachment, type ChatVideo, threadMedia, type ThreadMedia, logTelemetry, validThreadOpening, validDecision, type ClosedDecision, type ThreadOpening, type OpeningChange } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from './mobileTelemetryEvents';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
@@ -39,6 +40,30 @@ export type OutboxText = Base & {
   // Failed, and certainly not with the service: never written, or refused each time. Without it nobody knows.
   unsent?: true;
 };
+export type OutboxVideo = Base & {
+  kind: 'video';
+  target: VideoTarget;
+  file: VideoFile;
+  caption: string;
+  logicalId: string;
+  draftRevision?: string;
+  video?: ChatVideo;
+  dispatched?: boolean;
+};
+const videoRequest = /^send-video-[a-f0-9-]{36}$/i;
+function validVideoEntry(e: OutboxVideo): boolean {
+  const t = e.target, f = e.file;
+  const text = (v: unknown) => typeof v === 'string' && !!v.trim();
+  return videoRequest.test(e.id) && e.logicalId === 'video-' + e.id.slice(11)
+    && (e.draftRevision === undefined || text(e.draftRevision))
+    && typeof e.caption === 'string' && text(t.id) && text(f.name) && /\.(mov|mp4)$/i.test(f.name)
+    && Number.isSafeInteger(f.bytes) && f.bytes > 0 && Number.isSafeInteger(f.durationMs) && f.durationMs >= 0
+    && (e.video === undefined || !!chatVideoAttachment(e.video)) && (!e.dispatched || !!e.video)
+    && (t.kind === 'thread' ? text(t.assignment) : t.kind === 'home'
+      ? typeof t.threadHome === 'boolean' && typeof t.protectedHome === 'boolean'
+      : t.kind === 'agent' && text(t.host) && text(t.session) && text(t.generation));
+}
+
 export type OutboxPhoto = Omit<OutboxText, 'kind'> & {
   kind: 'photo';
   operationId: string;
@@ -94,6 +119,7 @@ export type OutboxEntry =
   | (Base & { kind: 'thread_intent'; intent: ThreadOutboxIntent; destinationThreadId?: string; transportStarted?: boolean; refusalCode?: ThreadRefusal; state?: ThreadDelivery; dispatchId?: string; autoResubmitted?: true })
   | OutboxText
   | OutboxPhoto
+  | OutboxVideo
   | (Base & {
       kind: 'prompt_answer';
       frame: Record<string, unknown>;
@@ -150,9 +176,9 @@ function validThreadIntent(value: unknown): value is ThreadOutboxIntent {
   if ((item.attachments || item.voice) && item.protocol !== 'composite_v2') return false;
   try { threadMedia(item); } catch { return false; }
   if (typeof item.threadId !== 'string' || !item.threadId.trim() || typeof item.requestId !== 'string' || !item.requestId.trim()
-      || typeof item.input !== 'string' || (!item.input.trim() && !(item.input === '' && item.attachments?.length))
+      || typeof item.input !== 'string' || (!item.input.trim() && !(item.attachments?.length && (item.input === '' || item.operator_video_target)))
       || (item.draftRevision !== undefined && (typeof item.draftRevision !== 'string' || !item.draftRevision))) return false;
-  if (item.closedDecision !== undefined && (item.protocol !== 'composite_v2' || !validDecision(item.closedDecision, item.threadId!))) return false;
+  if (item.closedDecision !== undefined && (item.operator_video_target || item.protocol !== 'composite_v2' || !validDecision(item.closedDecision, item.threadId!))) return false;
   if (item.protocol === 'composite_v2') return item.expectedLead === undefined && item.retryOf === undefined;
   return item.protocol === undefined && typeof item.expectedLead?.stream_id === 'string' && !!item.expectedLead.stream_id &&
     typeof item.expectedLead?.generation === 'string' && !!item.expectedLead.generation &&
@@ -173,7 +199,7 @@ export class OutboxStore {
   private records = new Map<string, OutboxEntry>();
   // A typed message is visible from the tap, even if the first disk write fails.
   // Only records on disk can be claimed for transport.
-  private unsavedThreads = new Map<string, ThreadIntentEntry | OutboxText>();
+  private unsaved = new Map<string, ThreadIntentEntry | OutboxText>();
   private listeners = new Set<() => void>();
   private writes = new Map<string, Promise<unknown>>();
   private pendingDrafts = new Map<string, Extract<OutboxEntry, { kind: 'draft' }>>();
@@ -227,10 +253,13 @@ export class OutboxStore {
     );
   }
   snapshot = () => this.state;
+  private currentRecords() {
+    return new Map<string, OutboxEntry>([...this.records, ...this.pendingDrafts, ...this.pendingThreadDrafts]);
+  }
   /** What signing out would delete, under every account kept here. Before the load, or with an entry nobody could read, nothing can be ruled out. */
   unsent() {
     if (!this.loaded || this.unread) return { messages: true, drafts: true };
-    const entries = [...new Map<string, OutboxEntry>([...this.records, ...this.pendingDrafts, ...this.pendingThreadDrafts]).values()]
+    const entries = [...this.currentRecords().values()]
       .filter((e) => !e.removed);
     const kept = (media?: ThreadMedia) => !!(media?.attachments?.length || media?.voice);
     return {
@@ -264,8 +293,14 @@ export class OutboxStore {
     const thread = entry.kind === 'text' ? entry.registration?.threadId : entry.kind === 'thread_intent' && entry.intent.threadId;
     if (!id || !thread || id === entry.id) return;
     const key = entry.scopeHash + '/' + id;
-    const prior = this.records.get(key) ?? this.unsavedThreads.get(key);
+    const prior = this.records.get(key) ?? this.unsaved.get(key);
     if (prior?.kind === 'text' && prior.unsent && prior.registration?.threadId === thread) return prior;
+  }
+  private handedOff(entry: OutboxVideo) {
+    const saved = this.records.get(this.key(entry.scopeHash, 'thread-intent-' + entry.id));
+    if (saved?.kind !== 'thread_intent' || saved.removed) return false;
+    const intent = videoThreadIntent(entry);
+    return !!intent && sameThreadIntent(saved.intent, intent);
   }
   private publish(draftReturns?: Record<string, string>) {
     const replaced = new Set<OutboxEntry>();
@@ -273,9 +308,20 @@ export class OutboxStore {
       const prior = this.predecessor(saved);
       if (prior) replaced.add(prior);
     }
-    const visible = [...this.records.values(), ...this.unsavedThreads.values()].filter(
-      (e) => !e.removed && e.scopeHash === this.scope && !replaced.has(e),
+    // A pending edit supersedes the older disk revision before matching a send.
+    const visible = [...this.currentRecords().values(), ...this.unsaved.values()].filter(
+      (e) => !e.removed && e.scopeHash === this.scope && !replaced.has(e) && !(e.kind === 'video' && this.handedOff(e)),
     );
+    // Only committed video rows own a draft revision during cleanup.
+    const leaving = new Map(visible.flatMap(row => row.kind === 'video' && row.draftRevision
+      ? [[row.draftRevision, row.target] as const] : []));
+    const words = (draft: DraftEntry) => {
+      const target = draft.revision ? leaving.get(draft.revision) : undefined;
+      if (!target) return draft.text;
+      const taken = draft.kind === 'thread_draft' ? target.kind === 'thread' && target.id === draft.threadId
+        : target.kind !== 'thread' && target.id === draft.streamId;
+      return taken ? '' : draft.text;
+    };
     const held = [...this.records.values()].filter(e => !e.removed && e.scopeHash !== this.scope &&
       e.kind !== 'thread_draft' && e.kind !== 'thread_intent' && e.kind !== 'thread_opening');
     this.state = {
@@ -284,12 +330,12 @@ export class OutboxStore {
         .sort((a, b) => a.createdAt - b.createdAt),
       threadIntents: visible.filter((e): e is ThreadIntentEntry => e.kind === 'thread_intent')
         .map((e) => this.cancelled.get(this.key(e.scopeHash, e.id))?.restored ?? e).sort((a, b) => a.createdAt - b.createdAt),
-      threadDrafts: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, { kind: 'thread_draft' }> => e.kind === 'thread_draft').map((e) => [e.threadId, e.text])),
+      threadDrafts: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, { kind: 'thread_draft' }> => e.kind === 'thread_draft').map((e) => [e.threadId, words(e)])),
       threadDraftRevisions: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, { kind: 'thread_draft' }> => e.kind === 'thread_draft' && typeof e.revision === 'string').map((e) => [e.threadId, e.revision!])),
       threadDraftMedia: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, {kind:'thread_draft'}> => e.kind === 'thread_draft' && !!e.media).map(e => [e.threadId, e.media!])),
       threadDraftResumeIds: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, { kind: 'thread_draft' }> => e.kind === 'thread_draft' && typeof e.resumeRequestId === 'string').map((e) => [e.threadId, e.resumeRequestId!])),
       drafts: Object.fromEntries(
-        visible.filter((e) => e.kind === 'draft').map((e) => [e.streamId, e.text]),
+        visible.filter((e) => e.kind === 'draft').map((e) => [e.streamId, words(e)]),
       ),
       ...(draftReturns && { draftReturns }),
       heldCount: held.length,
@@ -334,7 +380,7 @@ export class OutboxStore {
       await this.io.write(dir + 'manifest.json', json);
       await this.io.remove(dir + 'manifest.tmp.json').catch(() => undefined);
     } else await this.io.move(dir + 'manifest.tmp.json', dir + 'manifest.json');
-    this.unsavedThreads.delete(this.key(e.scopeHash, e.id));
+    this.unsaved.delete(this.key(e.scopeHash, e.id));
     this.records.set(this.key(e.scopeHash, e.id), immutable(value));
     this.publish();
     // Storage works again for this account. Retry any restore that failed.
@@ -383,6 +429,7 @@ export class OutboxStore {
             ![
               'text',
               'photo',
+              'video',
               'thread_draft',
               'thread_intent',
               'thread_opening',
@@ -395,6 +442,7 @@ export class OutboxStore {
             ].includes(e.kind)
           )
             continue;
+          if (e.kind === 'video' && !validVideoEntry(e)) continue;
           if (e.kind === 'thread_prompt_answer' && (!e.thread?.threadId || !e.thread.questionId || !e.thread.notificationId
             || e.thread.notificationId !== e.notificationId || e.frame?.type !== 'prompt.answer'
             || e.thread.questionId !== e.frame.question_id || e.frame.request_id !== e.id)) continue;
@@ -460,6 +508,18 @@ export class OutboxStore {
       if (entry.kind === 'thread_draft' && !entry.removed && entry.text && !entry.resumeRequestId && !entry.media
         && entry.revision && this.durable(entry.scopeHash, entry.revision))
         await this.commit({...entry, text: '', revision: 'cleared-' + entry.revision});
+      // A process may stop between committing the thread intent and
+      // removing its local upload copy. Only the exact intent owns recovery.
+      if (entry.kind === 'video' && !entry.removed && this.handedOff(entry)) {
+        await this.cleanup(await this.commit({...entry, removed:true}));
+        continue;
+      }
+      if (entry.kind === 'video' && entry.draftRevision && entry.target.kind !== 'thread') {
+        const draft = this.records.get(this.key(entry.scopeHash,this.draftId(entry.target.id)));
+        if (draft?.kind === 'draft' && draft.text === entry.caption && draft.revision === entry.draftRevision)
+          await this.commit({...draft,text:'',revision:this.io.uuid()});
+        continue;
+      }
       if ((entry.kind !== 'text' && entry.kind !== 'photo') || !entry.draftRevision) continue;
       // An earlier version kept the words of a thread under its agent.
       for (const owner of new Set([entry.registration ? registeredDraftKey(entry.registration) : entry.streamId, entry.streamId])) {
@@ -482,11 +542,13 @@ export class OutboxStore {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       // Recovery can consume only a revision that reached the draft before its send.
       // A newer edit carries the same submission alongside its own words.
-      if ((value.kind === 'text' || value.kind === 'photo') && value.draftRevision) {
+      if ((value.kind === 'text' || value.kind === 'photo' || value.kind === 'video') && value.draftRevision) {
         const draftKey = this.findSubmitted(scopeHash, value.draftRevision);
-        if (!draftKey && value.kind === 'text') {
-          const owner = value.registration ? registeredDraftKey(value.registration) : value.streamId;
-          await this.finishDraftWrite(this.key(scopeHash, this.draftId(owner)), scopeHash);
+        if (!draftKey && value.kind !== 'photo') {
+          const composer = value.kind === 'text'
+            ? this.draftId(value.registration ? registeredDraftKey(value.registration) : value.streamId)
+            : value.target.kind === 'thread' ? this.threadDraftId(value.target.id) : this.draftId(value.target.id);
+          await this.finishDraftWrite(this.key(scopeHash, composer), scopeHash);
         }
         if (draftKey) {
           await this.writes.get(draftKey);
@@ -497,12 +559,7 @@ export class OutboxStore {
         }
       }
       const saved = (await this.commit(value)) as T;
-      // Text already left the screen at the tap. Only its own draft may be cleared on disk.
-      const owner = saved.kind === 'text' && (saved.registration ? registeredDraftKey(saved.registration) : saved.streamId);
-      const drop = 'draftRevision' in saved && saved.draftRevision
-        ? this.dropSubmitted(scopeHash, saved.draftRevision) ??
-          (owner && scopeHash === this.scope && this.draftRevision(owner) === saved.draftRevision ? this.setDraft(owner, '') : undefined)
-        : undefined;
+      const drop = this.dropOutgoingDraft(saved);
       if (drop) {
         this.drops.set(key, drop);
         void drop.then(() => { if (this.drops.get(key) === drop) this.drops.delete(key); }, () => undefined);
@@ -512,11 +569,24 @@ export class OutboxStore {
       // Keep a refused first write in this account's existing in-memory list.
       // A failed handoff write leaves its predecessor in charge instead.
       if (value.kind === 'text' && value.registration && value.unsent && !value.replacesTextId && !this.records.has(key)) {
-        this.unsavedThreads.set(key, immutable(value));
+        this.unsaved.set(key, immutable(value));
         this.publish();
       }
       throw error;
     });
+  }
+  // Text already left the screen at the tap. Only its own revision may be cleared on disk.
+  private dropOutgoingDraft(saved: OutboxEntry) {
+    if (!('draftRevision' in saved) || !saved.draftRevision) return;
+    const {scopeHash, draftRevision} = saved;
+    if (saved.kind === 'video' && saved.target.kind === 'thread') {
+      if (scopeHash === this.scope) return this.clearThreadDraftIfRevision(saved.target.id, draftRevision).then(() => undefined);
+      return;
+    }
+    const owner = saved.kind === 'video' ? saved.target.id
+      : saved.kind === 'text' && (saved.registration ? registeredDraftKey(saved.registration) : saved.streamId);
+    return this.dropSubmitted(scopeHash, draftRevision) ??
+      (owner && scopeHash === this.scope && this.draftRevision(owner) === draftRevision ? this.setDraft(owner, '') : undefined);
   }
   update(id: string, change: (e: OutboxEntry) => OutboxEntry): Promise<OutboxEntry> {
     const scopeHash = this.scope;
@@ -534,18 +604,72 @@ export class OutboxStore {
       if (name.includes('/') || name === '..') throw new VoiceStorageError('invalid_owned_path');
       const s = await this.io.stat(dir + name);
       if (s.directory) total += await this.retainedBytes(dir + name + '/', depth + 1);
-      else if (!name.startsWith('manifest.')) total += s.size;
+      // A video has its own admission limit. Never charge it against photo space.
+      else if (!name.startsWith('manifest.') && !(name === 'video.asset' && videoRequest.test(dir.split('/').at(-2) ?? ''))) total += s.size;
     }
     return total;
   }
+  videoPath(entry: OutboxVideo) {
+    if (this.scope !== entry.scopeHash || !validVideoEntry(entry)) throw new VoiceStorageError('invalid_owned_path');
+    return this.directory(entry) + 'video.asset';
+  }
+  /** A revoked actor's in-flight row stays failed in its original account. */
+  async failVideoIdentity(scopeHash:string,id:string) {
+    if (!hashPattern.test(scopeHash) || !videoRequest.test(id)) return;
+    const key = this.key(scopeHash,id);
+    return this.serial(key,async () => {
+      const e = this.records.get(key);
+      if (e?.kind === 'video' && !e.removed) await this.commit({...e,error:'operator_video_sender_unverified'});
+    });
+  }
+  // Photos and videos serialize local admission. The composer keeps the
+  // original selection and draft until both the copy and its manifest exist.
+  private admitMedia<T>(save: () => Promise<T>): Promise<T> {
+    const work = this.admission.catch(() => undefined).then(save);
+    this.admission = work;
+    return work;
+  }
+  putVideo(scopeHash: string, target: VideoTarget, file: VideoFile, caption: string,
+           uri: string, draftRevision?: string) {
+    const key = this.io.uuid();
+    const entry: OutboxVideo = { kind: 'video', scopeHash, target: clone(target), file: clone(file), caption,
+      draftRevision, id: 'send-video-' + key, logicalId: 'video-' + key, createdAt: this.io.now() };
+    return this.admitMedia(async () => {
+      await this.restore();
+      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      return this.copyVideo(entry, uri);
+    });
+  }
+  private async copyVideo(entry: OutboxVideo, uri: string) {
+    const {scopeHash, file} = entry;
+    const path = this.videoPath(entry);
+    if (!this.io.root.startsWith('file:///') || !this.io.root.endsWith('/outbox-v1/') || !uri.startsWith('file:///'))
+      throw new VoiceStorageError('invalid_owned_path');
+    const original = await this.io.stat(uri);
+    if (!original.exists || original.directory || original.size !== file.bytes) throw new VoiceStorageError('storage_write_failed');
+    if (await this.io.free() < file.bytes)
+      throw new VoiceStorageError('storage_full');
+    const dir = this.directory(entry);
+    if ((await this.io.stat(dir)).exists) throw new VoiceStorageError('invalid_owned_path');
+    await this.io.mkdir(dir);
+    try {
+      await this.io.copy(uri, path);
+      const copy = await this.io.stat(path);
+      if (!copy.exists || copy.directory || copy.size !== file.bytes) throw new VoiceStorageError('storage_write_failed');
+      return await this.put<OutboxVideo>(entry,scopeHash);
+    } catch (error) {
+      // This new directory has never held an admitted message or the picker original.
+      await this.io.remove(dir).catch(() => undefined);
+      throw error;
+    }
+  }
   putPhoto(input: Omit<OutboxPhoto, 'scopeHash'>, assets: ProcessedAsset[]): Promise<OutboxPhoto> {
+    if (assets.some(a => a.video)) return Promise.reject(new VoiceStorageError('invalid_owned_path'));
     const scopeHash = this.scope,
       frozen = clone(input),
       sources = clone(assets);
     const documents = sources.some(isDocumentAsset);
-    const work = this.admission
-      .catch(() => undefined)
-      .then(async () => {
+    return this.admitMedia(async () => {
         await this.restore();
         if (!scopeHash || scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
         const existing = this.get(input.id);
@@ -594,8 +718,6 @@ export class OutboxStore {
         throw Object.assign(new VoiceStorageError(error instanceof VoiceStorageError ? error.code : 'storage_write_failed'),
           { message: 'Could not save the message. Free storage and retry.' });
       });
-    this.admission = work;
-    return work;
   }
   /** Copies of a photo message's images for a composer. They outlive its record. */
   async copyImages({ attachments }: OutboxPhoto): Promise<ProcessedAsset[]> {
@@ -612,7 +734,7 @@ export class OutboxStore {
   }
   private durable(scopeHash: string, revision: string) {
     return [...this.records.values()].some((e) => e.scopeHash === scopeHash && !e.removed && (
-      ((e.kind === 'text' || e.kind === 'photo') && e.draftRevision === revision)
+      ((e.kind === 'text' || e.kind === 'photo' || e.kind === 'video') && e.draftRevision === revision)
       || (e.kind === 'thread_intent' && e.intent.draftRevision === revision)));
   }
   private pendingFor(key: string) {
@@ -747,6 +869,9 @@ export class OutboxStore {
     this.pendingFor(key).set(key, next);
     this.publish(next.kind === 'draft' && next !== latest ? { [next.streamId]: next.text } : undefined);
     return { text: next.text, revision: next.revision! };
+  }
+  private threadDraftId(threadId: string) {
+    return 'thread-draft-' + voiceScopeHash({serverIdentity: threadId, credentialId: 'thread-draft'});
   }
   private draftId(streamId: string) {
     return 'draft-' + voiceScopeHash({ serverIdentity: streamId, credentialId: 'draft' });
@@ -914,7 +1039,7 @@ export class OutboxStore {
     return this.serial(key, async () => {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       const intent = this.records.get(intentKey);
-      if (!intent || intent.removed || intent.kind !== 'thread_intent' || intent.intent.threadId !== threadId) return false;
+      if (!intent || intent.removed || intent.kind !== 'thread_intent' || intent.intent.threadId !== threadId || intent.intent.operator_video_target) return false;
       const refused = intent.intent.protocol === 'composite_v2' && !!intent.refusalCode;
       if (!refused && (intent.transportStarted || intent.refusalCode)) return false;
       const pending = this.pendingThreadDrafts.get(key);
@@ -944,7 +1069,7 @@ export class OutboxStore {
     const row: ThreadIntentEntry = { kind:'thread_intent', id, scopeHash, createdAt:this.io.now(), intent:frozen };
     const display = !!frozen.draftRevision && !frozen.attachments && !frozen.voice && !this.records.has(key);
     if (display) {
-      this.unsavedThreads.set(key, row);
+      this.unsaved.set(key, row);
       this.publish();
     }
     await this.restore();
@@ -956,7 +1081,7 @@ export class OutboxStore {
         return previous;
       }
       if (display) {
-        const draftId = 'thread-draft-' + voiceScopeHash({serverIdentity:draftKey, credentialId:'thread-draft'});
+        const draftId = this.threadDraftId(draftKey);
         await this.finishDraftWrite(this.key(scopeHash, draftId), scopeHash);
       }
       const saved = await this.commit(row) as ThreadIntentEntry;
@@ -964,8 +1089,8 @@ export class OutboxStore {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       return saved;
     }).catch(error => {
-      if (this.unsavedThreads.get(key) === row) {
-        this.unsavedThreads.set(key, {...row, error:'not_saved'});
+      if (this.unsaved.get(key) === row) {
+        this.unsaved.set(key, {...row, error:'not_saved'});
         this.publish();
       }
       throw error;
@@ -1127,9 +1252,9 @@ export class OutboxStore {
   }
   async remove(id: string) {
     const key = this.scope && this.key(this.scope, id);
-    const unsaved = key && this.unsavedThreads.get(key);
+    const unsaved = key && this.unsaved.get(key);
     if (key && unsaved && unsaved.kind === 'text') {
-      this.unsavedThreads.delete(key);
+      this.unsaved.delete(key);
       this.publish();
       // Discard and successful handoff both retire the original typed revision.
       const owner = unsaved.registration && registeredDraftKey(unsaved.registration);

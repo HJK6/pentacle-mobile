@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
 import { Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
-import { localizeUtcInText, type PentacleMessageSummary } from 'pentacle-chat-core';
+import { localizeUtcInText } from 'pentacle-chat-core';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
 
@@ -161,11 +161,11 @@ export function useHeldTop(settled?: () => void) {
   return { row, hold, settle };
 }
 
-export function SummaryPoints({ summary, timestamp, style }: {
-  summary: PentacleMessageSummary; timestamp?: string; style: StyleProp<TextStyle>;
+export function SummaryPoints({ text, timestamp, style }: {
+  text: string; timestamp?: string; style: StyleProp<TextStyle>;
 }) {
   return <View testID="message-summary-points">
-    {summary.text.split('\n').filter(line => line.trim()).map((line, index) => <View key={index} style={[styles.point, index > 0 && styles.pointGap]}>
+    {text.split('\n').filter(line => line.trim()).map((line, index) => <View key={index} style={[styles.point, index > 0 && styles.pointGap]}>
       <Text selectable={false} style={style}>•</Text>
       <Text selectable={false} style={[style, styles.pointText]}>{localizeUtcInText(line, timestamp)}</Text>
     </View>)}

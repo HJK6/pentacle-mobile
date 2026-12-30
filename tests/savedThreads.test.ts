@@ -244,9 +244,10 @@ test('seven days after the last answer it is gone, at the start and while the ap
 test('a file with one wrong part is deleted as a whole', async () => {
   await used();
   const good = JSON.parse(onDisk());
-  for (const bad of ['', '[null]', onDisk().slice(0, -20), JSON.stringify({ ...good, v: 2 }), JSON.stringify({ ...good, chats: [null] }),
+  for (const bad of ['', '[null]', onDisk().slice(0, -20), JSON.stringify({ ...good, v: 3 }), JSON.stringify({ ...good, chats: [null] }),
     JSON.stringify({ ...good, home: { at: Date.now(), rows: [{ mine: true, text: 5 }] } }),
     JSON.stringify({ ...good, home: { at: Date.now(), rows: [{ mine: true, text: 'x'.repeat(8_001) }] } }),
+    JSON.stringify({ ...good, home: { at: Date.now(), rows: [{ mine: true, text: 'x', points: 5 }] } }),
     JSON.stringify({ ...good, list: { ...good.list, rows: [{ id: '../x', title: 'x' }] } })]) {
     mockDisk.set(FILE, Buffer.from(bad));
     await again();
@@ -324,6 +325,14 @@ describe('what a row has to be', () => {
     app.turn('background');
     expect(app.saved.chat(a)!.at).toBe(before);
     expect(app.saved.home()!.at).toBeGreaterThan(before);
+  });
+  test('the points of a message are saved with it, and a secret in them is not', async () => {
+    const summary = (text: string) => ({ kind: 'USER', summary: { text, revision: 1 } });
+    app = await open([homeSession()], [saidAtHome(1, 'Long words', summary('Short')), saidAtHome(2, 'Other words', summary(secrets[1])),
+      saidAtHome(3, 'Key ' + secrets[2], summary('A key')), saidAtHome(4, 'Answer')]);
+    app.turn('background');
+    expect(app.saved.home()!.rows.map(({ text, points }: any) => [text, points])).toEqual([['Long words', 'Short'], ['Other words', undefined], ['Not saved on this phone.', undefined], ['Answer', undefined]]);
+    expect(onDisk()).not.toContain(secrets[1]);
   });
   test('no field but the named ones is in the file', async () => {
     await used();

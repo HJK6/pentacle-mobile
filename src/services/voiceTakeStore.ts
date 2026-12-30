@@ -14,11 +14,7 @@ import {
   type VoiceAnswersItem,
   type VoiceQuestionSessionSnapshot,
 } from '../components/questions/voice/voiceAnswersBinding';
-import {
-  validateVoiceDispatchIntent,
-  type VoiceDispatchIntent, type ChatRegistration,
-  type TranscribeBlobResult,
-} from './pentacleStream';
+import type { VoiceDispatchIntent, ChatRegistration, TranscribeBlobResult } from './pentacleStream';
 import { inspectVoiceAudio } from './voiceUpload';
 import { finalizeVoiceContext, validVoiceContext, type VoiceContextV1 } from './voiceContext';
 
@@ -192,6 +188,13 @@ function terminal(take: VoiceTakeManifest): boolean {
 function manifestVersion({ origin, threadDestination }: Pick<VoiceTakeManifest, 'origin' | 'threadDestination'>) {
   return threadDestination || origin?.registration || origin?.opening ? 2 : VOICE_TAKE_VERSION;
 }
+// The stream imports the outbox, which needs this store during startup.
+// Resolve the validator only when a saved dispatch needs checking.
+function validateVoiceDispatchIntent(value: unknown): value is VoiceDispatchIntent {
+  const stream = require('./pentacleStream') as typeof import('./pentacleStream');
+  return stream.validateVoiceDispatchIntent(value);
+}
+
 function validManifest(
   value: unknown,
   scopeHash: string,

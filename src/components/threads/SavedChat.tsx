@@ -2,13 +2,14 @@ import React, { useEffect, useReducer, useRef } from 'react';
 import { FlatList, StyleSheet, Text, View } from 'react-native';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
+import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import { useChatTimeZone } from '../../services/chatTimeZone';
 import { localizeUtcInText, peekEventsForStream, selectSessionDetail, splitFencedText, type PentacleStreamState } from 'pentacle-chat-core';
 import { selectStreamEventsLoadState, usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
 import { confirmedRow, useSavedChat, type SavedChat as Saved, type SavedMessage } from '../../services/savedThreads';
 import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
 import Starfield from '../Starfield';
-import { AssistantWords, hostChrome } from '../chat/Chat';
+import { AssistantWords, hostChrome, movesSideways, OwnWords } from '../chat/Chat';
 import { MessageTextStill } from '../MessageSelectableText';
 import { plainInlineMarkdown } from '../../utils/plainInlineMarkdown';
 import { OPEN_WAIT_MS } from './useThreadFactDisplay';
@@ -27,7 +28,7 @@ function spokenWords(text: string) {
   return splitFencedText(text).map(({ source, code }) => code ?? plainInlineMarkdown(source)).filter(Boolean).join('\n');
 }
 
-/** Saved messages, drawn as in the live chat. Nothing can be sent, opened or answered from here. */
+/** Saved messages, drawn as in the live chat. Nothing can be sent, opened or answered from here: a finger only moves code and tables sideways. */
 function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string; header: React.ReactNode }) {
   const { palette: p } = useActiveTheme();
   const zone = useChatTimeZone();
@@ -36,10 +37,11 @@ function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string;
     { includeDraft: false })?.transcriptItems || []).flatMap(row => row.isUser && row.optimisticId && !confirmedRow(row) && (row.text.trim() || row.attachments?.length)
     ? [{ mine: true, text: [...(row.attachments ?? []).map(file => file.filename ?? 'Photo'), row.text.trim()].filter(Boolean).join('\n'), note: row.sendState === 'failed' ? 'Failed sending' : 'Queued' }] : [])));
   const rows: (SavedMessage & { note?: string })[] = [...chat.rows, ...JSON.parse(waiting ?? '[]')];
-  const chrome = hostChrome('');
-  const renderItem = ({ item, index }: { item: SavedMessage & { note?: string }; index: number }) => <View testID="saved-message" pointerEvents="none" style={[styles.row, item.mine ? styles.mine : styles.theirs,
+  // The colours of the live chat, whose session is not known yet.
+  const chrome = hostChrome((streamId ?? '').split(':')[0], streamId === ASSISTANT_STREAM_ID ? 'assistant_composite' : undefined);
+  const renderItem = ({ item, index }: { item: SavedMessage & { note?: string }; index: number }) => <View testID="saved-message" pointerEvents={!item.points && movesSideways(item.text, item.mine) ? 'box-none' : 'none'} style={[styles.row, item.mine ? styles.mine : styles.theirs,
     item.mine && { backgroundColor: p.greenWash, borderColor: p.line }]}>
-    {item.mine ? <Text style={[styles.text, { color: p.text }]}>{item.text}</Text>
+    {item.mine ? <MessageTextStill.Provider value><OwnWords text={item.text} timestamp={item.at} points={item.points} /></MessageTextStill.Provider>
       : <View accessible accessibilityLabel={spokenWords(localizeUtcInText(item.text, item.at))}>
         <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.words}><MessageTextStill.Provider value><AssistantWords id={`saved-${rows.length - index}`} text={item.text} timestamp={item.at} chrome={chrome} /></MessageTextStill.Provider></View>
       </View>}
@@ -99,9 +101,9 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   list: { paddingHorizontal: 14, paddingVertical: 10, gap: 14 },
   row: { gap: 4 },
-  mine: { alignSelf: 'flex-end', maxWidth: '86%', borderWidth: 1, borderTopLeftRadius: 10, borderBottomRightRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
+  // As wide as the live bubble with its edge, so the lines break at the same words.
+  mine: { alignSelf: 'flex-end', maxWidth: '84%', borderWidth: 1, borderTopLeftRadius: 10, borderBottomRightRadius: 10, paddingHorizontal: 13, paddingVertical: 10 },
   theirs: { alignSelf: 'stretch' },
   words: { gap: 6 },
-  text: { fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 22 },
   time: { fontFamily: Fonts.rajdhani.medium, fontSize: 12 },
 });

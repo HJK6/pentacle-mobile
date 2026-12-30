@@ -13,6 +13,7 @@ let ThreadsScreen: typeof import('../app/(tabs)/threads').default;
 let mockFocused = true;
 let mockStack: any;
 jest.mock('@react-navigation/native', () => ({
+  NavigationContext: require('react').createContext(undefined),
   useIsFocused: () => mockStack ? require('@react-navigation/core').useIsFocused() : mockFocused,
   useNavigation: () => mockStack ? require('@react-navigation/core').useNavigation() : { getState: () => undefined, goBack: require('expo-router').router.back },
 }));
@@ -24,6 +25,7 @@ let holdVoiceTranscript = false;
 const voiceUploads = new Map<string, string>();
 let mockJourney = false;
 jest.mock('../src/hooks/usePentacleToken', () => ({__esModule:true, default: () => ({isReady: true, token: 'fixture'})}));
+const movie = require('../pentacle-chat-core/tests/fixtures/chat_video_attachment_v1.json').valid[0].attachment;
 const mockImage = {key: 'a'.repeat(64), mime: 'image/jpeg', bytes: 123, width: 10, height: 10};
 const mockUpload = jest.fn();
 const mockPhotoBytes = jest.fn(async () => Buffer.from('x'.repeat(123)).toString('base64'));
@@ -154,6 +156,12 @@ let socket: ThreadSocket;
 let ThreadRoute: typeof import('../app/pentacle/thread/[threadId]').default;
 function respond(frame: Record<string, any>) {
   switch (frame.type) {
+    case 'chat_video.limits': return {type:frame.type+'.ok',upload:true,receiver_ready:true,max_bytes:200000000};
+    case 'chat_video.begin': return {type:frame.type+'.ok',state:'receiving',video_id:movie.upload_id,next_offset:0};
+    case 'chat_video.append': return {type:frame.type+'.ok',video_id:movie.upload_id,next_offset:frame.offset+Buffer.from(frame.data_b64,'base64').length};
+    case 'chat_video.finish': return {type:frame.type+'.ok',state:'preparing',video_id:movie.upload_id};
+    case 'chat_video.get': return {type:frame.type+'.ok',state:'ready',video_id:movie.upload_id,video:{...movie,stored:true}};
+
     case 'upload_blob_init': {
       voiceUploads.set(frame.upload_id, frame.sha256);
       if (failVoiceUpload) return { type: 'upload_blob.error', error_code: 'upload_failed' };
@@ -2174,6 +2182,125 @@ describe('thread media on the shared composer', () => {
     expect(frames(first ? start : append)).toHaveLength(0);
   });
 
+  test.each(['leave','restart','edit','retry','return','last edit','return during edit','handoff','spaces'])('a thread video owns its caption during copy (%s)', async action => {
+    const uri='file:///picker/sample.mov', file={name:'sample.mov',bytes:123,durationMs:12300};
+    storage.files.set(uri,'x'.repeat(file.bytes));
+    const picker=jest.spyOn(require('../src/services/imageCapture'),'pickImagesFromLibrary').mockImplementation(
+      async (...args:unknown[])=>[{uri,video:{uri,file,offer:args[1]},fileName:file.name,bytes:file.bytes,mimeType:'video/quicktime'}]);
+    const read=jest.spyOn(require('../src/services/documentSend'),'readPieceBase64').mockImplementation(mockPhotoBytes);
+    let finish!:()=>void;
+    const copying=new Promise<void>(resolve=>{finish=resolve;});
+    // Freeze the real durable data as dispatch starts, before echo or local cleanup.
+    let interrupted: ReturnType<typeof disk> | undefined;
+    const watch=mockStore.subscribe(()=>{
+      if (interrupted) return;
+      const state=mockStore.snapshot();
+      if (action==='handoff' ? !state.threadIntents.some(row=>row.intent.operator_video_target)
+        : !state.entries.some(row=>row.kind==='video' && row.dispatched)) return;
+      const snapshot=disk();
+      for (const [key,value] of storage.files) snapshot.files.set(key,value);
+      for (const key of storage.dirs) snapshot.dirs.add(key);
+      interrupted=snapshot;
+    });
+    const copy=storage.io.copy;
+    const held=jest.spyOn(storage.io,'copy').mockImplementation(async (a,b)=>{await copying;await copy(a,b);});
+    let flush!:()=>void, waiting=false, savedEarly=false;
+    const draftWrite=new Promise<void>(resolve=>{flush=resolve;});
+    const write=storage.io.write;
+    const finalEdit=action==='return during edit'?'Once with a video ':'Final caption';
+    const holdEdit=action==='last edit' || action==='return during edit';
+    if (holdEdit) storage.io.write=async(path,contents)=>{
+      const row=JSON.parse(contents);
+      if (row.kind==='thread_draft' && row.text===finalEdit && path.endsWith('/manifest.tmp.json')) {
+        waiting=true;
+        await draftWrite;
+        waiting=false;
+      }
+      if (row.kind==='video' && waiting && path.endsWith('/manifest.json')) savedEarly=true;
+      await write(path,contents);
+    };
+    if (action==='retry') held.mockImplementationOnce(async()=>{await copying;throw new Error('copy interrupted');});
+    try {
+      show={...capable,media_protocol:'thread_media_v1',operator_video_target:'assigned'};
+      await act(async()=>socket.message({type:'snapshot',sessions:[assistantVoiceOrigin()],events:[],capabilities:{operator_videos_v1:true}}));
+      await editor(false,'composer-plus-button','list');
+      const text=action==='spaces'?'   ':'  Cafe\u0301 with a video  ';
+      fireEvent.changeText(screen.getByTestId('composer-input'),text);
+      await waitFor(()=>expect(mockStore.snapshot().threadDrafts[thread_id]).toBe(text));
+      fireEvent.press(screen.getByTestId('composer-plus-button'));
+      fireEvent.press(await screen.findByTestId('composer-photo-button'));
+      await waitFor(()=>expect(picker.mock.calls[0]?.[1]).toBeTruthy());
+      await screen.findByTestId('composer-attachment-remove-0');
+      if (holdEdit) {
+        fireEvent.changeText(screen.getByTestId('composer-input'),finalEdit);
+        await waitFor(()=>expect(waiting).toBe(true));
+      }
+      fireEvent.press(screen.getByTestId('composer-send-button'));
+      await waitFor(()=>expect(held).toHaveBeenCalledTimes(1));
+      expect((await screen.findByTestId('composer-input')).props.value).toBe(holdEdit?finalEdit:text);
+      expect(screen.getByTestId('composer-attachment-remove-0')).toBeTruthy();
+      expect(screen.getByText('Sending')).toBeTruthy();
+      if (action==='edit') fireEvent.changeText(screen.getByTestId('composer-input'),'Next caption');
+      if (action!=='retry') await back();
+      if (action==='return' || action==='return during edit') {
+        fireEvent.press(await screen.findByLabelText('Open Existing'));
+        expect((await screen.findByTestId('composer-input')).props.value).toBe(holdEdit?finalEdit:text);
+        if (action==='return') await back();
+      }
+      const lateEdit = action==='retry' || action==='return during edit'
+        ? screen.getByTestId('composer-input').props.onChangeText : undefined;
+      await act(async()=>{finish();});
+      if (holdEdit) {
+        await act(async()=>{await jest.advanceTimersByTimeAsync(300);});
+        expect(savedEarly).toBe(false);
+        expect(frames(append)).toHaveLength(0);
+        await act(async()=>{flush();});
+      }
+      if (action==='retry') {
+        await screen.findByText('Retry');
+        expect(frames(append)).toHaveLength(0);
+        expect(screen.getByTestId('composer-input').props.value).toBe(text);
+        expect(screen.getByTestId('composer-attachment-remove-0')).toBeTruthy();
+        fireEvent.press(screen.getByText('Retry'));
+      }
+      await waitFor(()=>expect(frames(append)).toHaveLength(1));
+      expect(frames(append)[0]).toMatchObject({input:holdEdit?finalEdit:text,attachments:[expect.objectContaining({key:movie.key})]});
+      const frame=frames(append)[0];
+      await act(async()=>socket.message({type:append+'.ok',request_id:frame.request_id,thread_id,state:'saved',dispatch_id:'route'}));
+      if (action==='restart' || action==='handoff') {
+        expect(interrupted).toBeDefined();
+        await cleanupAsync();
+        unsubscribe();
+        stream.setPentacleAuthToken(null);
+        storage=interrupted!;
+        installStore(storage.io);
+        connect();
+        await act(async()=>socket.message({type:'snapshot',sessions:[assistantVoiceOrigin()],events:[],capabilities:{operator_videos_v1:true}}));
+        render(<ThreadsScreen initialThreadId={thread_id} />);
+        if (action==='handoff') {
+          await waitFor(()=>expect(mockStore.snapshot().threadIntents.some(row=>row.intent.requestId===frame.request_id)).toBe(true));
+          expect(mockStore.snapshot().entries.some(row=>row.kind==='video' && row.id===frame.request_id)).toBe(false);
+          expect(screen.queryByLabelText('Retry sending')).toBeNull();
+          return;
+        }
+        await screen.findByText(file.name);
+        expect(screen.getByLabelText('Cancel and delete')).toBeTruthy();
+        expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+        expect(screen.queryByText('Failed sending')?.props.children).toBeUndefined();
+        expect(screen.queryByText('Delivery unconfirmed')).toBeNull();
+        expect(screen.getByTestId('composer-input').props.value).toBe('');
+        expect(frames(append)).toHaveLength(0);
+        return;
+      }
+      if (action!=='retry' && action!=='return during edit') fireEvent.press(await screen.findByLabelText('Open Existing'));
+      await screen.findByTestId('composer-input');
+      if (lateEdit) await act(async()=>lateEdit('late native edit'));
+      await waitFor(()=>expect(screen.getByTestId('composer-input').props.value).toBe(action==='edit'?'Next caption':''));
+      expect(screen.queryByTestId('composer-attachment-remove-0')).toBeNull();
+      expect(frames(append)).toHaveLength(1);
+    } finally {storage.io.write=write; flush(); watch(); finish(); picker.mockRestore(); read.mockRestore(); held.mockRestore();}
+  });
+
   test.each([false,true])('photo-only submission saves the image on the original request (opening %s)', async first => {
     await editor(first);
     await photo();
@@ -3278,6 +3405,18 @@ describe('ordinary desk thread reading and sending', () => {
   const reply = (n: number, text: string) => ({
     ...entry(n, text), subject_kind: 'publication', entry_kind: 'publication', author: lead.stream_id,
   });
+  test('a dropped film keeps its caption separate from delivery and cannot follow a new lead', async () => {
+    const row = {...entry(1, 'Original caption'), subject_kind:'operator_message', entry_kind:'operator_message',
+      subject_stream:'thread:'+thread_id, full_text:true, delivery:'not_delivered', attachments:[movie]};
+    timelineReply = () => asPage([row]);
+    await openPlanner();
+    await screen.findByText('Original caption');
+    expect(rows().find(message=>message.text==='Original caption')).toMatchObject({sendState:'failed'});
+    expect(screen.queryByText('Not delivered')).toBeNull();
+    expect(screen.getByText('Retry')).toBeTruthy();
+    expect(screen.getByTestId('user-send-retry').props.accessibilityState.disabled).toBe(true);
+  });
+
   test('a publication with a null request ID keeps its full page and older cursor in shared chat', async () => {
     const entries = Array.from({ length: 50 }, (_, index) => entry(50 - index, 'Prompt ' + (50 - index)));
     entries[0] = reply(50, 'Survey screen');
