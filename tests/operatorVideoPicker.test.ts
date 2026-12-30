@@ -2,6 +2,7 @@ import { ImageFileRefusedError, captureImageFromCamera, pickImagesFromLibrary } 
 import { uploadStagedAttachments } from '../src/services/attachmentUpload';
 import * as tracks from '../src/services/videoTracks';
 import * as fs from 'expo-file-system/legacy';
+import { Alert } from 'react-native';
 import { launchCameraAsync, launchImageLibraryAsync } from 'expo-image-picker';
 
 jest.mock('expo-image-picker', () => ({
@@ -12,6 +13,8 @@ jest.mock('expo-image-picker', () => ({
 jest.mock('expo-file-system/legacy',()=>({__esModule:true,EncodingType:{Base64:'base64'},readAsStringAsync:async(_:string,o:{position:number,length:number})=>mockSample.subarray(o.position,o.position+o.length).toString('base64'), getInfoAsync:async()=>({exists:true,size:mockLength})}));
 jest.mock('expo-image-manipulator',()=>({}));
 jest.mock('../src/services/pentacleStream',()=>({}));
+const mockSave=jest.fn(), mockAllowed=jest.fn(async (_writeOnly:boolean)=>({granted:true}));
+jest.mock('expo-media-library',()=>({requestPermissionsAsync:(writeOnly:boolean)=>mockAllowed(writeOnly),saveToLibraryAsync:async(uri:string)=>mockSave(uri)}));
 const choose = (assets:unknown[]) => (launchImageLibraryAsync as jest.Mock).mockResolvedValueOnce({assets});
 const clip={uri:'file:///pick.mov',fileName:'pick.mov',duration:24500,type:'video',mimeType:'video/quicktime',fileSize:1};
 const offer={scope:'account',socket:1,epoch:1,maxBytes:320000000,target:{kind:'thread' as const,id:'t1',assignment:'a'}};
@@ -145,4 +148,34 @@ test('the camera records only while video is offered and checks the recording li
   record(clip);
   await expect(captureImageFromCamera()).rejects.toThrow('one video');
   expect(launchCameraAsync).toHaveBeenLastCalledWith({mediaTypes:['images'],quality:0.9});
+});
+
+describe('a recording is in Photos before anything can refuse it', () => {
+  const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>undefined);
+  const record = (asset:unknown) => (launchCameraAsync as jest.Mock).mockResolvedValueOnce({assets:[asset]});
+  beforeEach(()=>{ mockSave.mockReset(); alert.mockClear(); mockSample=example('hvc1','mp4a'); mockLength=mockSample.length; });
+  afterAll(()=>alert.mockRestore());
+
+  test('it is saved once, also when it is too large to send, and a photo is not',async()=>{
+    record(clip);
+    await expect(captureImageFromCamera(offer)).resolves.toMatchObject({video:{uri:clip.uri}});
+    expect(mockAllowed).toHaveBeenLastCalledWith(true);
+    expect(mockSave.mock.calls).toEqual([[clip.uri]]);
+    record(clip);
+    mockLength=200000001;
+    await expect(captureImageFromCamera({...offer,maxBytes:200000000})).rejects.toThrow('This video is 201 MB.');
+    expect(mockSave).toHaveBeenCalledTimes(2);
+    record({uri:'file:///shot.jpg',type:'image',width:4,height:3});
+    await captureImageFromCamera(offer);
+    expect(mockSave).toHaveBeenCalledTimes(2);
+    expect(alert).not.toHaveBeenCalled();
+  });
+
+  test.each(['denied','failed'])('when saving is %s it still attaches and says so',async how=>{
+    if (how==='denied') mockAllowed.mockResolvedValueOnce({granted:false});
+    else mockSave.mockImplementationOnce(()=>{ throw new Error('no room'); });
+    record(clip);
+    await expect(captureImageFromCamera(offer)).resolves.toMatchObject({video:{uri:clip.uri}});
+    expect(alert).toHaveBeenCalledWith('Recording not saved','This recording could not be saved to Photos. Check photo access in Settings.');
+  });
 });

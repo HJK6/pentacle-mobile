@@ -2,6 +2,7 @@ import { checkedVideo, ONE_VIDEO, VIDEO_FORMAT, VideoFileRefusedError, type Pick
 import { checkVideoTracks } from './videoTracks';
 import { Alert, Image, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import * as MediaLibrary from 'expo-media-library';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as FileSystem from 'expo-file-system/legacy';
 import { toByteArray } from 'base64-js';
@@ -150,9 +151,12 @@ export async function compressForUpload(
   };
 }
 
+const isVideo = (a: ImagePicker.ImagePickerAsset) =>
+  a.type === 'video' || a.type === 'pairedVideo' || !!a.mimeType?.startsWith('video/');
+
 /** The one video in a selection, measured and checked, or undefined for photos. */
 async function selectedVideo(assets: ImagePicker.ImagePickerAsset[], offer?: VideoOffer): Promise<ProcessedAsset | undefined> {
-  const clip = assets.find(a => a.type === 'video' || a.type === 'pairedVideo' || a.mimeType?.startsWith('video/'));
+  const clip = assets.find(isVideo);
   if (!clip) return undefined;
   if (!offer || assets.length !== 1) throw new ImageFileRefusedError(ONE_VIDEO);
   if (!clip.uri.startsWith('file:///')) throw new Error('Picked file is not readable');
@@ -213,6 +217,16 @@ export async function pickImagesFromLibrary(
   return result.assets.slice(0, selectionLimit).map(toProcessed);
 }
 
+// The camera keeps no copy, so a recording must be in Photos before a check can refuse it.
+async function keepRecording(uri: string) {
+  try {
+    if (!(await MediaLibrary.requestPermissionsAsync(true)).granted) throw new Error('photos_denied');
+    await MediaLibrary.saveToLibraryAsync(uri);
+  } catch {
+    Alert.alert('Recording not saved', 'This recording could not be saved to Photos. Check photo access in Settings.');
+  }
+}
+
 /** Capture a single photo, or one video while it is offered. Returns null on deny/cancel. */
 export async function captureImageFromCamera(offer?: VideoOffer): Promise<ProcessedAsset | null> {
   const permission = await ImagePicker.requestCameraPermissionsAsync();
@@ -226,6 +240,7 @@ export async function captureImageFromCamera(offer?: VideoOffer): Promise<Proces
     quality: 0.9,
   }).catch(error => refusedExport(error, offer));
   if (result.canceled || !result.assets?.[0]) return null;
+  if (isVideo(result.assets[0])) await keepRecording(result.assets[0].uri);
   return await selectedVideo(result.assets, offer) ?? toProcessed(result.assets[0]);
 }
 
