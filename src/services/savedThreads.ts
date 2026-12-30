@@ -2,7 +2,8 @@ import { useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { decodeMessageSummary, peekEventsForStream, selectSessionDetail, type PentacleTranscriptItem } from 'pentacle-chat-core';
+import { decodeMessageSummary, parseMarkdown, parseNotificationAnswerNotice, parsePentacleQuestionAnswerText, peekEventsForStream, selectSessionDetail, splitFencedText,
+  type PentacleTranscriptItem } from 'pentacle-chat-core';
 import { ASSISTANT_STREAM_ID } from './assistantIdentity';
 import * as stream from './pentacleStream';
 import { threadChatCache } from './threadChatCache';
@@ -41,7 +42,8 @@ export type SavedChat = { readonly at: number; readonly rows: readonly SavedMess
   readonly thread?: string; /** The agent and generation of a thread that is an agent's chat. */ readonly chat?: readonly [string, string] };
 type SavedRow = { readonly id: string; readonly title: string; readonly at?: string; readonly preview?: string };
 type SavedList = { readonly at: number; readonly filtered: boolean; readonly rows: readonly SavedRow[] };
-type Saved = { readonly v: 1; readonly scope: string; readonly protectedHome?: boolean; readonly list?: SavedList;
+/** Version 1 also kept messages in a form that the chat does not show, so nothing but its list is used. */
+type Saved = { readonly v: 1 | 2; readonly scope: string; readonly protectedHome?: boolean; readonly list?: SavedList;
   readonly home?: SavedChat; /** The one opened last comes first. */ readonly chats: readonly SavedChat[] };
 
 /**
@@ -84,6 +86,32 @@ function plain(text: string, limit: number) {
   return text.length <= limit ? text : text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '');
 }
 
+/** What the chat makes of a text, piece by piece: the kinds, links and words in their order. */
+function pieces(text: string, mine: boolean) {
+  const flat = (part: unknown, at: string): string[] => part && typeof part === 'object'
+    ? Object.entries(part).flatMap(([key, value]) => flat(value, `${at}.${key}`)) : [`${at}:${part}`];
+  // An empty code block is drawn as a space.
+  return flat(mine ? parsePentacleQuestionAnswerText(text) ?? splitFencedText(text).map(({ source, code }) => code === null ? { words: source } : { code: code || ' ' })
+    : parseMarkdown(text).map(block => block.type === 'code_block' ? { ...block, text: undefined, code: block.text || ' ' } : block), '');
+}
+/**
+ * The words of a message. A long one ends between two words, and never inside a mark, a link or a row of a table: what is
+ * left has to read as the beginning of the whole message does.
+ */
+function messageWords(text: string, mine: boolean) {
+  const start = plain(text, SAVED_TEXT);
+  if (start === text || start === NOT_SAVED) return start;
+  const whole = pieces(text, mine);
+  const space = text.slice(0, SAVED_TEXT + 1).search(/\s\S*$/);
+  let cut = space > SAVED_TEXT / 2 ? text.slice(0, space).trimEnd() : start;
+  for (let tries = 0; cut && tries < 50; tries++) {
+    const left = pieces(cut, mine);
+    if (left.every((piece, index) => index < left.length - 1 ? piece === whole[index] : whole[index]?.startsWith(piece))) return cut;
+    cut = cut.slice(0, Math.max(...[...'\n*_`[|'].map(mark => cut.lastIndexOf(mark)), 0)).trimEnd();
+  }
+  return NOT_SAVED;
+}
+
 const shortPoints = (text: string, summary?: { readonly text: string }) => summary && !looksSecret(text) && !looksSecret(summary.text)
   ? { points: plain(summary.text, SAVED_TEXT) } : {};
 
@@ -108,7 +136,7 @@ function decode(text: string): Saved | null {
   if (text.length > SAVED_BYTES) return null;
   let value: unknown;
   try { value = JSON.parse(text); } catch { return null; }
-  if (!record(value) || value.v !== 1 || !words(value.scope, 128)
+  if (!record(value) || (value.v !== 1 && value.v !== 2) || !words(value.scope, 128)
     || (value.protectedHome !== undefined && typeof value.protectedHome !== 'boolean')
     || (value.home !== undefined && !savedChat(value.home, false))
     || !Array.isArray(value.chats) || value.chats.length > SAVED_THREADS || !value.chats.every(chat => savedChat(chat, true))) return null;
@@ -150,8 +178,8 @@ function pageMessages(threadId: string, pages: readonly ThreadTimeline[]): Saved
     // A row that names another thread, or none, is not this thread's own.
     const own = entry.subject_stream.startsWith('thread:') ? entry.subject_stream === 'thread:' + threadId : entry.pointer.thread_id === threadId;
     const { text, full, sourceMissing } = threadEntryBody(entry);
-    return own && kind !== 'activity' && !sourceMissing && text.trim()
-      ? [{ mine: kind === 'input', at: when(entry.happened_at), text: plain(text, SAVED_TEXT), ...(kind === 'input' && full && shortPoints(text, decodeMessageSummary(entry.summary))) }] : [];
+    return own && kind !== 'activity' && !sourceMissing && text.trim() && !(kind === 'input' && parseNotificationAnswerNotice(text))
+      ? [{ mine: kind === 'input', at: when(entry.happened_at), text: messageWords(text, kind === 'input'), ...(kind === 'input' && full && shortPoints(text, decodeMessageSummary(entry.summary))) }] : [];
   }).slice(-SAVED_MESSAGES);
 }
 
@@ -159,11 +187,11 @@ type StreamState = ReturnType<typeof stream.getPentacleStreamState>;
 /** What the service has confirmed: no waiting, failed or local row. */
 export const confirmedRow = (row: PentacleTranscriptItem) => !row.sendState && !row.pending && !row.queuedWhileWorking && !row.id.startsWith('fallback:')
   && (!row.optimisticId || row.correlatedDaemonSeq != null);
-/** Only messages: no question, no answer to one, and nothing the chat draws as a card or a line of activity. */
+/** Only messages: no question, no answer to one, also not as the notice the agent got, and nothing the chat draws as a card or a line of activity. */
 export function savedRow(row: PentacleTranscriptItem): SavedMessage | undefined {
   return confirmedRow(row) && !row.notificationId && !row.replyToQuestionId && row.text.trim()
-    && (row.isUser || row.displayRule === 'bubble:assistant' && row.tone !== 'agent' && !row.laneUpdate)
-    ? { mine: row.isUser, at: when(row.timestamp), text: plain(row.text, SAVED_TEXT), ...(row.isUser && shortPoints(row.text, row.summary)) } : undefined;
+    && (row.isUser ? !parseNotificationAnswerNotice(row.text) : row.displayRule === 'bubble:assistant' && row.tone !== 'agent' && !row.laneUpdate)
+    ? { mine: row.isUser, at: when(row.timestamp), text: messageWords(row.text, row.isUser), ...(row.isUser && shortPoints(row.text, row.summary)) } : undefined;
 }
 function chatMessages(state: StreamState, streamId: string): SavedMessage[] {
   return (selectSessionDetail(state, streamId, { visibleCount: SAVED_MESSAGES, includeDraft: false })?.transcriptItems ?? []).flatMap(row => savedRow(row) ?? []);
@@ -266,7 +294,8 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
     const decoded = found === 'locked' ? null : decode(found);
     if (!decoded || decoded.scope !== scope || owed.includes(scope)) { removeFile(); return; }
     written = found;
-    show(current(owed.length ? permitted(decoded, owed.map(id => id.replace(`${scope}:`, ''))) : decoded));
+    const kept: Saved = decoded.v === 2 ? decoded : { ...decoded, v: 2, home: undefined, chats: [] };
+    show(current(owed.length ? permitted(kept, owed.map(id => id.replace(`${scope}:`, ''))) : kept));
     if (saved !== decoded) commit();
     if (owed.length && !off) io.owe([]);
     if (saved?.list) list.restore(scope, saved.list.rows.map(row => ({ thread_id: row.id, title: row.title, state: 'open', canonical_thread_id: row.id,
@@ -281,7 +310,7 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
     onList();
     retire(stream.getPentacleStreamState());
   }
-  const base = (): Saved => saved ?? { v: 1, scope: scope!, chats: [] };
+  const base = (): Saved => saved ?? { v: 2, scope: scope!, chats: [] };
   // Asked with every change of the stream, so the account is hashed once for each state of the connection.
   let hashed: { of?: typeof transport; scope?: string } = {};
   const account = () => {

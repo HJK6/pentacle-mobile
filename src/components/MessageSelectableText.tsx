@@ -11,7 +11,7 @@ export const MessageTextRow = createContext('message');
 // (rowSelectionBlocks). Absent outside the transcript, where text has no order.
 export type MessageSelectionOrderValue = { rowPosition: number; blockPositions: ReadonlyMap<string, number> };
 export const MessageSelectionOrder = createContext<MessageSelectionOrderValue | null>(null);
-// Set around messages that take no touch. Their text needs no selection, and it stands at its full height in
+// Set around messages that open nothing. Their text needs no selection, and it stands at its full height in
 // the first frame: the native view reports its own height only after that.
 export const MessageTextStill = createContext(false);
 type InlineStyles = Partial<Record<'strong' | 'em' | 'code' | 'link', StyleProp<TextStyle>>>;

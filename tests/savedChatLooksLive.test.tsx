@@ -1,7 +1,8 @@
-// On opening a chat every message looks as it will in the live chat. Each kind is drawn once from the saved file and once by
-// the live row, and both have to show the same words in the same look. The kinds come from the code: a row kind without a
+// On opening a chat every message looks as it will in the live chat. Each kind goes the whole way: the live chat puts its rows
+// together, the app saves them, closes, and opens again without a connection. Then the saved rows have to show the words named
+// here, no mark of the raw text, and the same look as the live rows. The kinds come from the code: a row kind without a
 // case fails here, and a new block, span, field or thread entry without a case fails in the type check.
-import { entry, home, homeSession, mockDisk, mockKeychain, envelope, open, page, phone, row, saidAtHome, threadId, TOKEN } from './helpers/savedThreadsPhone';
+import { agent, entry, FILE, home, homeSession, mockDisk, mockKeychain, envelope, open, page, phone, row, said, saidAtHome, threadId, TOKEN } from './helpers/savedThreadsPhone';
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react-native/pure';
 import { StyleSheet, type TextStyle } from 'react-native';
@@ -40,12 +41,12 @@ afterEach(async () => {
   jest.useRealTimers(); global.WebSocket = original;
 });
 
-/** What a reader sees: runs of characters with one look, without spaces. */
+/** What a reader sees: runs of characters with one look. Only the end of a paragraph and the tab behind a mark, which one of the two draws as space, are left out. */
 function drawn(tree: Tree | Tree[] | null): string[] {
   const runs: [string, string][] = [];
   const add = (text: string, style: Record<string, unknown>) => {
     const look = [style.fontFamily, style.fontSize, style.color, style.backgroundColor, style.underline ? 'underline' : '', style.italic ? 'italic' : ''].map(value => value ?? '').join(' ');
-    const words = text.replace(/\s/g, '');
+    const words = text.replace(/[\n\t]$/, '');
     if (!words) return;
     if (runs.at(-1)?.[1] === look) runs.at(-1)![0] += words; else runs.push([words, look]);
   };
@@ -76,6 +77,15 @@ function live(item: Item, chrome = chat().hostChrome('hosta', 'assistant_composi
 }
 /** The words of the saved rows, oldest first, without the time below each. */
 const fromFile = () => find(screen.toJSON() as Tree, 'saved-message').reverse().map(row => drawn((row as Exclude<Tree, string>).children!.slice(0, -1)));
+const WHERE = ` | `;
+/** The words alone, one line for each row. A clock depends on the place of the phone. */
+const wordsOf = (rows: string[][]) => rows.map(runs => runs.map(run => run.slice(0, run.lastIndexOf(WHERE))).join('').replace(/\d{1,2}:\d\d\s?[AP]M/g, '<clock>'));
+/** Marks and protocol that no reader may see. */
+const RAW = /\*\*|__|`|\]\(|^#+ |^[-*] |\|\s*-{3}|^\||\d\d:\d\dZ|notification_id|notification\.answer|pentacle-notice|Answering your question/m;
+const readable = (rows: string[][]) => wordsOf(rows).forEach(words => expect(words).not.toMatch(RAW));
+/** The messages of a chat as the live screen puts them together, oldest first. */
+const assembled = (stream: string) => chat().assembleChatRows({ events: selectSessionDetail(app!.stream.getPentacleStreamState() as never, stream, { includeDraft: false })!.transcriptItems })
+  .filter(item => ['user', 'assistant'].includes(chat().transcriptRowKind(item))).reverse();
 const step = (work: () => unknown) => act(async () => { await work(); await flush(); });
 async function reopened() {
   app!.turn('background');
@@ -177,18 +187,38 @@ const ENTRIES: Record<ThreadEntryPresentation, [Record<string, unknown>, boolean
   activity: [{ subject_kind: 'report', entry_kind: 'report', text: 'Some activity', opening_words: 'Some activity' }, false],
 };
 const KINDS = Object.keys(ENTRIES) as ThreadEntryPresentation[];
+/** The words a reader has to find for each case above. */
+const TABLE = 'ShelfWhat stands thereLeftThe blue jarRightTwo chairs';
+const SHOWN: Record<string, string> = {
+  'an answer with heading': 'Plan for today', 'an answer with paragraph': 'Two words here.', 'an answer with list': '◦first step◦second step',
+  'an answer with code_block': 'Run:shnpm test', 'an answer with table': TABLE, 'an answer with hr': 'AboveBelow', 'an answer with text': 'Plain words.',
+  'an answer with strong': 'A strong word.', 'an answer with em': 'An odd word.', 'an answer with code': 'Call npm test now.', 'an answer with link': 'See the gate.',
+  'an answer with break': 'One lineand the next', 'an answer with prose': 'The gate opens at <clock> CST.', 'an answer with text-block': 'npm test',
+  'an answer with md-block': TABLE, 'an answer with edit': 'Edited src/gate.ts+2 -1+ const open = true;', 'an answer with command': 'npm testall green',
+  "the person's words": 'Hello, **not** formatted, `as typed`', "the person's link": `See ${LINK} now`, "the person's time": 'The gate opens at <clock> CST',
+  "the person's code": 'Look:npm testThen tell me.', "the person's long code": 'npm test -- '.repeat(12) + 'last', "the person's long": LONG,
+  "the person's long with points": '•Shelf first•Chairs at <clock> CST', "the person's answer single": 'Deployhost_c',
+  "the person's answer multiSelect": 'Toppings•Cheese•Mushrooms', "the person's answer multiQuestion": 'Hosthost_cPriorityNow',
+  "the person's answer freeText": 'Use caseI need a machine\nthat can run tests.', "the person's answer optionWithNote": ['Deploy', 'hosta', 'Use the orchestrator.'].join(''),
+  "the person's answer noteOnly": 'DecisionI need more context.',
+};
 const pagesOf = (kind: ThreadEntryPresentation) => [page(entry(thread, 'Done.', { happened_at: '2026-12-20T12:01:00Z' }), entry(thread, 'one', ENTRIES[kind][0]))];
 
-test.each(CASES)('%s looks the same from the saved file and live', async (_name, text, over) => {
-  app = await open([homeSession()], [saidAtHome(1, text, over), saidAtHome(2, 'Done.')]);
-  const items = selectSessionDetail(app.stream.getPentacleStreamState() as never, home, { includeDraft: false })!.transcriptItems;
+async function openHome() {
   await reopened();
   const Screen = require('../app/(tabs)/assistant').default;
   render(<Screen />);
   await act(flush);
-  const first = fromFile(), now = items.map(item => live(item));
-  expect(now.map(words => words.length > 0)).toEqual([true, true]);
-  expect(first).toEqual(now);
+  return fromFile();
+}
+
+test.each(CASES)('%s looks the same from the saved file and live', async (name, text, over) => {
+  app = await open([homeSession()], [saidAtHome(1, text, over), saidAtHome(2, 'Done.')]);
+  const items = assembled(home);
+  const first = await openHome();
+  expect(wordsOf(first)).toEqual([SHOWN[name], 'Done.']);
+  if (name !== "the person's words") readable(first);
+  expect(first).toEqual(items.map(item => live(item)));
 });
 
 test.each(KINDS)('a thread entry shown as %s looks the same from the saved file and live', async kind => {
@@ -207,4 +237,121 @@ test.each(KINDS)('a thread entry shown as %s looks the same from the saved file 
   await step(() => fireEvent.press(screen.getByText('Record thread')));
   const first = fromFile();
   expect(first).toEqual(items.sort((a, b) => Date.parse(a.timestamp!) - Date.parse(b.timestamp!)).map(item => live(item, chat().hostChrome(''))));
+});
+
+const ASKED = '00000000-0000-4000-8000-000000000001';
+const NOTICE = `[notification.answer]\nnotification_id=${ASKED}\nanswer=continue\nchoice=True\nby=operator`;
+/** The answer to a question as the agent gets it. The live chat makes a line of activity of it. */
+const NOTICES = {
+  'alone': NOTICE, 'with its mark': `[pentacle-notice:notification-answer-${ASKED}]\n${NOTICE}`,
+  'in the old form': JSON.stringify({ type: 'notification.answer', answer: { notification_id: ASKED, action_kind: 'answered', text: 'continue' } }),
+};
+async function openThread() {
+  await reopened();
+  const Screen = require('../app/(tabs)/threads').default;
+  render(<Screen />);
+  await act(flush);
+  await step(() => fireEvent.press(screen.getByText('Agent thread')));
+  return fromFile();
+}
+test.each(Object.entries(NOTICES))('the notice of an answer, %s, is never shown as it was sent', async (_name, text) => {
+  const rows = (by: typeof said) => [by(1, 'Shall I go on?'), by(2, text, { kind: 'USER' }), by(4, text, { kind: 'USER', request_id: 'synthetic-request' }), by(5, 'Going on.')];
+  app = await open([homeSession(), agent()], [...rows(saidAtHome), ...rows(said)]);
+  for (const stream of [home, 'hosta:lead']) {
+    const all = chat().assembleChatRows({ events: selectSessionDetail(app.stream.getPentacleStreamState() as never, stream, { includeDraft: false })!.transcriptItems });
+    expect(all.map(item => item.text).join('\n')).not.toMatch(RAW);
+    expect(assembled(stream).map(item => item.text)).toEqual(['Shall I go on?', 'Going on.']);
+  }
+  await app.listed([row(thread, { title: 'Agent thread' })]);
+  app.saved.hold(thread, { chat: { stream_id: 'hosta:lead', generation: 'one' } });
+  expect(wordsOf(await openHome())).toEqual(['Shall I go on?', 'Going on.']);
+  await act(async () => { cleanup(); await flush(); });
+  expect(wordsOf(await openThread())).toEqual(['Shall I go on?', 'Going on.']);
+});
+
+/** Puts messages into the file as an earlier version could have, without the way through the app. */
+async function openFile(v: number, texts: { mine: boolean; text: string }[]) {
+  const rows = texts.map(text => ({ ...text, at: '2026-12-28T13:00:00.000Z' }));
+  app = await open([homeSession()], [saidAtHome(1, 'Done.')]);
+  await app.listed([row(thread, { title: 'Agent thread' })]);
+  app.turn('background');
+  const file = JSON.parse(mockDisk.get(FILE)!.toString());
+  app.end();
+  mockDisk.set(FILE, Buffer.from(JSON.stringify({ ...file, v, home: { ...file.home, rows }, chats: [{ thread, at: file.home.at, rows }] })));
+  phone.state = 'active';
+  app = await open();
+  const Screen = require('../app/(tabs)/assistant').default;
+  render(<Screen />);
+  await act(flush);
+  return fromFile();
+}
+const RAW_ROWS = [{ mine: true, text: NOTICE }, { mine: true, text: NOTICES['with its mark'] }, { mine: false, text: 'word **Welcome' }, { mine: false, text: 'See [the gate](https://exa' }];
+test('raw rows that got into the file would be seen by these tests', async () => {
+  const rows = await openFile(2, RAW_ROWS);
+  expect(rows).toHaveLength(RAW_ROWS.length);
+  for (const shown of rows) expect(() => readable([shown])).toThrow();
+});
+test('messages saved by an earlier version are not shown, and its list is', async () => {
+  expect(await openFile(1, RAW_ROWS)).toEqual([]);
+  expect(app!.saved.home()).toBeUndefined();
+  expect(app!.saved.chat(thread)).toBeUndefined();
+  expect(app!.list.snapshot().saved?.rows.map(({ title }) => title)).toEqual(['Agent thread']);
+  expect(mockDisk.get(FILE)!.toString()).not.toContain('word');
+});
+
+test('a message too long to be saved whole ends before the mark, link or table row that the end would cut', () => {
+  const { rowShownText } = chat(), { savedRow, SAVED_TEXT } = saved();
+  const shown = (text: string, mine: boolean) => rowShownText({ ...base, isUser: mine, ...ROWS[mine ? 'user' : 'assistant'][0], text } as Item);
+  const texts = [...Object.values({ ...BLOCKS, ...SPANS }).map(text => [text, false] as const), ['1. first\n2. second', false] as const, ['__two words__ and _one_', false] as const,
+    ...[OWN.code, OWN.link].map(({ text }) => [text, true] as const)];
+  for (const [text, mine] of texts) for (let over = 0; over <= text.length; over++) {
+    const room = SAVED_TEXT - text.length + over;
+    const before = 'word '.repeat(Math.ceil(room / 5)).slice(-room + 2) + '\n\n';
+    const whole = before + text + ' and more words'.repeat(20);
+    const kept = savedRow({ ...base, isUser: mine, ...ROWS[mine ? 'user' : 'assistant'][0], text: whole } as Item)!.text;
+    expect(kept.length).toBeLessThanOrEqual(SAVED_TEXT);
+    expect(kept.length).toBeGreaterThan(before.length - 10);
+    expect([text, over, shown(whole, mine).startsWith(shown(kept, mine))]).toEqual([text, over, true]);
+  }
+});
+test.each([
+  ['code of the person', true, '```\n' + 'npm test\n'.repeat(1200) + '```'], ['code of an answer', false, '```sh\n' + 'npm test\n'.repeat(1200) + '```'],
+  ['a table', false, '| Shelf | What |\n| --- | --- |\n' + '| Left | The `blue` jar |\n'.repeat(400)], ['a list', false, '- a **bold** step\n'.repeat(600)],
+  ['an answer to a question', true, 'Answering your question:\n\nQ1 (Use case):\n' + 'I need a machine. '.repeat(500)],
+])('the beginning of %s stays when it is too long', async (_name, mine, text) => {
+  const { SAVED_TEXT } = saved();
+  app = await open([homeSession()], [saidAtHome(1, text, mine ? { kind: 'USER' } : {}), saidAtHome(2, 'Done.')]);
+  const [whole] = assembled(home).map(item => wordsOf([live(item)])[0]);
+  await reopened();
+  expect(app.saved.home()!.rows[0].text.length).toBeGreaterThan(SAVED_TEXT - 60);
+  const rows = await openHome();
+  readable(rows);
+  expect(whole.startsWith(wordsOf(rows)[0])).toBe(true);
+});
+test('a long answer opens without the mark that its end would cut', async () => {
+  app = await open([homeSession()], [saidAtHome(1, 'word '.repeat(1598) + '**Welcome to the library**'), saidAtHome(2, 'Done.')]);
+  const rows = await openHome();
+  readable(rows);
+  expect(wordsOf(rows)).toEqual(['word '.repeat(1598).trim(), 'Done.']);
+});
+
+test('without a connection wide code and tables move under a finger, and nothing opens', async () => {
+  const line = 'npm test -- ' + 'shelf '.repeat(20) + 'last';
+  app = await open([homeSession()], [saidAtHome(1, '```\n' + line + '\n```', { kind: 'USER' }), saidAtHome(2, '```\n' + line + '\n```'),
+    saidAtHome(3, `| Shelf | What |\n| --- | --- |\n| Left | ${line} |`), saidAtHome(4, UNITS.edit), saidAtHome(5, `See ${LINK} and [the gate](${LINK})`)]);
+  const rows = await openHome();
+  expect(rows).toHaveLength(5);
+  const wide: string[] = [], pressed: unknown[] = [];
+  const walk = (node: Tree, reached: boolean) => {
+    if (typeof node === 'string') return;
+    const { pointerEvents = StyleSheet.flatten(node.props.style)?.pointerEvents ?? 'auto' } = node.props;
+    reached &&= pointerEvents === 'auto' || pointerEvents === 'box-none';
+    if (node.props.horizontal) { expect([reached, node.props.scrollEnabled]).toEqual([true, undefined]); wide.push(wordsOf([drawn(node)])[0]); }
+    if (reached && (node.props.onClick || node.props.onPress) && !node.props.accessibilityState?.disabled) pressed.push(node.type);
+    (node.children ?? []).forEach(child => walk(child, reached));
+  };
+  find(screen.toJSON() as Tree, 'saved-chat').forEach(node => find(node, 'saved-message').forEach(message => walk(message, true)));
+  expect(wide).toHaveLength(3);
+  for (const words of wide) expect(words).toContain('shelf last');
+  expect(pressed).toEqual([]);
 });

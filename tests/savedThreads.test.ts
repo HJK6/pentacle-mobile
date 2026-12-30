@@ -244,7 +244,7 @@ test('seven days after the last answer it is gone, at the start and while the ap
 test('a file with one wrong part is deleted as a whole', async () => {
   await used();
   const good = JSON.parse(onDisk());
-  for (const bad of ['', '[null]', onDisk().slice(0, -20), JSON.stringify({ ...good, v: 2 }), JSON.stringify({ ...good, chats: [null] }),
+  for (const bad of ['', '[null]', onDisk().slice(0, -20), JSON.stringify({ ...good, v: 3 }), JSON.stringify({ ...good, chats: [null] }),
     JSON.stringify({ ...good, home: { at: Date.now(), rows: [{ mine: true, text: 5 }] } }),
     JSON.stringify({ ...good, home: { at: Date.now(), rows: [{ mine: true, text: 'x'.repeat(8_001) }] } }),
     JSON.stringify({ ...good, home: { at: Date.now(), rows: [{ mine: true, text: 'x', points: 5 }] } }),

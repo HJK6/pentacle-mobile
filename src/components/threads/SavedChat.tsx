@@ -28,7 +28,7 @@ function spokenWords(text: string) {
   return splitFencedText(text).map(({ source, code }) => code ?? plainInlineMarkdown(source)).filter(Boolean).join('\n');
 }
 
-/** Saved messages, drawn as in the live chat. Nothing can be sent, opened or answered from here. */
+/** Saved messages, drawn as in the live chat. Only wide code and tables move under a finger: nothing can be sent, opened or answered from here. */
 function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string; header: React.ReactNode }) {
   const { palette: p } = useActiveTheme();
   const zone = useChatTimeZone();
@@ -39,7 +39,7 @@ function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string;
   const rows: (SavedMessage & { note?: string })[] = [...chat.rows, ...JSON.parse(waiting ?? '[]')];
   // The colours of the live chat, whose session is not known yet.
   const chrome = hostChrome((streamId ?? '').split(':')[0], streamId === ASSISTANT_STREAM_ID ? 'assistant_composite' : undefined);
-  const renderItem = ({ item, index }: { item: SavedMessage & { note?: string }; index: number }) => <View testID="saved-message" pointerEvents="none" style={[styles.row, item.mine ? styles.mine : styles.theirs,
+  const renderItem = ({ item, index }: { item: SavedMessage & { note?: string }; index: number }) => <View testID="saved-message" pointerEvents="box-none" style={[styles.row, item.mine ? styles.mine : styles.theirs,
     item.mine && { backgroundColor: p.greenWash, borderColor: p.line }]}>
     {item.mine ? <MessageTextStill.Provider value><OwnWords text={item.text} timestamp={item.at} points={item.points} /></MessageTextStill.Provider>
       : <View accessible accessibilityLabel={spokenWords(localizeUtcInText(item.text, item.at))}>

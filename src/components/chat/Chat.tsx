@@ -217,7 +217,7 @@ import {
   type InlineSecretView,
 } from '../../../src/services/agentQuestionNotifications';
 import { handleChatCopy, type ChatCopyKind } from '../../../src/utils/chatCopy';
-import MessageSelectableText, { MessageSelectionOrder, MessageTextRow, TranscriptSelectionHost, messageTextRuns, proseGroupRuns } from '../../../src/components/MessageSelectableText';
+import MessageSelectableText, { MessageSelectionOrder, MessageTextRow, MessageTextStill, TranscriptSelectionHost, messageTextRuns, proseGroupRuns } from '../../../src/components/MessageSelectableText';
 import { useTranscriptExtendedSelection } from '../../../src/hooks/useTranscriptExtendedSelection';
 import type { MessageTextRun } from '../../../modules/pentacle-message-text';
 import CredentialRetry from '../../../src/components/CredentialRetry';
@@ -4904,6 +4904,7 @@ export function FileActionCard({
   onCopy?: CopyHandler;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const still = React.useContext(MessageTextStill);
   const bodyPreview = truncateTranscriptLines(body, expanded ? Number.POSITIVE_INFINITY : 6);
   const hasBody = Boolean(body.trim());
   const hasHiddenLines = bodyPreview.hiddenLines > 0;
@@ -4912,6 +4913,7 @@ export function FileActionCard({
     <View style={[styles.fileCard, { backgroundColor: chrome.surface, borderColor: chrome.border }]}>
       <Pressable
         style={styles.fileHeader}
+        disabled={still}
         onPress={() => {
           if (hasBody) setExpanded((current) => !current);
         }}

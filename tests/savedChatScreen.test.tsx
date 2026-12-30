@@ -94,7 +94,7 @@ test('saved messages look like the live ones from the first frame, and nothing o
   expect(savedWords()).not.toMatch(/##|\*\*|```|\]\(|13:00Z/);
   expect(carriesText(screen.toJSON(), 'npm test')).toBe(true);
   // The live screen is behind it, and a tap on a saved word goes nowhere.
-  expect(within(saved).getAllByTestId('saved-message').every(row => row.props.pointerEvents === 'none')).toBe(true);
+  expect(within(saved).getAllByTestId('saved-message').every(row => row.props.pointerEvents === 'box-none')).toBe(true);
   // A screen reader takes the message as one text, so it reaches no link or button in it either.
   const read = within(saved).getByLabelText(/^Plan The gate/);
   expect(read.props.accessible).toBe(true);
