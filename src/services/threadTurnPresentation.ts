@@ -87,11 +87,13 @@ export function threadReceipts(events: readonly PentacleEvent[]) {
     const seq = event.correlatedDaemonSeq ?? event.daemon_seq;
     if (!Number.isSafeInteger(seq) || seq <= 0) continue;
     const receipt = event as PentacleEvent & { receipt_state?: unknown; receipt_delivery?: unknown };
-    const evidence = [receipt.receipt_state, receipt.receipt_delivery, event.raw?.receipt_state, event.raw?.receipt_delivery]
-      .filter(value => value != null);
-    if (evidence.length && evidence.every(value => value === 'landed' || value === 'accepted')) {
-      confirmed.set(seq, event.optimistic_id);
-    }
+    const states = [receipt.receipt_state, event.raw?.receipt_state].filter(value => value != null);
+    const deliveries = [receipt.receipt_delivery, event.raw?.receipt_delivery].filter(value => value != null);
+    // Like Chat, count an accepted write even if proof of submission to the
+    // agent is still pending. A refusal in either projection wins.
+    if (!states.length || !states.every(value => value === 'landed' || value === 'accepted')) continue;
+    if (deliveries.every(value => value === 'landed' || value === 'accepted'
+      || value === 'committed_pending_proof' || value === 'proof_unavailable' || value === 'unproved_after_deadline')) confirmed.set(seq, event.optimistic_id);
   }
   return confirmed;
 }

@@ -4213,13 +4213,17 @@ describe('ordinary desk thread reading and sending', () => {
     }
   });
 
-  test.each(['accepted', 'landed', 'not_landed', 'unknown'])('registered thread history uses the %s receipt', async state => {
+  test.each([
+    ['accepted', 'accepted', 1], ['landed', 'landed', 1],
+    ['accepted', 'committed_pending_proof', 1], ['accepted', 'proof_unavailable', 1], ['accepted', 'unproved_after_deadline', 1],
+    ['not_landed', 'not_landed', 0], ['accepted', 'not_landed', 0], ['unknown', 'unknown', 0],
+  ] as const)('registered thread history uses the %s receipt with %s delivery', async (state, delivery, expected) => {
     const { event } = await mountJourney('registered');
     const own = { ...event(4, 'Confirmed from this phone'), kind: 'USER', optimistic_id: 'local-four',
-      request_id: 'send-four', receipt_id: 'receipt-four', receipt_state: state, receipt_delivery: state };
+      request_id: 'send-four', receipt_id: 'receipt-four', receipt_state: state, receipt_delivery: delivery };
     await act(async () => socket.message({ type: 'chat.event', event: own }));
     await screen.findByText(own.text);
-    expect(screen.queryAllByTestId('user-send-sent').length).toBe(['accepted','landed'].includes(state) ? 1 : 0);
+    expect(screen.queryAllByTestId('user-send-sent').length).toBe(expected);
   });
 
   const expectHistoryReads = (...cursors: (ThreadTimelineKey | null | undefined)[]) => {
