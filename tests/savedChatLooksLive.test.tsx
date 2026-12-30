@@ -75,8 +75,8 @@ function live(item: Item, chrome = chat().hostChrome('hosta', 'assistant_composi
   expect(body).toHaveLength(1);
   return drawn(body[0]);
 }
-/** The words of the saved rows, oldest first, without the time below each. */
-const fromFile = () => find(screen.toJSON() as Tree, 'saved-message').reverse().map(row => drawn((row as Exclude<Tree, string>).children!.slice(0, -1)));
+/** The words of the saved rows, oldest first, without the clock over a row or the note below it. */
+const fromFile = () => find(screen.toJSON() as Tree, 'saved-message').reverse().map(row => drawn(find(row, 'saved-words')[0]));
 const WHERE = ` | `;
 /** The words alone, one line for each row. A time depends on the place of the phone, and the test runs in any. */
 const wordsOf = (rows: string[][]) => rows.map(runs => runs.map(run => run.slice(0, run.lastIndexOf(WHERE))).join('').replace(/\d{1,2}:\d\d\s?[AP]M [\w:+-]+/g, '<time>'));
@@ -312,10 +312,17 @@ async function openFile(v: number, texts: { mine: boolean; text: string }[]) {
 }
 const RAW_ROWS = [{ mine: true, text: NOTICE }, { mine: true, text: NOTICES['with its mark'] }, { mine: false, text: 'word **Welcome' }, { mine: false, text: 'See [the gate](https://exa' }];
 test('raw rows that got into the file would be seen by these tests', async () => {
-  const rows = await openFile(2, RAW_ROWS);
+  const rows = await openFile(3, RAW_ROWS);
   expect(rows).toHaveLength(RAW_ROWS.length);
   for (const shown of rows) expect(() => readable([shown])).toThrow();
 });
+test('upgrading from the snapshot without thread labels reloads Home and retains the separate thread', async () => {
+  expect(await openFile(2, [{ mine: true, text: 'Older message' }])).toEqual([]);
+  expect(app!.saved.home()).toBeUndefined();
+  expect(app!.saved.chat(thread)?.rows[0].text).toBe('Older message');
+  expect(app!.list.snapshot().saved?.rows.map(({ title }) => title)).toEqual(['Agent thread']);
+});
+
 test('messages saved by an earlier version are not shown, and its list is', async () => {
   expect(await openFile(1, RAW_ROWS)).toEqual([]);
   expect(app!.saved.home()).toBeUndefined();

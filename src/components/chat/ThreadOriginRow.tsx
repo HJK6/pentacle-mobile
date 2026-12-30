@@ -10,6 +10,7 @@ import { ThreadMark } from '../threads/ThreadMark';
 export type ThreadLabel = { id: string; title: string; mark: string; color: string; writable: boolean };
 export type Quote = NonNullable<Extract<ThreadOrigin, {direction:'from'}>['parent']>;
 type Links = {
+  static?: boolean;
   labels: ReadonlyMap<string, ThreadLabel>;
   open: (id: string) => void;
   quote: (source: Quote, id: string) => void;
@@ -22,12 +23,17 @@ function Link({ label, open, named, outgoing }: {
 }) {
   const [tip, setTip] = useState(false);
   const { palette } = useActiveTheme();
+  const target = [styles.target, named && (outgoing ? styles.outgoingName : styles.named)];
+  const content = <>
+    <ThreadMark path={label.mark} color={label.color} size={16} />
+    {named && <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.meta, {color:palette.dim}]}>{label.title}</Text>}
+  </>;
+  if (useContext(OriginContext)?.static) return <View style={target}>{content}</View>;
   return <Pressable accessibilityRole="button" accessibilityLabel={'Open ' + label.title}
     testID={outgoing ? 'thread-origin-' + label.id : undefined}
     onPress={() => open(label.id)} onLongPress={() => setTip(true)} onPressOut={() => setTip(false)}
-    style={[styles.target, named && (outgoing ? styles.outgoingName : styles.named)]}>
-    <ThreadMark path={label.mark} color={label.color} size={16} />
-    {named && <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.meta, {color:palette.dim}]}>{label.title}</Text>}
+    style={target}>
+    {content}
     {tip && <Text numberOfLines={2} style={[styles.tip, {backgroundColor:palette.panel, color:palette.text}]}>{label.title}</Text>}
   </Pressable>;
 }
