@@ -651,7 +651,7 @@ test('retrying the same picker after a socket loss reuses one launch identity', 
   expect(frames(spawn)[2].request_id).not.toBe(original.request_id);
 });
 
-test.each(['stream','generation','missing'])('the first open rejects a changed %s from the launch receipt', async mismatch => {
+test.each(['stream','generation','missing'])('the first open follows the qualified chat after launch (%s)', async mismatch => {
   list = {...wire.list, chat_spawn: true};
   render(<ThreadsScreen />);
   await pickAgent();
@@ -669,17 +669,19 @@ test.each(['stream','generation','missing'])('the first open rejects a changed %
   }));
   await act(async () => socket.message({type: spawn + '.ok', request_id, thread_id, chat: launched}));
   expect(frames('thread_ledger.thread.show').some(frame => frame.thread_id === thread_id)).toBe(true);
-  expect(screen.queryByTestId('chat-stream')?.props.children ?? null).toBeNull();
-  if (mismatch === 'missing') expect(screen.getByLabelText('Opening thread')).toBeTruthy();
-  else expect(screen.getByText('Thread unavailable')).toBeTruthy();
-  await act(async () => jest.advanceTimersByTimeAsync(15000));
-  expect(screen.queryByTestId('chat-stream')).toBeNull();
-  expect(screen.queryByTestId('composer-input')?.props.editable).not.toBe(true);
+  for (let pass = 0; pass < 2; pass++) {
+    if (pass) await refresh();
+    if (mismatch === 'missing') {
+      expect(screen.getByLabelText('Opening thread')).toBeTruthy();
+      expect(screen.queryByTestId('chat-stream')).toBeNull();
+      expect(screen.queryByTestId('composer-input')?.props.editable).not.toBe(true);
+    } else expect(screen.getByTestId('chat-stream').props.children).toBe(other.stream_id);
+  }
   expect([...frames('send'), ...frames(append)]).toEqual([]);
 });
 
 test.each(['stream', 'generation', 'missing', 'unbound'])(
-  'reconnect before the first show retains the launch through %s and waits for the exact agent', async mode => {
+  'reconnect before the first show retains the launch and follows the qualified chat (%s)', async mode => {
     list = {...wire.list, chat_spawn: true};
     render(<ThreadsScreen />);
     await pickAgent();
@@ -708,10 +710,11 @@ test.each(['stream', 'generation', 'missing', 'unbound'])(
     expect(frames('thread_ledger.thread.show').some(read => read.thread_id === thread_id)).toBe(true);
     for (let pass = 0; pass < 2; pass++) {
       if (pass) await refresh();
-      expect(screen.queryByTestId('chat-stream')?.props.children ?? null).toBeNull();
-      expect(screen.queryByTestId('composer-input')?.props.editable).not.toBe(true);
-      if (waiting) expect(screen.getByLabelText('Opening thread')).toBeTruthy();
-      else expect(screen.getByText('Thread unavailable')).toBeTruthy();
+      if (waiting) {
+        expect(screen.getByLabelText('Opening thread')).toBeTruthy();
+        expect(screen.queryByTestId('chat-stream')).toBeNull();
+        expect(screen.queryByTestId('composer-input')?.props.editable).not.toBe(true);
+      } else expect(screen.getByTestId('chat-stream').props.children).toBe(other.stream_id);
     }
     show = {...capable, lead:target, lead_qualifies:true, chat:target} as any;
     await act(async () => snapshot(target));
@@ -844,7 +847,7 @@ test.each(['verified', 'missing proof', 'stale proof', 'wrong thread', 'wrong st
   'substituted lead', 'extra field', 'not a record', 'blank previous', 'merged thread',
   'two hops', 'middle receipt', 'latest receipt', 'absent receipt', 'empty chain', 'blank hop', 'numeric hop',
   'chain as string', 'cycle', 'repeat previous', 'repeat current', 'extra chain field'] as const)(
-  'a retained plus receipt checks a %s resume before opening', async mode => {
+  'a retained plus receipt follows the current chat and lead regardless of resume proof (%s)', async mode => {
     list = { ...wire.list, start_protocol: 'composite_v2', chat_spawn: true };
     render(<ThreadsScreen />);
     await pickAgent();
@@ -897,7 +900,7 @@ test.each(['verified', 'missing proof', 'stale proof', 'wrong thread', 'wrong st
       await waitFor(() => expect(screen.queryByTestId('chat-stream') || screen.queryByText('Thread unavailable')).toBeTruthy());
     };
     await reopen();
-    if (['verified', 'two hops', 'middle receipt', 'latest receipt'].includes(mode)) {
+    if (mode !== 'substituted lead' && mode !== 'merged thread') {
       expect(screen.queryByText('Thread unavailable')).toBeNull();
       expect(screen.getByTestId('chat-stream').props.children).toBe(next.stream_id);
       await back();
@@ -11505,4 +11508,115 @@ test('QA current replacement account does not display prior account list facts',
   await act(async () => welcome());
   await waitFor(() => expect(frames('thread_ledger.thread.list')).toHaveLength(1));
   expect({ row: !!screen.queryByLabelText('Open Existing'), preview: !!screen.queryByText('Old account progress'), count: !!screen.queryByText('Needs you · 1') }).toEqual({ row: false, preview: false, count: false });
+});
+
+describe('reopening a thread started on this phone', () => {
+  const first = { stream_id: 'hostc:first', generation: 'one' };
+  const next = { stream_id: 'hostc:next', generation: 'two' };
+  const reader = () => screen.UNSAFE_getByType(require('../src/components/threads/ThreadFixtureBrowser').ThreadFixtureBrowser).props.reader;
+  const announce = (chat: typeof first) => act(async () => {
+    const session = {
+      stream_id: chat.stream_id, session_generation: chat.generation, host: 'hostc', provider: 'codex',
+      session_name: chat.stream_id.split(':')[1], title: 'Existing', bootstrap_state: 'ready', online: true,
+    };
+    socket.message({ type: 'snapshot', capabilities: { expected_chat_v1: true }, sessions: [session], events: [{
+      ...session, session_id: chat.stream_id, daemon_seq: 1, kind: 'ASSIST', timestamp: '2030-01-01T10:00:00Z', text: 'Ready',
+    }] });
+  });
+  const closeThread = async () => {
+    show = finished('closed');
+    await refresh();
+    await screen.findByLabelText('New thread');
+  };
+  const openAgain = async () => {
+    fireEvent.press(await screen.findByLabelText('Open Existing'));
+    await act(async () => jest.advanceTimersByTimeAsync(300));
+  };
+  beforeEach(async () => {
+    mockJourney = true;
+    storage.io.now = () => Date.now();
+    list = { ...wire.list, chat_spawn: true };
+    render(<ThreadsScreen />);
+    await pickAgent();
+    show = ledBy(first, { chat: first });
+    await act(async () => socket.message({ type: spawn + '.ok', request_id: frames(spawn)[0].request_id, thread_id, chat: first }));
+    await announce(first);
+    await waitFor(() => expect(composer().props.editable).toBe(true));
+  });
+
+  test.each([
+    ['woken agent', { ...first, generation: 'two' }],
+    ['new agent', next],
+  ] as const)('renews the receipt for a %s without a resume proof', async (_, chat) => {
+    await closeThread();
+    show = ledBy(chat, { chat });
+    await announce(chat);
+    await openAgain();
+    expect(reader().launch.chat).toEqual(chat);
+    fireEvent.changeText(composer(), 'After reopening');
+    fireEvent.press(screen.getByTestId('composer-send-button'));
+    await waitFor(() => expect(frames('send')).toMatchObject([{
+      session_name: chat.stream_id.split(':')[1], text: 'After reopening', expected_chat: { thread_id, generation: chat.generation },
+    }]));
+    expect([...frames(append), ...frames(legacy)]).toEqual([]);
+  });
+
+  test.each(['phone', 'service'])('keeps an unsent message with its original agent after refusal by the %s', async who => {
+    const line = 'Before reopening';
+    fireEvent.changeText(composer(), line);
+    if (who === 'phone') show = ledBy(next, { chat: next });
+    fireEvent.press(screen.getByTestId('composer-send-button'));
+    if (who === 'service') {
+      await waitFor(() => expect(frames('send')).toMatchObject([{
+        session_name: 'first', text: line, expected_chat: { thread_id, generation: first.generation },
+      }]));
+      const { request_id, optimistic_id } = frames('send')[0];
+      await act(async () => socket.message({ type: 'send.error', request_id, optimistic_id, ok: false, error_code: 'thread_chat_stale' }));
+    }
+    await screen.findByLabelText('Retry sending');
+    await closeThread();
+    show = ledBy(next, { chat: next });
+    await announce(next);
+    await openAgain();
+    await refresh();
+    expect(reader().launch.chat).toEqual(next);
+    expect(mockStore.snapshot().entries).toMatchObject([{
+      unsent: true, frame: { text: line }, registration: { threadId: thread_id, streamId: first.stream_id, generation: first.generation },
+    }]);
+    expect(screen.getByText(line)).toBeTruthy();
+    expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+    expect(frames('send')).toHaveLength(who === 'service' ? 1 : 0);
+    expect([...frames(append), ...frames(legacy)]).toEqual([]);
+  });
+
+  test('stays pending without a chat even with another ready session', async () => {
+    await closeThread();
+    show = capable;
+    await announce(next);
+    await openAgain();
+    expect(screen.getByLabelText('Opening thread')).toBeTruthy();
+    show = { ...capable, chat: next };
+    await refresh();
+    expect(screen.getByLabelText('Opening thread')).toBeTruthy();
+    expect(screen.queryByTestId('composer-input')).toBeNull();
+    expect(reader().launch.chat).toEqual(first);
+    expect([...frames('send'), ...frames(append), ...frames(legacy)]).toEqual([]);
+  });
+
+  test.each(['connection', 'account'])('a late show from the previous %s cannot renew the receipt', async change => {
+    holdNextShow = true;
+    await refresh();
+    expect(heldShowFrame?.thread_id).toBe(thread_id);
+    const previous = socket;
+    show = capable;
+    if (change === 'connection') {
+      await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+    } else {
+      await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+    }
+    await act(async () => welcome());
+    await announce(next);
+    await act(async () => previous.message({ ...ledBy(next, { chat: next }), request_id: heldShowFrame!.request_id }));
+    expect(reader().launch?.chat).toEqual(change === 'connection' ? first : undefined);
+  });
 });
