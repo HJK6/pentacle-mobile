@@ -158,31 +158,6 @@ function destination(row: ThreadShow | null, id: string): row is ThreadShow {
     && ['open', 'parked', 'finished'].includes(row.state) && !!row.title.trim();
 }
 
-function provesResume(value: unknown, id: string, prior: ThreadLead, current: ThreadLead) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proof = value as Record<string, unknown>;
-  const fields = ['thread_id', 'stream_id', 'previous_generation', 'generation'];
-  const hasEarlier = Object.prototype.hasOwnProperty.call(proof, 'earlier_generations');
-  if (Object.keys(proof).length !== fields.length + (hasEarlier ? 1 : 0) || !fields.every(key =>
-    Object.prototype.hasOwnProperty.call(proof, key) && typeof proof[key] === 'string' && proof[key].trim().length > 0)
-    || proof.thread_id !== id || proof.stream_id !== prior.stream_id || proof.stream_id !== current.stream_id
-    || proof.generation !== current.generation || proof.previous_generation === current.generation) return false;
-
-  // The service attests consecutive resumes of the same session. A receipt can
-  // predate the last hop. Validate the entire chain even for a recent receipt.
-  const previous = new Set([proof.previous_generation]);
-  if (hasEarlier) {
-    const earlier = proof.earlier_generations;
-    if (!Array.isArray(earlier) || earlier.length === 0) return false;
-    for (const generation of earlier) {
-      if (typeof generation !== 'string' || !generation.trim() || generation === current.generation
-        || previous.has(generation)) return false;
-      previous.add(generation);
-    }
-  }
-  return previous.has(prior.generation);
-}
-
 function detail(decoded: ThreadShow | null, id: string, { launch, filtered }: FixtureThreadReader,
   renew?: (chat: ThreadLead) => boolean): Detail | null | 'pending' {
   if (!decoded || (filtered && (decoded.merged_into !== null || decoded.canonical_thread_id !== id))) return null;
@@ -194,19 +169,15 @@ function detail(decoded: ThreadShow | null, id: string, { launch, filtered }: Fi
   if (leadsByThread(show)) return show.merged_into === null && show.canonical_thread_id === id ? show as Detail : null;
   const chat = show.chat as Partial<ThreadLead> | null;
   const lead = show.lead as Partial<ThreadLead> | null;
-  if (launch?.id === id) {
-    // Never substitute another ready session, or fall back to a ledger send while binding.
-    if (chat?.stream_id && chat.stream_id !== launch.chat.stream_id) return null;
-    if (!chat?.stream_id || !chat.generation || !show.lead_qualifies || !lead?.stream_id || !lead.generation)
-      return chat?.generation && chat.generation !== launch.chat.generation ? null : 'pending';
-  }
+  // Never substitute another ready session, or fall back to a ledger send while binding.
+  if (launch?.id === id && (!chat?.stream_id || !chat.generation || !show.lead_qualifies || !lead?.stream_id || !lead.generation))
+    return 'pending';
   if (show.chat === undefined) return show as Detail;
-  if (!show.lead_qualifies || show.merged_into || show.state !== 'open' || show.canonical_thread_id !== id
+  if (!show.lead_qualifies || show.merged_into !== null || show.state !== 'open' || show.canonical_thread_id !== id
     || typeof chat?.stream_id !== 'string' || !chat.stream_id || typeof chat.generation !== 'string' || !chat.generation
     || chat.stream_id !== lead?.stream_id || chat.generation !== lead.generation) return null;
-  if (launch?.id === id && chat.generation !== launch.chat.generation) {
-    const next = { stream_id: chat.stream_id, generation: chat.generation };
-    if (show.merged_into !== null || !provesResume(show.chat_resume, id, launch.chat, next) || !renew?.(next)) return null;
+  if (launch?.id === id && (chat.stream_id !== launch.chat.stream_id || chat.generation !== launch.chat.generation)) {
+    if (!renew?.({ stream_id: chat.stream_id, generation: chat.generation })) return null;
   }
   return show as Detail;
 }
