@@ -151,6 +151,19 @@ test('transport failure keeps validated catalog with unavailable and age badges'
   await screen.findByText(`Synthetic report ${latest}.`);
 });
 
+test('a service that has no catalog yet shows no error, and a catalog that disappears still does', async () => {
+  list.mockResolvedValueOnce([]);
+  render(<DashboardsScreen />);
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+  expect(screen.queryByTestId('dashboard-catalog-unavailable')).toBeNull();
+  act(() => refresh());
+  await screen.findByText(`Synthetic report ${latest}.`);
+  list.mockResolvedValueOnce([]);
+  act(() => refresh());
+  expect(await screen.findByTestId('dashboard-catalog-unavailable')).toHaveTextContent('Dashboard catalog unavailable: dashboard-catalog asset not found');
+});
+
 test('transport failure without cache shows a visible card and no boards', async () => {
   list.mockRejectedValue(new Error('asset_unavailable'));
   render(<DashboardsScreen />);

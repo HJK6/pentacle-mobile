@@ -243,6 +243,8 @@ export function createCatalogLoader(options: LoaderOptions = {}) {
       const rows = await list(spec);
       if (!Array.isArray(rows)) throw new Error('asset.list returned no assets');
       const record = rows.find(r => r?.content_type === 'dashboard-catalog' && r.asset_id === 'dashboard-catalog');
+      // A service without a catalog is not a fault. One that had it before is.
+      if (!record && !(await cached(spec))) return { status: token === generation ? 'unset' : 'superseded', catalog: null, cached: false };
       if (!record || typeof record.stream_id !== 'string' || !record.stream_id) throw new Error('dashboard-catalog asset not found');
       const asset = await get(record.stream_id, record.asset_id, spec);
       if (!asset || !Object.prototype.hasOwnProperty.call(asset, 'body')) throw new Error('asset.get returned no catalog body');
