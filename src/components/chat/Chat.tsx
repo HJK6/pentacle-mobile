@@ -4449,7 +4449,7 @@ export const TranscriptRow = memo(function TranscriptRow({
               onLongPress={!short && Platform.OS === 'ios' ? undefined : copyWords}
               delayLongPress={350}
             >
-              <OwnBubble summary={!!summary} failed={item.pending === false}>{content}</OwnBubble>
+              <OwnBubble summary={!!summary} failed={isFailedAffordance || isApprovalWaitingAffordance || canceled}>{content}</OwnBubble>
             </Body>;
           };
           const words = (

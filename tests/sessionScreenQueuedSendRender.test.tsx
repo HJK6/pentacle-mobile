@@ -7,6 +7,7 @@ import React from 'react';
 import { Text, View } from 'react-native';
 import { act, render, type RenderAPI } from '@testing-library/react-native';
 import { TranscriptRow } from '../app/pentacle/session/[streamId]';
+import { OwnBubble } from '../src/components/chat/Chat';
 import { beginOptimisticQuestionAnswer, enqueueTurn, markOptimisticFailed } from '../src/services/pentacleStream';
 import type { PentacleTranscriptItem } from 'pentacle-chat-core';
 
@@ -165,6 +166,17 @@ test('the stamped receipt caption traces Sending → Failed → Sent', () => {
   });
   expect(has(renderer, 'user-send-failed')).toBe(false);
   expect(has(renderer, 'user-send-sent')).toBe(true);
+  act(() => { renderer.unmount(); });
+});
+
+test.each([
+  ['sent', { receiptCaption: 'sent', pending: false }, false],
+  ['accepted, no caption yet', { pending: false }, false],
+  ['failed', { sendState: 'failed', pending: false }, true],
+  ['canceled', { sendState: 'cancelled', pending: false }, true],
+] as const)('the warning border marks a message that did not go out: %s', (_name, state, warns) => {
+  const renderer = render(<TranscriptRow item={userItem(state)} chrome={chrome} queuedWhileWorking={false} />);
+  expect(renderer.UNSAFE_getByType(OwnBubble).props.failed).toBe(warns);
   act(() => { renderer.unmount(); });
 });
 
