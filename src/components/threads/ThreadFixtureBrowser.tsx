@@ -852,12 +852,20 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       if (active.current?.threadId === id) (onBack ?? (() => select(null)))();
     },
   } : undefined;
+  const [dismissed, setDismissed] = useState<{ thread: string; operation: string }>();
   const op = managing && readReplacement(managing);
+  const hidden = op?.state === 'failed' && dismissed?.operation === op.id && dismissed.thread === managing?.thread_id;
   const replace: ThreadReplaceActions | undefined = reader.manage && managing && (canReplaceAgent(managing) || (op && op.state !== 'complete')) ? {
-    op: op && op.state !== 'complete' ? op : null, canStart: canReplaceAgent(managing),
+    op: op && op.state !== 'complete' && !hidden ? op : null, canStart: canReplaceAgent(managing),
     start: async (choice, requestId) => { await reader.manage!.swapAgent(managing.thread_id, shownLead(managing), choice, requestId); signal('access'); },
     retry: async () => { if (op?.choice) { await reader.manage!.swapAgent(managing.thread_id, shownLead(managing), op.choice); signal('access'); } },
-    dismiss: async () => { if (op) { await reader.manage!.dismissReplace(managing.thread_id, op.id); signal('access'); } },
+    dismiss: async () => {
+      if (!op) return;
+      await reader.manage!.dismissReplace(managing.thread_id, op.id);
+      // A poll already in progress can still report this failure.
+      setDismissed({ thread: managing.thread_id, operation: op.id });
+      signal('access');
+    },
   } : undefined;
   // The words follow the composer that takes them: the agent's own chat, or the thread.
   // An agent that led it before counts only once its chat is closed. Until then the words are for that chat.

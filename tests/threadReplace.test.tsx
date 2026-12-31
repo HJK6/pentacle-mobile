@@ -176,7 +176,35 @@ test('× puts a failed change away', async () => {
   mockManage.mockImplementation(async () => { delete service.replacement; });
   await act(async () => { fireEvent.press(screen.getByLabelText('Cancel handoff')); });
   expect(requests()).toEqual([{ type: 'thread_ledger.thread.replace.dismiss.v1', thread_id: id, operation_id: 'op', requestId: expect.any(String) }]);
-  await waitFor(() => expect(row()).toBeNull());
+  await waitFor(() => expect(row() === null).toBe(true));
+});
+
+test('an acknowledged dismissal stays hidden while an earlier poll finishes', async () => {
+  jest.useFakeTimers();
+  run('failed');
+  await open();
+  const read = mockRead.getMockImplementation()!;
+  let resume: (() => void) | undefined;
+  mockRead.mockImplementation(async payload => {
+    const answer = read(payload);
+    if (!resume && payload.type === 'thread_ledger.thread.show') {
+      await new Promise<void>(resolve => { resume = resolve; });
+    }
+    return answer;
+  });
+  const tick = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+  await tick(15_000);
+  expect(resume).toBeDefined();
+  mockManage.mockImplementationOnce(async () => { delete service.replacement; });
+  await act(async () => { fireEvent.press(screen.getByLabelText('Cancel handoff')); });
+  expect(mockManage).toHaveBeenCalledTimes(1);
+  expect(!!row()).toBe(false);
+  await act(async () => { resume!(); });
+  expect(!!row()).toBe(false);
+  await tick(10);
+  run('failed', { operation_id: 'next' });
+  await tick(15_000);
+  expect(!!row()).toBe(true);
 });
 
 test('a change that needs the desk offers no Try again, and without the offer there is no button', async () => {
