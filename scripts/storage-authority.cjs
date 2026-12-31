@@ -82,7 +82,7 @@ const CERTIFIED_COMPONENTS = Object.freeze({
   'scripts/gate-checks.cjs': '314c7bdb6b6d2ee47ec6e51f0a67af3c9c8bd6ab1579a1b5b1af029545ea1ba8',
   'scripts/gate-code-provenance.cjs': '5d2a1f9ae33a0b24af079a179626265800628952fe679076effcbc0c7ec81db0',
   'scripts/gate-cpu-accounting.cjs': '52f98392780db563dbb1f38425e968b190b84f6f4c57dd8e84594d438e931b58',
-  'scripts/gate-host-health.cjs': '58c84599dd4586270730af4c4d297e1fb62bd8823e6e8852ea9fe6abd16da740',
+  'scripts/gate-host-health.cjs': '2d5df45d82606c26a67b8330c5c49018336041a4428459c42c5f67862a1837b0',
   'scripts/gate-process-cpu.py': '6028f1ee162a0b881fe046caa5c06960aa23384807772b7f5b7c1f89d658d1cf',
   'scripts/owned-process.cjs': '9f0a45f47395af5b6de954e9b787f339b3067be6a5ebffd634075a03690818db',
   'scripts/prod-build.cjs': 'a035e9a41756213de9b284191f713bfd99db4841ac7f616c6da665f0e002464f',

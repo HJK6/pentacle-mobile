@@ -261,3 +261,46 @@ test('existing settling thresholds, recovery and immediate census/build refusals
   for (const bad of [{ competingBuildPids: [80] }, { competingBuildPids: null, probeErrors: ['build census: ETIMEDOUT'] }])
     assert.equal(replay([bad]).settling.status, 'refused');
 });
+
+// [elapsed ms, disk transfers per second] of recorded first boots, 2026-12-30 and 2026-12-31.
+const RECORDED_BOOTS = {
+  passed90103: [[12429, 14321], [28476, 15298], [36589, 7361], [44963, 5482], [54812, 2079]],
+  passed90104: [[15703, 4746], [31354, 12780], [40999, 8853], [47845, 8201], [57848, 1335]],
+  passed90105: [[17935, 4400], [33056, 14517], [41973, 9693], [51875, 9887], [60429, 2430], [71679, 433]],
+  refusedRun3: [[13385, 15189], [27365, 16115], [37179, 10364]],
+  refusedRun4: [[12412, 18090], [26351, 14766], [35319, 11325]],
+};
+
+test('disk load of the owned first boot is recorded but only later readings add up to a refusal', async () => {
+  const f = hostFixture(); const sample = await f.consumer.collectSnapshot(owned);
+  const replay = (rows, extra = {}) => {
+    let clock = 0, index = 0; const seen = [];
+    const result = f.consumer.settleAdmission(() => {
+      const [elapsed, tps] = rows[index] || [clock + 10000, rows.at(-1)[1]]; index += 1; clock = elapsed;
+      return f.consumer.evaluateSnapshot({ ...sample, diskTransfersPerSecond: tps, ...extra });
+    }, { bootStartedMs: 0, now: () => clock, sleep: () => {}, onSample: row => seen.push(row.receipt.measurements.diskTransfersPerSecond) });
+    return { ...result.settling, ok: result.ok, seen };
+  };
+  for (const name of ['passed90103', 'passed90104', 'passed90105'])
+    assert.equal(replay(RECORDED_BOOTS[name]).status, 'ready', name);
+  for (const name of ['refusedRun3', 'refusedRun4']) {
+    const rows = RECORDED_BOOTS[name]; const quiet = [[47000, 5000], [57000, 2000]];
+    const settled = replay([...rows, ...quiet]);
+    assert.equal(settled.status, 'ready', name); assert.equal(settled.samples.length, 5);
+    assert.deepEqual(settled.seen, [...rows, ...quiet].map(row => row[1]));
+    assert.deepEqual(Array.from(settled.samples, row => row.ok), [false, false, false, true, true]);
+    // The same boot on a host that stays busy is refused inside the unchanged bound.
+    const busy = replay(rows);
+    assert.equal(busy.ok, false); assert.equal(busy.status, 'sustained', name);
+    assert.deepEqual([...busy.sustained_conditions], ['diskTransfersPerSecond']);
+    assert.ok(busy.elapsed_ms < busy.budget_ms, name);
+  }
+  const steady = Array.from({ length: 13 }, (_, index) => [index * 10000 + 1, 10001]);
+  assert.equal(replay(steady).elapsed_ms, 80001);
+  // One reading at the ceiling between busy ones neither admits nor hides later load.
+  const mixed = steady.map(([at], index) => [at, index % 2 ? 10000 : 10001]);
+  assert.equal(replay(mixed).ok, false); assert.equal(replay(mixed).status, 'deadline');
+  // Only the disk condition waits.
+  const starved = replay(steady, { idleRatio: 0.04, cpuAccounting: { ...sample.cpuAccounting, ownedCpuFraction: 0.9, externalIdleRatio: 0.94 } });
+  assert.equal(starved.elapsed_ms, 20001); assert.deepEqual([...starved.sustained_conditions], ['absolute idleRatio']);
+});

@@ -231,6 +231,13 @@ and review files are copied and hashed into retained evidence. A reused attempt,
 unbound review, missing PID identity or unknown raw file refuses. Legacy run
 records remain readable but cannot admit a new certified run without a claim.
 
+After the first boot of the run's own simulator, admission still needs two readings in
+a row within every limit, at least 10 seconds apart and within 120 seconds of the boot.
+Three readings in a row above 10000 disk transfers per second refuse the host. Readings
+from the first 60 seconds are recorded and never count as quiet when they are above the
+limit, but the three in a row are counted only after that, because the boot itself writes
+above it. The load and idle limits count from the first reading.
+
 The original 44-member literal pin table remains mandatory with every missing/
 altered control. Launch source, including the authority table itself, is also
 attested against the exact reviewed gate commit's tracked Git blobs before
