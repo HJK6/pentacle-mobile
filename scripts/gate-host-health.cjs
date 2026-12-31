@@ -17,6 +17,11 @@ const producerIdentity = Object.freeze((() => {
 const POLICY = Object.freeze({ minFreeBytes: 60 * GiB, maxLoadPerCpu: 2, minIdleRatio: 0.5, minAbsoluteIdleRatio: 0.05, ownedBootSettleMs: 120000,
   maxDiskTransfersPerSecond: 10000, maxSyncBytes: GiB, maxSyncOperations: 2000, maxBootedSimulators: 3 });
 
+// The first boot of the run's own simulator can write above the disk ceiling for more than 30 seconds.
+// Readings inside this window are recorded and never count as quiet, but only later ones can add up to
+// a sustained disk refusal. Kept outside POLICY so that sealed receipts of earlier runs still verify.
+const OWNED_BOOT_DISK_SETTLE_MS = 60000;
+
 function evaluateSnapshot(measurements) {
   const reasons = [];
   if (!measurements || typeof measurements !== 'object' || Array.isArray(measurements)) {
@@ -268,7 +273,7 @@ function settleAdmission(probe, { now = () => Number(process.hrtime.bigint()) / 
     ok: status === 'ready', reasons: [...(result?.reasons || []), ...extraReasons],
     settling: { budget_ms: budgetMs, boot_started_monotonic_ms: started, elapsed_ms: now() - started,
       sample_interval_ms: intervalMs, required_recovery_samples: 2, recovery_samples: recovery,
-      required_sustained_samples: sustainedSamples, sustained_conditions: sustained,
+      required_sustained_samples: sustainedSamples, sustained_conditions: sustained, disk_streak_from_ms: OWNED_BOOT_DISK_SETTLE_MS,
       window_basis: 'verified-owned-boot', load_attribution: 'unproven', status, samples } });
   if (!Number.isFinite(started) || started < 0 || started > now() || !Number.isFinite(budgetMs) || budgetMs <= 0)
     return finish('refused', ['owned boot monotonic anchor unavailable or invalid']);
@@ -297,6 +302,7 @@ function settleAdmission(probe, { now = () => Number(process.hrtime.bigint()) / 
     if (immediate.length || !Array.isArray(result.reasons) || (!result.ok && !conditions.size)) return finish('refused');
     for (const key of streaks.keys()) if (!conditions.has(key)) streaks.delete(key);
     for (const key of conditions) {
+      if (key === 'diskTransfersPerSecond' && sampledElapsed < OWNED_BOOT_DISK_SETTLE_MS) continue;
       const previous = streaks.get(key) || { count: 0, since: sampledElapsed };
       streaks.set(key, { ...previous, count: previous.count + 1 });
     }
@@ -318,6 +324,7 @@ function preparationSampleErrors(receipt, root, { bootStartedMs } = {}) {
   if (!descriptor || descriptor.schema !== 1 || descriptor.file !== expectedFile) errors.push('raw sample descriptor missing or malformed');
   if (settling?.budget_ms !== POLICY.ownedBootSettleMs || !Number.isFinite(settling?.boot_started_monotonic_ms)
       || (bootStartedMs !== undefined && settling.boot_started_monotonic_ms !== bootStartedMs)) errors.push('raw sample boot deadline binding');
+  if ((settling?.disk_streak_from_ms ?? OWNED_BOOT_DISK_SETTLE_MS) !== OWNED_BOOT_DISK_SETTLE_MS) errors.push('raw sample disk window mismatch');
   let raw;
   try {
     const file = path.join(root, expectedFile); const stat = fs.lstatSync(file);
