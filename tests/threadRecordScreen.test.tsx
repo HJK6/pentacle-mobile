@@ -11619,4 +11619,111 @@ describe('reopening a thread started on this phone', () => {
     await act(async () => previous.message({ ...ledBy(next, { chat: next }), request_id: heldShowFrame!.request_id }));
     expect(reader().launch?.chat).toEqual(change === 'connection' ? first : undefined);
   });
+
+  describe('Retry sending', () => {
+    const line = 'Before reopening';
+    const tick = () => act(async () => { await jest.advanceTimersByTimeAsync(1000); });
+    const refuse = async ({ request_id, optimistic_id }: Record<string, unknown>) => {
+      await act(async () => socket.message({ type: 'send.error', request_id, optimistic_id, ok: false, error_code: 'thread_chat_stale' }));
+    };
+    const reopenWithMessage = async (chat: typeof first, outcome: 'phone' | 'service' | 'unanswered') => {
+      fireEvent.changeText(composer(), line);
+      if (outcome === 'phone') show = ledBy(chat, { chat });
+      fireEvent.press(screen.getByTestId('composer-send-button'));
+      if (outcome !== 'phone') {
+        await waitFor(() => expect(frames('send')).toMatchObject([{
+          session_name: 'first', text: line, expected_chat: { thread_id, generation: first.generation },
+        }]));
+        const [original] = frames('send');
+        if (outcome === 'unanswered') {
+          // The phone timed out without any delivery evidence from the service.
+          await act(async () => stream.markOptimisticFailed(original.optimistic_id as string, 'Delivery unconfirmed'));
+        } else {
+          await refuse(original);
+        }
+      }
+      await screen.findByLabelText('Retry sending');
+      await closeThread();
+      show = ledBy(chat, { chat });
+      await announce(chat);
+      await openAgain();
+      await waitFor(() => expect(composer().props.editable).toBe(true));
+      expect(reader().launch.chat).toEqual(chat);
+      await tick();
+      await refresh();
+      await tick();
+      const writes = () => {
+        expect([...frames(append), ...frames(legacy)]).toEqual([]);
+        return frames('send').slice(outcome === 'phone' ? 0 : 1);
+      };
+      expect(writes()).toEqual([]);
+      const [saved] = mockStore.snapshot().entries;
+      if (saved.kind !== 'text') throw new Error('Expected a saved text');
+      expect(saved).toMatchObject({
+        frame: { text: line }, registration: { threadId: thread_id, streamId: first.stream_id, generation: first.generation },
+      });
+      if (outcome === 'unanswered') expect(saved).not.toHaveProperty('unsent', true);
+      else expect(saved).toHaveProperty('unsent', true);
+      return { saved, writes };
+    };
+    const confirm = async ({ request_id }: Record<string, unknown>, chat: typeof first) => {
+      await act(async () => socket.message({ type: 'send.result', request_id, delivery: 'landed', to_stream_id: chat.stream_id }));
+      await tick();
+    };
+
+    test.each(['phone', 'service'] as const)('sends once to the new agent only on a tap after refusal by the %s', async who => {
+      const { saved, writes } = await reopenWithMessage(next, who);
+      expect(screen.getByText(line)).toBeTruthy();
+      fireEvent.press(screen.getByLabelText('Retry sending'));
+      await tick();
+      expect(writes()).toMatchObject([{
+        session_name: 'next', text: line, expected_chat: { thread_id, generation: next.generation },
+      }]);
+      const [retry] = writes();
+      expect(retry.optimistic_id).not.toBe(saved.id);
+      expect(retry.request_id).not.toBe(saved.frame.request_id);
+      await confirm(retry, next);
+      expect(mockStore.get(saved.id)).toBeUndefined();
+      expect(screen.queryByLabelText('Retry sending')).toBeNull();
+      expect(screen.getByText(line)).toBeTruthy();
+      await refresh();
+      await tick();
+      expect(writes()).toEqual([retry]);
+      expect(screen.getByText(line)).toBeTruthy();
+    });
+
+    test('checks only the original receipt when the service never answered', async () => {
+      const { writes } = await reopenWithMessage(next, 'unanswered');
+      const { request_id } = frames('send')[0];
+      const before = frames('send.receipt.get').length;
+      fireEvent.press(screen.getByLabelText('Retry sending'));
+      await tick();
+      expect(frames('send.receipt.get').slice(before)).toMatchObject([{ request_id, to_stream_id: first.stream_id }]);
+      await refresh();
+      await tick();
+      expect(writes()).toEqual([]);
+    });
+
+    test.each(['transcript', 'prior chat'])('a tap in the %s sends at most once to a woken agent', async row => {
+      const woken = { ...first, generation: 'two' };
+      const { writes } = await reopenWithMessage(woken, 'service');
+      expect(screen.getAllByText(line)).toHaveLength(2);
+      const buttons = screen.getAllByLabelText('Retry sending');
+      expect(buttons).toHaveLength(2);
+      const matches = buttons.filter(item => (item.props.testID === 'user-send-retry') === (row === 'transcript'));
+      expect(matches).toHaveLength(1);
+      fireEvent.press(matches[0]);
+      await tick();
+      expect(writes().length).toBeLessThanOrEqual(1);
+      const [retry] = writes();
+      if (retry) {
+        const { generation } = retry.expected_chat as { generation: string };
+        if (generation === first.generation) await refuse(retry);
+        else await confirm(retry, woken);
+      }
+      await refresh();
+      await tick();
+      expect(writes().length).toBeLessThanOrEqual(1);
+    });
+  });
 });
