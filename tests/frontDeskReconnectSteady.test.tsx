@@ -722,7 +722,8 @@ test('a Home mounted before its profile finds the first visible reply without a 
   expect(shownRows()).toEqual(['Made-up row 6']);
 });
 
-test('an unmapped focused read leaves the history window untouched', async () => {
+// A new installation names no people, so its first snapshot carries no home profile.
+test('an unnamed cold Home with an empty chat settles when the focused read also serves the mount', async () => {
   stream.__resetPentacleStreamForTests();
   render(<SessionScreen />);
   act(() => { jest.advanceTimersByTime(0); });
@@ -744,9 +745,39 @@ test('an unmapped focused read leaves the history window untouched', async () =>
   expect(home()?.coverageByWindow?.['current-tail']).toMatchObject({
     purpose: 'focused-refetch', complete: true, authoritativeZero: true,
   });
+  await act(async () => { jest.advanceTimersByTime(7000); });
+  expect(screen.queryByTestId('transcript-loading')).toBeNull();
+  expect(screen.queryByTestId('transcript-reconnecting-hint')).toBeNull();
+  expect(screen.getByText('No messages yet.')).toBeTruthy();
+  expect(screen.getByTestId('composer-wrap')).toBeTruthy();
+  expect(home()?.coverageByWindow?.history).toMatchObject({
+    purpose: 'mount-fetch', complete: true, authoritativeZero: true,
+  });
+  expect(olderReads(socket)).toHaveLength(0);
+});
+
+test('an unnamed focused read with rows leaves the history window untouched', async () => {
+  stream.__resetPentacleStreamForTests();
+  render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(0); });
+  const socket = latestSocket();
+  await act(async () => {
+    snapshot(socket, idle, idleFrame);
+    socket.message({ type: 'session.inventory', sessions: [idle] });
+  });
+  const pending = reads(socket).filter(r => r.stream_id === ASSISTANT_STREAM_ID);
+  expect(pending.length).toBeGreaterThan(0);
+  await act(async () => {
+    for (const request of pending) {
+      socket.message({ type: 'request_stream_events.ok', request_id: request.request_id,
+        stream_id: ASSISTANT_STREAM_ID, session_generation: idle.session_generation, events: [row(1)], complete: true });
+    }
+  });
+  const home = () => stream.getPentacleStreamState().eventBucketsByStream?.[ASSISTANT_STREAM_ID];
   expect(home()?.coverageByWindow?.history).toBeUndefined();
   await act(async () => { jest.advanceTimersByTime(1000); });
   expect(home()?.coverageByWindow?.history).toBeUndefined();
+  expect(shownRows()).toEqual(['Made-up row 1']);
   expect(olderReads(socket)).toHaveLength(0);
 });
 
