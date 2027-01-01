@@ -4,7 +4,7 @@
 // says nothing new in these answers, so nothing on the screen may come, go or change. A part that the picture lacks
 // shows up here as a part that came later.
 import React from 'react';
-import { screen } from '@testing-library/react-native/pure';
+import { act, cleanup, screen } from '@testing-library/react-native/pure';
 import { StyleSheet } from 'react-native';
 import { coldStart, everyPartWorld, firstRun, NOT_FROM_EVENTS, settle, type Part, type Variant, type World } from './helpers/everyPartWorld';
 
@@ -101,7 +101,7 @@ const PARTS: [Part, Variant][] = [['home', 'question'], ['a', 'question'], ['a',
 let app: { end(): void } | undefined;
 const original = global.WebSocket;
 beforeEach(() => { jest.useFakeTimers({ now: Date.parse('2026-12-28T14:05:00Z'), doNotFake: ['setImmediate', 'clearImmediate'] }); jest.doMock('react', () => React); });
-afterEach(() => { app?.end(); app = undefined; jest.restoreAllMocks(); jest.useRealTimers(); global.WebSocket = original; });
+afterEach(async () => { await act(async () => { cleanup(); }); app?.end(); app = undefined; jest.restoreAllMocks(); jest.useRealTimers(); global.WebSocket = original; });
 
 test.each(PARTS)('%s opens complete (%s below the newest message): nothing comes, goes or changes until the live chat rests', async (part, variant) => {
   const world = everyPartWorld(variant);
