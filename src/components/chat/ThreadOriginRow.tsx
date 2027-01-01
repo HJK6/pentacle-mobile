@@ -38,9 +38,10 @@ function Link({ label, open, named, outgoing }: {
   </Pressable>;
 }
 
-export function ThreadOriginRow({ origin, messageId, duty, shownReply, children }: {
+export function ThreadOriginRow({ origin, messageId, duty, shownReply, shownQuote, children }: {
   origin: ThreadOrigin; messageId?: string; duty?: PentacleTranscriptItem['duty']; children: React.ReactNode;
   /** The saved picture showed the Reply arrow here. It stands, and takes no tap, until the thread is read. */ shownReply?: boolean;
+  shownQuote?: string;
 }) {
   const links = useContext(OriginContext);
   const { palette, scheme } = useActiveTheme();
@@ -66,20 +67,21 @@ export function ThreadOriginRow({ origin, messageId, duty, shownReply, children 
   if (!label) return <>{children}</>;
   // A message without words, such as a photo, leaves nothing to quote.
   const parent = origin.parent?.preview ? origin.parent : undefined;
+  const preview = links.static ? shownQuote || parent?.preview : parent?.preview;
   // Paint on the same native bounds as the rail, even when a reply reflows.
-  return <View testID={parent ? 'thread-quoted-answer-' + label.id : 'thread-named-answer-' + label.id}
+  return <View testID={preview ? 'thread-quoted-answer-' + label.id : 'thread-named-answer-' + label.id}
     style={[styles.answer, {
       borderLeftColor: label.color,
       experimental_backgroundImage: `linear-gradient(to right, ${label.color}1a, ${label.color}00)`,
     }]}>
     <View style={styles.header}>
-      <Link label={label} open={links.open} named={!parent} />
-      {parent && <Pressable accessibilityRole="button" accessibilityLabel={'Show original message in ' + label.title}
-        onPress={() => links.quote(parent, label.id)} testID={'thread-quote-' + label.id} style={styles.quote}>
-        <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.meta, {color:palette.dim}]}>“{parent.preview}”</Text>
+      <Link label={label} open={links.open} named={!preview} />
+      {!!preview && <Pressable disabled={links.static} accessibilityRole="button" accessibilityLabel={'Show original message in ' + label.title}
+        onPress={links.static || !parent ? undefined : () => links.quote(parent, label.id)} testID={'thread-quote-' + label.id} style={styles.quote}>
+        <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.meta, {color:palette.dim}]}>“{preview}”</Text>
       </Pressable>}
-      {label.writable && <Pressable accessibilityRole="button" accessibilityLabel={'Reply in ' + label.title} disabled={!record?.writable}
-        onPress={() => links.reply(label.id, messageId)} testID={'thread-reply-' + label.id} style={styles.target}>
+      {(links.static ? shownReply : label.writable) && <Pressable accessibilityRole="button" accessibilityLabel={'Reply in ' + label.title} disabled={links.static || !record?.writable}
+        onPress={links.static ? undefined : () => links.reply(label.id, messageId)} testID={'thread-reply-' + label.id} style={styles.target}>
         <Svg width={18} height={18} viewBox="0 0 18 18" accessible={false}>
           <Path d="M7 4L3 8L7 12M3 8H10Q15 8 15 14" stroke={palette.dim} strokeWidth={1.8} fill="none" strokeLinecap="round" strokeLinejoin="round" />
         </Svg>

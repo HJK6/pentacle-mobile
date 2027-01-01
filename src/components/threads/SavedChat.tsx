@@ -83,7 +83,7 @@ function SavedChat({ chat, streamId, direct, header, lineColor }: { chat: Saved;
       {item.filings?.above ? <StillFilingCards cards={item.filings.above} /> : null}
       <RowTimestamp label={label} />
       <RowTimestamp label={item.notice ?? ''} />
-      <View testID="saved-words">{origin ? <ThreadOriginRow origin={origin} shownReply={item.reply}>{words}</ThreadOriginRow> : words}</View>
+      <View testID="saved-words">{origin ? <ThreadOriginRow origin={origin} shownReply={item.reply} shownQuote={item.origin?.quote}>{words}</ThreadOriginRow> : words}</View>
       {item.sent && <View style={styles.sent}><SentCaption /></View>}
       {item.note ? <Text style={[styles.note, { color: p.muted }]}>{item.note}</Text> : null}
       {item.lines ? <StillEventLines lines={item.lines} color={lineColor ?? chrome.accent} /> : null}
