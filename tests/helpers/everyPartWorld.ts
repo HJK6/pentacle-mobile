@@ -80,9 +80,9 @@ export function everyPartWorld(variant: Variant = 'question') {
     question: { question_id: 'q-' + id, producer_stream_id: LEAD.stream_id, title, response_mode: 'single_choice', allow_custom: true, state: 'open', answer: null, ...question } });
   const choices = (...labels: string[]) => labels.map(label => ({ label, value: label.toLowerCase() }));
   const asked = notification('colour', 'Which colour for the fence', { body: 'Pick one for the front.' }, { body: 'Pick one for the front.', options: choices('Red', 'Blue') });
-  // Another agent asked it. One of the lead would end the quiet recap when it is read (movedStreams, useRecapNote.ts).
-  const answered = notification('lamp', 'Which lamp for the hall', { state: 'answered', resolved_at: at(5, 30), resolution: { action_kind: 'answered', at: at(5, 30) }, answer_to_stream_id: 'hosta:helper' },
-    { producer_stream_id: 'hosta:helper', body: 'Pick a lamp.', options: choices('Brass', 'Glass'), state: 'answered', answer: { selections: ['glass'] } });
+  // The lead asked it an hour ago. It is read again on every start, and that is no sign of life of the lead.
+  const answered = notification('lamp', 'Which lamp for the hall', { state: 'answered', resolved_at: at(5, 30), resolution: { action_kind: 'answered', at: at(5, 30) } },
+    { body: 'Pick a lamp.', options: choices('Brass', 'Glass'), state: 'answered', answer: { selections: ['glass'] } });
   const openQuestions = variant === 'question' ? [asked] : [];
   /** An open question as the list and its status name it. */
   const listed = (of: typeof asked) => { const { question_id, producer_stream_id, title, options, response_mode, allow_custom } = of.question as Frame;

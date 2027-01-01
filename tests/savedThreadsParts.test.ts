@@ -56,12 +56,13 @@ async function full() {
   const parts = (id: string, name: string) => ({ lines: new Map([[id, [{ key: '7', kind: 'objective', label: 'Objective', title: 'Line of ' + name }]]]),
     filings: new Map([[id, { below: [{ items: [{ label: 'Goal', name: 'Filing of ' + name, opens: true as const }] }] }]]), notices: new Map([[id, 'Overdue']]),
     below: { question: card({ words: 'Question in ' + name }), recap: 'Recap of ' + name } });
+  app.saved.holdLanes(new Map([[a, 'Lane of the list']]));
   app.saved.holdParts('home', parts('1', 'Home'));
   app.saved.holdParts(a, parts('2', 'the lead'), chat);
   app.saved.holdParts(b, parts(JSON.stringify(['operator_message', 'A record row', 'thread:' + b]), 'the record'));
   leave();
 }
-const PARTS = ['Home', 'the lead', 'the record'].flatMap(name => ['Line of ', 'Filing of ', 'Question in ', 'Recap of '].map(part => part + name));
+const PARTS = ['Home', 'the lead', 'the record'].flatMap(name => ['Line of ', 'Filing of ', 'Question in ', 'Recap of '].map(part => part + name)).concat('Lane of the list');
 
 describe('rows of every kind', () => {
   test('a helper message, a tool row and a message that is only a photo are saved with the fields that are drawn, and no others', async () => {
@@ -316,6 +317,22 @@ describe('what the screen hands over', () => {
     await again();
     expect(app.saved.home()!.rows.flatMap(message => message.answered ?? [])).toEqual([{ from: 'hosta:lead', source: 'Hosta', header: 'Which colour? n1', kind: { kind: 'decision', subkind: 'choice' }, selected: ['Blue'] }]);
     for (const left of ['n2', 'n3', 'ghp_', 'canary']) expect(onDisk()).not.toContain(left);
+  });
+
+  test('the list keeps the lane name it showed for each thread, and none that it did not know or that holds a credential', async () => {
+    app = await open([homeSession()], [saidAtHome(1, 'Hello from Home')]);
+    await app.listed([row(a), row(b), row(c)]);
+    app.saved.holdLanes(new Map<string, string | null>([[a, 'House'], [b, null]]));
+    leave();
+    await again([homeSession()], [saidAtHome(1, 'Hello from Home')]);
+    expect([...app.saved.lanes()]).toEqual([[a, 'House'], [b, null]]);
+    // The next answer of the list keeps them until the screen names them anew. A name that it no longer knows goes.
+    await app.listed([row(a), row(b), row(c)]);
+    expect([...app.saved.lanes()]).toEqual([[a, 'House'], [b, null]]);
+    app.saved.holdLanes(new Map<string, string | null>([[b, secret]]));
+    leave();
+    expect([...app.saved.lanes()]).toEqual([]);
+    for (const left of ['ghp_', 'House']) expect(onDisk()).not.toContain(left);
   });
 
   test('the echo of an answer alone is not saved', async () => {

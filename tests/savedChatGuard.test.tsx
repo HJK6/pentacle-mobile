@@ -52,7 +52,10 @@ function seen(): string[] {
     if (Array.isArray(node)) { node.forEach(read); return; }
     if (typeof node === 'string') { if (node.trim()) out.push(node.trim()); return; }
     const { testID, runs, style } = node.props;
-    if (testID === 'unseen-words' || (StyleSheet.flatten(style) as { display?: string } | undefined)?.display === 'none') return;
+    // What is not drawn, and the page of the thread's status that lies closed behind the chat. A row that comes in
+    // also starts with no strength, and it counts.
+    const look = StyleSheet.flatten(style) as { display?: string; opacity?: number } | undefined;
+    if (testID === 'unseen-words' || look?.display === 'none' || (look?.opacity === 0 && node.props.accessibilityElementsHidden)) return;
     if (typeof testID === 'string' && MARKS.test(testID)) out.push(`[${SAME[testID] ?? testID}]`);
     if (Array.isArray(runs)) { const words = runs.map((run: { text: string }) => run.text).join('').trim(); if (words) out.push(words); return; }
     if (node.type === 'Text') { const words = (node.children ?? []).filter((child): child is string => typeof child === 'string').join('').trim(); if (words) out.push(words); }

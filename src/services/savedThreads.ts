@@ -61,7 +61,8 @@ export type SavedChat = { readonly at: number; readonly rows: readonly SavedMess
   readonly thread?: string; /** The agent and generation of a thread that is an agent's chat. */ readonly chat?: readonly [string, string] };
 type SavedRow = { readonly id: string; readonly title: string; readonly at?: string; readonly preview?: string;
   /** The lane colour the list last showed for it, so the next start shows the same one. */ readonly color?: string;
-  /** It waited for the person, which puts it first and gives it its dot. */ readonly waiting?: true };
+  /** It waited for the person, which puts it first and gives it its dot. */ readonly waiting?: true;
+  /** The lane name the list last showed for it; null is no lane. Left out while the list did not know it. */ readonly lane?: string | null };
 type SavedList = { readonly at: number; readonly filtered: boolean; readonly rows: readonly SavedRow[] };
 /** Version 1 also kept messages in a form that the chat does not show, so nothing but its list is used. Version 3 has plain messages only. */
 type Saved = { readonly v: 1 | 2 | 3 | 4; readonly scope: string; readonly protectedHome?: boolean; readonly list?: SavedList;
@@ -284,7 +285,7 @@ function decode(text: string): Saved | null {
   if (list !== undefined && !(record(list) && moment(list.at) && typeof list.filtered === 'boolean' && Array.isArray(list.rows)
     && list.rows.length <= SAVED_LIST_ROWS && list.rows.every(row => record(row) && plainId(row.id)
       && words(row.title, SAVED_LINE) && optional(row.at, 64) && optional(row.preview, SAVED_LINE) && optional(row.color, 64)
-      && (row.waiting === undefined || row.waiting === true)))) return null;
+      && (row.waiting === undefined || row.waiting === true) && (row.lane === null || optional(row.lane, SAVED_LINE))))) return null;
   const parts = attempt(() => ({ ...(home !== undefined && { home: savedChat(home, false) }), chats: (chats as unknown[]).map(chat => savedChat(chat, true)) }));
   return parts ? { ...value as Saved, ...parts } : null;
 }
@@ -766,8 +767,11 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
       const lead = threadQualifiedLead(row, ASSISTANT_STREAM_ID);
       if (lead && (sources.get(row.thread_id)?.chat || saved?.chats.some(chat => chat.thread === row.thread_id && chat.chat))) bind(row.thread_id, lead);
     }
+    // The lane names are the screen's to give (`holdLanes`). Until it does, a row keeps the one it had.
+    const lanes = new Map(saved?.list?.rows.map(row => [row.id, row.lane] as const));
     const rows = kept.rows.filter(row => !closedRow(row) && row.canonical_thread_id === row.thread_id && plainId(row.thread_id))
       .slice(0, SAVED_LIST_ROWS).map((row): SavedRow => ({ id: row.thread_id, title: plain(row.title ?? '', SAVED_LINE),
+        ...(lanes.get(row.thread_id) !== undefined && { lane: lanes.get(row.thread_id) }),
         ...(when(row.last_visible_at) && { at: when(row.last_visible_at) }),
         ...(typeof row.status_preview === 'string' && { preview: plain(row.status_preview, SAVED_LINE) }),
         ...(swatchHue(kept.swatches.get(row.thread_id)) && { color: kept.swatches.get(row.thread_id) }), ...(row.waiting === true && { waiting: true as const }) }));
@@ -934,11 +938,25 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
       for (const id of shown.keys()) if (shown.size > SAVED_THREADS + 1 && id !== 'home') shown.delete(id);
       arm();
     },
+    /**
+     * The lane name that the live list shows for each of its threads now; null is no lane. A thread that is left out
+     * has a name the list does not know, and keeps none.
+     */
+    holdLanes(names: ReadonlyMap<string, string | null>) {
+      if (!accepted() || locked || !saved?.list) return;
+      const named = (id: string) => { const name = names.get(id); return typeof name === 'string' ? name && !looksSecret(name) ? plain(name, SAVED_LINE) : undefined : name; };
+      const rows = saved.list.rows.map(({ lane: _before, ...row }): SavedRow => { const lane = named(row.id); return lane === undefined ? row : { ...row, lane }; });
+      if (rows.every((row, index) => row.lane === saved!.list!.rows[index].lane)) return;
+      show({ ...saved, list: { ...saved.list, rows } });
+      arm();
+    },
     drop,
     chat: (thread: string) => { const chat = saved?.chats.find(row => row.thread === thread); return chat && inTime(chat.at) ? chat : undefined; },
     home: () => (saved?.home && inTime(saved.home.at) ? saved.home : undefined),
     /** The titles of the saved list, for the labels of saved messages. */
     titles: () => new Map((saved?.list && inTime(saved.list.at) ? saved.list.rows : []).map(row => [row.id, row.title] as const)),
+    /** The lane names of the saved list, for its rows before the live list answers. */
+    lanes: () => new Map((saved?.list && inTime(saved.list.at) ? saved.list.rows : []).flatMap(row => row.lane !== undefined ? [[row.id, row.lane] as const] : [])),
     protectedHome: () => saved?.protectedHome,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
   };

@@ -44,6 +44,8 @@ function SavedChat({ chat, streamId, direct, header, lineColor }: { chat: Saved;
   const data = rows.map((row, index) => {
     const at = row.at ?? row.row?.timestamp;
     const minute = Math.floor(Date.parse(at ?? '') / 60000);
+    // An answered question stands between the messages with the clock of its answer, whatever minute they have.
+    if (row.answered) return { row, label: answerClock(at), key: String(index + 1) };
     const label = Number.isFinite(minute) && minute !== lastMinute ? answerClock(at) : '';
     if (Number.isFinite(minute)) lastMinute = minute;
     return { row, label, key: String(index + 1) };
