@@ -1,6 +1,6 @@
 import type { ThreadPromiseReceipt } from '../../hooks/usePromiseCheckins';
 import { ThreadMark } from './ThreadMark';
-import { ThreadMenu, type ThreadManage } from './ThreadMenu';
+import { ThreadMenu, ThreadMenuMark, type ThreadManage } from './ThreadMenu';
 import { ComposerStatusRow, ReplaceRow, ThreadAgentMenu, WaitingForAgent, type ThreadReplaceActions } from './ThreadReplace';
 import { agentName } from '../../services/threadReplace';
 import type { Delivery } from '../chat/Delivery';
@@ -73,10 +73,10 @@ export type ThreadView = {
   coveredConfirmed?: ReadonlySet<string>;
 };
 
-type Props = { /** Without this the list is settled. */ listState?: 'loading' | 'failed'; onBack?: () => void; listPosition?: ThreadListPosition; status?: ThreadStatusController; statusContext?: ThreadStatusContext; manage?: ThreadManage; replace?: ThreadReplaceActions; milestones?: ThreadMilestones; readSource?: (key: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>; waiting?: boolean; newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; delivery?: Delivery };
+type Props = { /** Without this the list is settled. */ listState?: 'loading' | 'failed'; onBack?: () => void; listPosition?: ThreadListPosition; status?: ThreadStatusController; statusContext?: ThreadStatusContext; manage?: ThreadManage; /** This reader has a menu for a thread, once the thread is confirmed. */ canManage?: boolean; replace?: ThreadReplaceActions; milestones?: ThreadMilestones; readSource?: (key: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>; waiting?: boolean; newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; delivery?: Delivery };
 
 /** The base view deliberately performs no network requests or sends. */
-export function ThreadBrowser({ listState, onBack, newThread, threads, listPosition, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents, remote, delivery, status, waiting, milestones, readSource, statusContext, manage, replace }: Props) {
+export function ThreadBrowser({ listState, onBack, newThread, threads, listPosition, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents, remote, delivery, status, waiting, milestones, readSource, statusContext, manage, canManage = !!manage, replace }: Props) {
   const { palette: p, scheme } = useActiveTheme();
   const localPosition = useMemo(createThreadListPosition, []);
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
@@ -136,7 +136,23 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
   const running = replace?.op?.state === 'running' ? replace.op.name || 'the new agent' : undefined;
   const waitingFor = useMemo(() => running === undefined ? null : { name: running,
     requests: new Set([...intents ?? [], ...remote ?? []].filter(threadTurnWorking).map(turn => turn.intent.requestId)) }, [running, intents, remote]);
-  const header = (chip: boolean) => selected && <View style={[styles.header, { borderBottomColor: p.line }]}>
+  const buttons = (chip: boolean, still: boolean) => {
+    if (!selected || !chip) return null;
+    const progress = status && <StatusChip status={status} attention={!!waiting || !!statusContext?.questions.length} open={open}
+      toggle={() => showStatus(!open)} />;
+    // The menu itself needs the confirmed thread. Its mark stands for it until then, so the header does not grow later.
+    if (still) return <View testID="saved-header-buttons" pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      style={styles.stillButtons}>{progress}{canManage && <ThreadMenuMark />}</View>;
+    return <>
+      {progress}
+      {manage && (replace
+        ? <ThreadAgentMenu key={JSON.stringify([selected.id, bound])} threadId={selected.id} from={from} replace={replace}
+            title={selected.title} manage={manage} onCover={setCovered} />
+        : <ThreadMenu key={selected.id} title={selected.title} manage={manage} onCover={setCovered} />)}
+    </>;
+  };
+  // Above saved messages the buttons are a picture: they stand where the live header has them and take no tap.
+  const header = (chip: boolean, still = false) => selected && <View style={[styles.header, { borderBottomColor: p.line }]}>
       {back}
       {mark(selected)}
       <View style={styles.headerTitle}>
@@ -147,12 +163,7 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
           {!!lifecycle && <Text style={[styles.meta, { color: p.muted, maxWidth: model ? '35%' : '100%' }]}>{model || lane ? ' · ' : ''}{lifecycle}</Text>}
         </View>
       </View>
-      {chip && status && <StatusChip status={status} attention={!!waiting || !!statusContext?.questions.length} open={open}
-        toggle={() => showStatus(!open)} />}
-      {chip && manage && (replace
-        ? <ThreadAgentMenu key={JSON.stringify([selected.id, bound])} threadId={selected.id} from={from} replace={replace}
-            title={selected.title} manage={manage} onCover={setCovered} />
-        : <ThreadMenu key={selected.id} title={selected.title} manage={manage} onCover={setCovered} />)}
+      {buttons(chip, still)}
     </View>;
   const titleHeader = header(!!status && !selected?.hideContent && !selected?.loading);
   const content = (hidden: boolean) => {
@@ -192,7 +203,7 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
     </ThreadQuestions.Provider> : conversation(titleHeader)}</WaitingForAgent.Provider></ComposerStatusRow.Provider></QuietRecap.Provider>;
   };
   if (selected) return <SavedCover key={selected.id} thread={selected.id} chat={selected.chat} loading={selected.loading}
-    off={selected.unavailable} header={header(false)}>{content}</SavedCover>;
+    off={selected.unavailable} header={header(!!status && !selected.hideContent, true)}>{content}</SavedCover>;
 
   return <ThreadList threads={threads} state={listState} position={listPosition ?? localPosition} back={onBack && back} newThread={newThread}
     onSelect={select} color={color} mark={mark} />;
@@ -222,6 +233,8 @@ function StatusChip({ status, attention, open, toggle }: {
 const styles = StyleSheet.create({
   screen: { flex: 1 }, header: { minHeight: 56, paddingHorizontal: 14, paddingBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 1 }, headerTitle: { flex: 1, minWidth: 0 }, title: { fontFamily: Fonts.rajdhani.bold, fontSize: 17, lineHeight: 20 }, meta: { minHeight: 16, fontFamily: Fonts.rajdhani.medium, fontSize: 13, lineHeight: 16 }, mark: { width: 36, height: 36, justifyContent: 'center', alignItems: 'center', borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, back: { width: 40, height: 40, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
   metaRow: { flexDirection: 'row', minHeight: 16 },
+  // The gap of the header between its buttons.
+  stillButtons: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   rowMark: { width: 30, height: 30 },
   chipTarget: { width: 44, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
   chip: { width: 36, height: 36, borderWidth: 1, justifyContent: 'center', alignItems: 'center' },

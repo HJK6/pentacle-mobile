@@ -135,8 +135,10 @@ test('a delivered message of the person is never marked Queued, and the saved co
   const view = savedView();
   expect(view.getAllByTestId('own-bubble').length).toBe(1);
   expect(view.getByTestId('thread-named-answer-' + TRAIL)).toBeTruthy();
-  expect(view.getByText('Trail notes')).toBeTruthy();
-  expect(view.queryByRole('button', { name: 'Open Trail notes' })).toBeNull();
+  expect(within(view.getByTestId('thread-named-answer-' + TRAIL)).getByText('Trail notes')).toBeTruthy();
+  // The label of a saved message opens nothing. The thread itself is one tap away in the strip above, as in the live chat.
+  for (const message of view.getAllByTestId('saved-message')) expect(within(message).queryByRole('button', { name: 'Open Trail notes' })).toBeNull();
+  expect(within(view.getByTestId('latest-threads')).getByRole('button', { name: 'Open Trail notes' })).toBeTruthy();
   // The clock stands over a row only where the minute changes, as in the live chat (which draws its own clock behind the copy).
   expect(view.queryAllByText(/^\d\d:\d\d (AM|PM)$/).length).toBe(1);
   // The live chat takes over without the mark.

@@ -931,7 +931,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     pages: selected?.threadId === thread.id ? selected.pages : undefined,
     coveredConfirmed: selected?.threadId === thread.id ? selected.coveredConfirmed : undefined,
   }; });
-  return <ThreadBrowser listState={listFailed ? 'failed' : listPending ? 'loading' : undefined} onBack={onBack} listPosition={listPosition} status={reader.status && selected ? { ...status, messagesReadyAt: selected.messagesReadyAt } : undefined} milestones={milestones} statusContext={context} manage={manage} replace={replace}
+  return <ThreadBrowser listState={listFailed ? 'failed' : listPending ? 'loading' : undefined} onBack={onBack} listPosition={listPosition} status={reader.status && selected ? { ...status, messagesReadyAt: selected.messagesReadyAt } : undefined} milestones={milestones} statusContext={context} manage={manage} canManage={!!reader.manage} replace={replace}
     readSource={authorized && reader.anchor && selected ? async source => {
       const version = epoch.current;
       try {

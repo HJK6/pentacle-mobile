@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Pressable, StyleSheet } from 'react-native';
+import { Alert, Pressable, StyleSheet, View } from 'react-native';
 import { useActiveTheme } from '../../../constants/themes';
 import { threadManageMessage } from '../../services/threadManage';
 import ChatActionSheet from '../ChatActionSheet';
@@ -18,6 +18,13 @@ function useCover(covered: boolean, onCover: (covered: boolean) => void) {
 }
 
 export type ThreadMenuProps = { title: string; manage: ThreadManage; onCover: (covered: boolean) => void };
+
+const DOTS = 'M12 5h.01M12 12h.01M12 19h.01';
+/** The menu button as a picture, for the header above saved messages: the same mark in the same place, and nothing to press. */
+export function ThreadMenuMark() {
+  const { palette: p } = useActiveTheme();
+  return <View testID="thread-menu-mark" style={styles.target}><Icon d={DOTS} size={22} color={p.dim} width={3} /></View>;
+}
 
 /** One cover spans the sheet and the dialog it opens. */
 export function ThreadMenu({ title, manage, onCover, change }: ThreadMenuProps & {
@@ -50,7 +57,7 @@ export function ThreadMenu({ title, manage, onCover, change }: ThreadMenuProps &
     <Pressable testID="thread-menu-button" accessibilityRole="button" accessibilityLabel="Thread options" disabled={busy}
       accessibilityState={{ disabled: busy, expanded: menu }} hitSlop={{ left: 4, right: 10 }} onPress={() => setMenu(true)}
       style={[styles.target, busy && styles.off]}>
-      <Icon d="M12 5h.01M12 12h.01M12 19h.01" size={22} color={p.dim} width={3} />
+      <Icon d={DOTS} size={22} color={p.dim} width={3} />
     </Pressable>
     <ChatActionSheet visible={menu} subject="thread" onClose={() => setMenu(false)}
       changeAgent={change && { disabled: change.disabled, onPress: () => { setMenu(false); change.start(); } }}

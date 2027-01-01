@@ -9,7 +9,7 @@ import { selectStreamEventsLoadState, usePentacleStreamSelectorWhen } from '../.
 import { confirmedRow, savedThreads, useSavedChat, type SavedChat as Saved, type SavedMessage } from '../../services/savedThreads';
 import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
 import Starfield from '../Starfield';
-import { answerClock, AssistantWords, EMPTY_COMPOSER_HEIGHT, hostChrome, movesSideways, SavedOwnRow, OwnWords, RowTimestamp, SentCaption, transcriptSpacing } from '../chat/Chat';
+import { answerClock, AssistantWords, EMPTY_COMPOSER_HEIGHT, hostChrome, movesSideways, SavedOwnRow, OwnWords, RowTimestamp, SentCaption, StillComposer, transcriptSpacing } from '../chat/Chat';
 import { OriginContext, ThreadOriginRow, type ThreadLabel } from '../chat/ThreadOriginRow';
 import { MessageTextStill } from '../MessageSelectableText';
 import { plainInlineMarkdown } from '../../utils/plainInlineMarkdown';
@@ -22,8 +22,9 @@ function spokenWords(text: string) {
 
 type Row = SavedMessage & { note?: string };
 
+const nothing = () => undefined;
 /** Saved messages, drawn as in the live chat. Nothing can be sent, opened or answered from here: a finger only moves code and tables sideways. */
-function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string; header: React.ReactNode }) {
+function SavedChat({ chat, streamId, direct, header }: { chat: Saved; streamId?: string; /** The chat of one agent, whose draft stands under its stream. */ direct: boolean; header: React.ReactNode }) {
   const { palette: p, scheme } = useActiveTheme();
   const zone = useChatTimeZone();
   // What the person wrote since stands below the saved messages until the live chat shows it.
@@ -51,7 +52,6 @@ function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string;
     }
     const marks = threadMarks([...titles.keys()]);
     for (const [id, title] of titles) if (title) labelled.set(id, { id, title, mark: marks.get(id)!, color: p.muted, writable: false });
-    const nothing = () => undefined;
     return { static: true, labels: labelled, open: nothing, quote: nothing, reply: nothing };
   }, [rows, p.muted]);
   const renderItem = ({ item: { row: item, label, key } }: { item: { row: Row; label: string; key: string } }) => {
@@ -78,6 +78,8 @@ function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string;
     <OriginContext.Provider value={links}>
       <FlatList inverted data={data} extraData={`${zone}:${scheme}`} keyExtractor={entry => entry.key} renderItem={renderItem} contentContainerStyle={styles.list} />
     </OriginContext.Provider>
+    {/* The text field of the live chat, so it is there with the first message and the live one takes its place without a change. */}
+    <StillComposer streamId={direct ? streamId : undefined} chrome={chrome} />
   </View>;
 }
 
@@ -119,7 +121,7 @@ export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading =
   return <View style={styles.fill}>
     <View style={styles.fill} pointerEvents={covered ? 'none' : 'auto'} accessibilityElementsHidden={covered}
       importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>{children(covered)}</View>
-    {covered ? <SavedChat chat={saved} streamId={streamId} header={header} /> : null}
+    {covered ? <SavedChat chat={saved} streamId={streamId} direct={thread === 'home'} header={header} /> : null}
   </View>;
 }
 
