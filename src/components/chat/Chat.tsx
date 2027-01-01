@@ -4807,6 +4807,11 @@ function renderAssistantCard(
   );
 }
 
+function sameAttachments(before?: ChatAttachment[], after?: ChatAttachment[]): boolean {
+  return !!after?.length && before?.length === after.length &&
+    after.every(({ key, mime }, index) => !!key && key === before[index]?.key && mime === before[index]?.mime);
+}
+
 function TranscriptRowWithFetchedAttachments({
   item,
   ...props
@@ -4817,24 +4822,30 @@ function TranscriptRowWithFetchedAttachments({
   );
   const [fetchedAttachments, setFetchedAttachments] = useState<RenderAttachment[] | undefined>(localAttachments);
   const [retryFromBlob, setRetryFromBlob] = useState(false);
+  const shownFor = useRef(item.attachments);
 
   useEffect(() => { setRetryFromBlob(false); }, [item.attachments]);
 
   useEffect(() => {
     let cancelled = false;
+    // Every reread of a chat brings its rows anew. What is drawn for the same attachments stays
+    // until their sources are looked up again.
+    const same = sameAttachments(shownFor.current, item.attachments);
+    shownFor.current = item.attachments;
+    const fallBack = () => setFetchedAttachments(current => (same && current) || localAttachments);
     if (!item.attachments?.length) {
       setFetchedAttachments(localAttachments);
       return () => {
         cancelled = true;
       };
     }
-    setFetchedAttachments(localAttachments);
+    fallBack();
     fetchRenderAttachments(item.attachments, { ignoreLocalUri: retryFromBlob })
       .then((next) => {
         if (!cancelled) setFetchedAttachments(next);
       })
       .catch(() => {
-        if (!cancelled) setFetchedAttachments(localAttachments);
+        if (!cancelled) fallBack();
       });
     return () => {
       cancelled = true;
