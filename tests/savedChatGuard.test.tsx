@@ -214,3 +214,24 @@ test('the closed card of an answered question stays when the connection ends bef
   await settle();
   expect(change(before, seen())?.went ?? []).toEqual([]);
 });
+
+// Reading 128486, point 2. An answered card stands at its time, and one from before the oldest loaded row waits for
+// the rows of its time. The picture is saved as the chat stood, so the read of the answers brings no card and takes none.
+test.each([
+  ['among the rows', false],
+  ['from before the oldest row, with older rows not loaded', true],
+] as const)('the closed card of an answered question %s neither comes nor leaves when the answers are read', async (_name, before) => {
+  const world = everyPartWorld('question');
+  const [answered] = world.notifications.answered;
+  if (before) {
+    world.more = true;
+    const early = new Date(Date.parse(world.events.home[0].timestamp as string) - 3_600_000).toISOString();
+    Object.assign(answered, { resolved_at: early, resolution: { ...answered.resolution, at: early } });
+  }
+  await firstRun(world, ['home']);
+  const opened = await opening(world, 'home', [], true);
+  app = opened.app;
+  const cards = (look: readonly string[]) => look.filter(words => words === answered.title).length;
+  expect([cards(opened.first), cards(opened.last)]).toEqual(before ? [0, 0] : [1, 1]);
+  expect(opened.changes).toEqual([]);
+});

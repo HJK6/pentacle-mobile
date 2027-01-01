@@ -137,6 +137,8 @@ export function everyPartWorld(variant: Variant = 'question') {
     questions: openQuestions.map(listed),
     /** The open ones come with the greeting, the answered one is read. */
     notifications: { open: openQuestions, answered: [answered] },
+    /** Whether the service says that a chat has rows older than those it gave. */
+    more: false as boolean,
     checkins: (id: string) => id === A ? [{ publication_key: PROMISE, due_at: at(30), overdue: true }] : [],
     /** For each chat the ids of its live rows, as in the test id `transcript-row-<id>`, and words that a reader finds for each of its parts. */
     parts: {
@@ -181,7 +183,7 @@ export function nameOf(frame: Frame): AnswerName | undefined {
 function replyTo(world: World, frame: Frame): object {
   const ok = { type: frame.type + '.ok', request_id: frame.request_id };
   switch (frame.type) {
-    case 'request_stream_events': return { ...ok, stream_id: frame.stream_id, session_generation: frame.session_generation, complete: true,
+    case 'request_stream_events': return { ...ok, stream_id: frame.stream_id, session_generation: frame.session_generation, complete: true, ...(world.more && { has_more: true }),
       events: frame.stream_id === home ? world.events.home : frame.stream_id === LEAD.stream_id ? world.events.lead : [] };
     case 'thread_ledger.thread.list': return { ...ok, threads: world.list.map(item => ({ ...wire.list.threads[0], ...item })) };
     case 'thread_ledger.thread.show': return { ...world.show(frame.thread_id), ...ok };
