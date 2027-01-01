@@ -13,10 +13,20 @@ export const SAVED_ITEM_FIELDS = ['id', 'timestamp', 'timestampLabel', 'label', 
   'eventCase', 'displayRule', 'disclosure', 'threadOrigin', 'summary', 'laneUpdate', 'dashboardLink', 'attachments', 'voice'] as const;
 export type SavedItem = Pick<PentacleTranscriptItem, typeof SAVED_ITEM_FIELDS[number]>;
 
-/** A line under a message, as the thread's status gave it: its kind and the words the chat showed. */
-export type SavedLine = { readonly kind: string; readonly words: string; /** What the line is keyed by in its row. */ readonly key: string };
-/** A filing card above or below a message: the words on it. Nothing opens from it. */
-export type SavedFiling = { readonly title: string; readonly detail?: string };
+/**
+ * A line under a message, as the thread's status gave it: the mark of its kind and the words the chat showed.
+ * `met` is the state of a check, `inactive` a decision that no longer holds.
+ */
+export type SavedLine = { /** What the line is keyed by in its row. */ readonly key: string; readonly kind: string; readonly label: string;
+  readonly title?: string; readonly aside?: string; readonly met?: true; readonly inactive?: true };
+/** A filing card above or below a message: one mark and a line for each thing it saved. Nothing opens from it. */
+export type SavedFiling = { readonly items: readonly { readonly label: string; readonly name: string; /** The live line has an arrow. */ readonly opens?: true }[] };
+/**
+ * An answered question as its card shows it closed: who asked, what, and the answer that was sent.
+ * Never a secret answer: such a card is not kept.
+ */
+export type SavedAnswered = { readonly source: string; readonly header: string; readonly kind?: { readonly kind: string; readonly subkind?: string };
+  readonly words?: string; readonly selected: readonly string[]; readonly text?: string; readonly note?: string };
 
 /** What a saved message carries besides its own words. */
 export type SavedRowParts = {
@@ -26,6 +36,8 @@ export type SavedRowParts = {
   readonly filings?: { readonly above?: readonly SavedFiling[]; readonly below?: readonly SavedFiling[] };
   /** The note above a message, as the overdue one. */
   readonly notice?: string;
+  /** The row is the closed card of an answered question. */
+  readonly answered?: SavedAnswered;
 };
 
 /**
