@@ -276,6 +276,15 @@ test('the times, the frames and the line below a summary stand where the live ch
   expect(screen.queryAllByRole('button', { name: /Show/ })).toEqual([]);
 });
 
+test('the newest saved message keeps the room of the empty block and the empty text field that the live chat has below it', async () => {
+  app = await open([homeSession()], [saidAtHome(1, 'One.')]);
+  expect(await openHome()).toHaveLength(1);
+  const { EMPTY_COMPOSER_HEIGHT, transcriptSpacing } = chat();
+  const list = screen.UNSAFE_root.findAll(({ props }) => props.inverted && props.contentContainerStyle)[0].props;
+  expect(list.ListHeaderComponent).toBeUndefined();
+  expect((StyleSheet.flatten(list.contentContainerStyle) as { paddingTop: number }).paddingTop).toBe(transcriptSpacing.paddingTop + transcriptSpacing.gap + EMPTY_COMPOSER_HEIGHT);
+});
+
 test.each(KINDS)('a thread entry shown as %s looks the same from the saved file and live', async kind => {
   const { threadEntryPresentation } = require('../src/services/threadLedger') as typeof import('../src/services/threadLedger');
   const pages = pagesOf(kind);

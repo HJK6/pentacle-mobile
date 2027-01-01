@@ -125,8 +125,8 @@ export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading =
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  // As the live list lays out its rows. The text field comes with the live chat: its place is kept, so the messages stay where they are.
-  list: { ...transcriptSpacing, paddingTop: transcriptSpacing.paddingTop + EMPTY_COMPOSER_HEIGHT, paddingBottom: 10 },
+  // As the live list lays out its rows. The text field and the block below the newest message come with the live chat: their place is kept, so the messages stay where they are.
+  list: { ...transcriptSpacing, paddingTop: transcriptSpacing.paddingTop + transcriptSpacing.gap + EMPTY_COMPOSER_HEIGHT, paddingBottom: 10 },
   row: { alignSelf: 'stretch' },
   words: { gap: 6 },
   sent: { alignItems: 'flex-end' },
