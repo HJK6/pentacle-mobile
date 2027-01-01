@@ -1155,7 +1155,7 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
         entries.push({...take, text:ledger || row.text.trim() ? row.text : take.text, attachments:row.attachments ?? take.attachments,
           // What limits a summary on the row it replaces still limits it here.
           ...(row.summary && {summary:row.summary}), ...((row as ThreadRow).notice && {notice:(row as ThreadRow).notice}),
-          ...(row.threadRequestId && {timestamp:row.timestamp, localIntent:row.localIntent, ledgerKey:row.ledgerKey,
+          ...(row.threadRequestId && {timestamp:row.timestamp, tappedAt:(row as ThreadRow).tappedAt, localIntent:row.localIntent, ledgerKey:row.ledgerKey,
             threadSourcePointer:row.threadSourcePointer, sourceKey:row.sourceKey})});
         continue;
       }

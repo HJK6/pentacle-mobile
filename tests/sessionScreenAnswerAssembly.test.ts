@@ -509,3 +509,14 @@ test('an accepted send of a thread keeps the clock above it until its entry arri
   // Only the clock. The phone's time never sorts a row that the service has accepted.
   expect(row('saved').timestamp).toBeUndefined();
 });
+
+test('an accepted voice message of a thread keeps the clock above it until its entry arrives', () => {
+  const createdAt = Date.parse('2026-12-29T09:00:00Z');
+  const take = { recordingId: '123e4567-e89b-42d3-a456-426614174000', createdAt, durationS: 3, status: 'sending', streamId: 'x',
+    manifest: { threadDestination: { threadId: 'thread' } } };
+  const send = (state?: string) => ({ kind: 'thread_intent', transportStarted: true, state, createdAt,
+    intent: { threadId: 'thread', requestId: 'thread-voice-' + take.recordingId, protocol: 'composite_v2', input: 'spoken', voice: { duration_s: 3 } } });
+  const shown = (state: string) => assembleChatRows({ takes: [take], ledger: { messages: [], intents: [send(state)] } } as never)
+    .map(row => [row.id, row.timestamp, row.timestampLabel]);
+  expect(shown('saved')).toEqual([[expect.stringContaining(take.recordingId), undefined, answerClock('2026-12-29T09:00:00Z')]]);
+});
