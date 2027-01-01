@@ -20,7 +20,7 @@ and shows the default name. Setup is in the README's
 
 - **Header.** The assistant's icon and name, a working/idle status
   ring, the open lane count (**N LANES**) and, when any lane is blocked,
-  **N Blocked**. Tapping the icon, name or lane count opens the
+  **N BLOCKED**. Tapping the icon, name or lane count opens the
   [work lanes list](#work-lanes). Right: the voice mic and the **?** Questions
   button. Its badge counts pending questions from every chat, including the
   assistant.
@@ -29,7 +29,8 @@ and shows the default name. Setup is in the README's
   card with its kind (**LANE STARTED**, **LANE Blocked**, **LANE UNBlocked**,
   **DECISION**, **MILESTONE**, **LANE COMPLETED**), the lane title and a one-line
   summary.
-- **Threads.** Open the Threads tab to browse threads or start a new one.
+- **Threads.** Under the header the assistant tab lists your open threads. Tap one to open it.
+  Open the Threads tab to browse threads or start a new one.
   Agent chat links and the Questions deck's See chat action open individual chats.
 
 <p>

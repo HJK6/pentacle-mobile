@@ -1,8 +1,8 @@
 # iPhone alarms
 
-On iOS 26 or later, open **Personal → Alarms**. Choose a nap in minutes, the next occurrence of a local time, or the same local time every day. Enter clock times using four digits, for example 0730 for 7:30 AM or 1930 for 7:30 PM. Tap **Set alarm** and allow alarms on the first use. A nap starts after permission is granted.
+On iOS 26 or later, open **Settings** and tap **Alarms**. Choose **Nap** (minutes), **Once** (the next occurrence of a local time) or **Daily** (the same local time every day). Enter clock times using four digits, for example 0730 for 7:30 AM or 1930 for 7:30 PM. Tap **Set alarm** and allow alarms on the first use. A nap starts after permission is granted.
 
-Check the scheduled time in **Pentacle alarms** before relying on it. This list comes from AlarmKit on this phone. Use **Cancel** on a single row to remove that alarm, including future repeats. A repeated request for the same pending wake time and recurrence reuses it. Separate taps to set naps start separate naps.
+Check the scheduled time in the list under **Alarms** before relying on it. This list comes from AlarmKit on this phone. Use **Cancel** on a single row to remove that alarm, including future repeats. A repeated request for the same pending wake time and recurrence reuses it. Separate taps to set naps start separate naps.
 
 iOS delivers the alarm locally through Focus and Silent mode. It needs no connection once scheduled. Leave the phone powered on and check alarm volume. Pentacle has no access to the Clock app’s alarm list. If access is off, open Settings from Alarms. A missing module or older OS requires an updated native build or iOS. There is no push notification fallback.
 

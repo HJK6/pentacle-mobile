@@ -5,9 +5,9 @@ pentacle.config.example.ts to pentacle.config.local.ts. Set a reachable
 daemon websocket URL and your own app identifiers there. Never commit that file.
 
 Run npm run test:unit and npm run validate before building. On macOS with
-Xcode installed, run npx expo prebuild -p ios --clean, then npm run ios
-to build and launch a simulator. Prebuild regenerates the native project;
-keep intentional native changes in config plugins before using --clean.
+Xcode installed, run npx expo prebuild --platform ios, then npm run ios
+to build and launch a simulator. Add --clean only to regenerate an existing
+native project; keep intentional native changes in config plugins first.
 
 For an iPhone, set your own bundle identifier and signing team in Xcode, enable
 Developer Mode on the paired device, then run
@@ -373,7 +373,7 @@ the list. Each entered image starts at contain-fit.
 Share opens the native image sheet for the original delivered/sent JPEG or PNG
 file, including Save Image, Copy and system-provided destinations. Files are
 not recompressed or cropped to the zoomed view. The iOS add-only purpose
-string is `Save images to your photo library.`; this native configuration change
+string is `Save images and recorded videos to your photo library.`; this native configuration change
 uses the full native release-validation tier above. Physical Messages draft
 verification does not authorize sending a message.
 
