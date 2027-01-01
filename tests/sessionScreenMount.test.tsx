@@ -663,6 +663,41 @@ test('history-recovery case: a summary that advances past the newest stored even
   });
 });
 
+test.each([
+  // The summary counts an event the phone never gets as a row.
+  ['answered without a newer event, waits longer each time', true, 4, 6],
+  ['that fails, comes again at the usual pace', false, 15, 20],
+] as const)('history-recovery case: a refetch %s', async (_name, answers, least, most) => {
+  const SessionScreen = require('../app/pentacle/session/[streamId]').default;
+  const rendered = render(<SessionScreen />);
+  await flushPendingWork();
+  (requestStreamEvents as jest.Mock).mockClear();
+  if (!answers) (requestStreamEvents as jest.Mock).mockRejectedValue(new Error('request timed out'));
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const summary = (last_event_at: string) => {
+    mockState = { ...mockState, sessions: [{ ...mockState.sessions[0], last_event_at }] };
+    rendered.rerender(<SessionScreen />);
+  };
+  const seconds = async (count: number) => {
+    for (let second = 0; second < count; second += 1) {
+      await act(async () => { jest.advanceTimersByTime(1000); await Promise.resolve(); });
+    }
+  };
+  summary('2026-05-08T00:05:00Z');
+  await seconds(80);
+  const reads = (requestStreamEvents as jest.Mock).mock.calls.length;
+  expect(reads).toBeGreaterThanOrEqual(least);
+  expect(reads).toBeLessThanOrEqual(most);
+
+  // A newer event in hand starts at the usual pace again.
+  mockState = { ...mockState, events: [...mockState.events, { ...mockState.events[0], daemon_seq: 9, timestamp: '2026-05-08T00:05:00Z', text: 'newer' }] };
+  summary('2026-05-08T00:06:00Z');
+  (requestStreamEvents as jest.Mock).mockClear();
+  await seconds(10);
+  expect((requestStreamEvents as jest.Mock).mock.calls.length).toBeGreaterThanOrEqual(2);
+  warn.mockRestore();
+});
+
 test('history-recovery case: freshness refetch still runs while mount history is in flight', async () => {
   const SessionScreen = require('../app/pentacle/session/[streamId]').default;
   let resolveMountFetch: ((events: unknown[]) => void) | null = null;

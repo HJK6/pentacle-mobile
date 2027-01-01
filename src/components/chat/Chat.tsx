@@ -1361,6 +1361,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recoveryLastDispatchRef = useRef(0);
   const recoveryFetchStreamsRef = useRef<Set<string>>(new Set());
+  // Recovery reads answered since the newest event held last changed. Each next one waits longer.
+  const recoveryAnsweredRef = useRef({ have: '', count: 0 });
   // B1: latest busy-turn state for the (closure-captured) send handler — a send is
   // queued vs. dispatched based on the turn state at the moment of the tap.
   const isWorkingRef = useRef(false);
@@ -2895,6 +2897,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       recoveryTimerRef.current = null;
     }
     recoveryLastDispatchRef.current = 0;
+    recoveryAnsweredRef.current = { have: '', count: 0 };
     recoveryFetchStreamsRef.current.clear();
     setLoadingRunningLong(false);
   }, [streamId]);
@@ -3079,6 +3082,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       recoveryTimerRef.current = null;
     }
     recoveryLastDispatchRef.current = 0;
+    recoveryAnsweredRef.current = { have: '', count: 0 };
   }, [connectionSlice.connected]);
 
   // FEAT-LOAD-RECOVERY: when the resilient session summary (`last_event_at`) has
@@ -3086,11 +3090,16 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   // dropped on the lossy link. Refetch this stream's recent history to backfill
   // it. Debounced + min-interval cooled down, and re-armed via `recoveryTick`
   // after each attempt so it keeps trying (without storming) until we catch up.
+  // The summary also counts events the phone never gets as rows, and no read can
+  // catch up with those: every answer without a newer event doubles the wait.
   // While the chat is behind, the stream service reads it.
   useEffect(() => {
     if (!streamId || !isFocused || !connectionSlice.connected || chatBehind) return;
     const RECOVERY_DEBOUNCE_MS = 800;
-    const RECOVERY_MIN_INTERVAL_MS = 4000;
+    const have = detail?.latestEventAt ?? '';
+    if (recoveryAnsweredRef.current.have !== have) recoveryAnsweredRef.current = { have, count: 0 };
+    const answered = recoveryAnsweredRef.current;
+    const RECOVERY_MIN_INTERVAL_MS = Math.min(4000 * 2 ** answered.count, 60_000);
     const summaryAtMs = session?.last_event_at ? Date.parse(session.last_event_at) : NaN;
     if (!Number.isFinite(summaryAtMs)) return;
     const haveAtMs = detail?.latestEventAt ? Date.parse(detail.latestEventAt) : NaN;
@@ -3127,6 +3136,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         entrySource: openEntrySourceRef.current,
       })
         .then(() => {
+          answered.count += 1;
           invalidateSessionDetailCache(streamId);
         })
         .catch((err) => {
