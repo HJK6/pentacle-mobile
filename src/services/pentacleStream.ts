@@ -12030,6 +12030,8 @@ export function reconnectPentacleStream(
     connected: false,
     connecting: true,
     hasHydrated: false,
+    // What was wrong with the earlier sign-in or address says nothing about this one.
+    lastError: crossesAccountBoundary ? undefined : state.lastError,
     ...(crossesAccountBoundary && state.homeProfile ? { homeProfile: undefined, notifications: [], messageSummaries: undefined } : {}),
     drafts: crossesAccountBoundary ? {} : state.drafts,
     sessions: crossesAccountBoundary ? [] : state.sessions,
