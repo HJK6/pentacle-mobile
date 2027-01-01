@@ -1822,3 +1822,139 @@ describe('the strip behind the arrow button', () => {
     expect(screen.queryByTestId('new-messages-strip')).toBeNull();
   });
 });
+
+// A working agent's chat: most rows are tool rows that the phone folds away, so a page of 48 rows holds only a few
+// messages. The reader of such a thread stood at an answered question card that was drawn above the oldest row
+// loaded, took it for the start, and got five messages for a pull.
+describe('reading back in a long chat of a working agent', () => {
+  const NOW = Date.parse('2026-07-23T12:00:00.000Z');
+  const KINDS = ['THINKING', 'TOOL_USE', 'TOOL_RESULT', 'TOOL_USE', 'TOOL_RESULT', 'THINKING', 'SYSTEM', 'TOOL_USE',
+    'TOOL_RESULT', 'THINKING', 'TOOL_USE', 'TOOL_RESULT', 'SYSTEM', 'ASSIST_TEXT', 'TOOL_USE', 'TOOL_RESULT', 'THINKING',
+    'TOOL_USE', 'TOOL_RESULT', 'TELL'];
+  // Rows over a day, the last 400 within the final hour.
+  const chat = (length: number) => Array.from({ length }, (_, i) => {
+    const fromEnd = length - 1 - i;
+    const at = fromEnd < 400 ? NOW - fromEnd * 9000 : NOW - 3600_000 - (fromEnd - 400) * 77_000;
+    return { ...event(1000 + i, 'apple ' + (1000 + i), i ? KINDS[i % KINDS.length] : 'USER'), timestamp: new Date(at).toISOString() };
+  });
+  let rows = chat(1428);
+  beforeEach(() => { rows = chat(1428); });
+  // The service as it answers history: eight rows a frame, newest first, then an empty closing frame.
+  let answered = 0;
+  const serve = (socket: MockWebSocket) => {
+    const frames = socket.sent.map((raw) => JSON.parse(raw));
+    for (; answered < frames.length; answered++) {
+      const frame = frames[answered];
+      if (frame.type === 'ping') continue;
+      if (frame.type !== 'request_stream_events') {
+        if (frame.request_id) socket.message({ type: frame.type + '.error', request_id: frame.request_id, error: 'not in this scene' });
+        continue;
+      }
+      const base = { stream_id: STREAM_ID, request_id: frame.request_id };
+      const pool = typeof frame.before_daemon_seq === 'number' ? rows.filter((row) => row.daemon_seq < frame.before_daemon_seq) : rows;
+      const chosen = pool.slice(Math.max(0, pool.length - Math.min(Number(frame.limit ?? 500), 500)));
+      for (let end = chosen.length; end > 0; end -= 8) {
+        socket.message({ type: 'request_stream_events.chunk', ...base, events: chosen.slice(Math.max(0, end - 8), end), complete: false });
+      }
+      socket.message({ type: 'request_stream_events.ok', ...base, events: [], complete: true });
+    }
+  };
+  const turn = async (socket: MockWebSocket, ms = 2000) => {
+    for (let passed = 0; passed <= ms; passed += 100) {
+      await act(async () => { serve(socket); });
+      await act(async () => { jest.advanceTimersByTime(100); });
+    }
+    await flush();
+  };
+  const geometry = (y: number) => ({ nativeEvent: { contentOffset: { y }, contentSize: { height: 2400 }, layoutMeasurement: { height: 600 } } });
+  const pull = async (socket: MockWebSocket) => {
+    await act(async () => { lastFlatListProps.onScrollBeginDrag({ nativeEvent: { contentOffset: { y: 1100 } } }); });
+    await act(async () => { lastFlatListProps.onScroll(geometry(1400)); });
+    await act(async () => { lastFlatListProps.onScroll(geometry(1700)); });
+    await act(async () => { lastFlatListProps.onScrollEndDrag({ nativeEvent: { contentOffset: { y: 1700 } } }); });
+    await turn(socket);
+  };
+  const drawn = () => lastFlatListProps.data.length as number;
+  const olderReads = (socket: MockWebSocket) => socket.sent.map((raw) => JSON.parse(raw))
+    .filter((frame) => frame.type === 'request_stream_events' && typeof frame.before_daemon_seq === 'number').length;
+  const oldestHeld = () => Math.min(...require('../src/services/pentacleStream').getPentacleStreamState().events
+    .filter((row: PentacleEvent) => row.stream_id === STREAM_ID).map((row: PentacleEvent) => row.daemon_seq));
+  // The question was answered 70 minutes ago: about 110 rows below the 300 that the phone reads on opening.
+  const answeredAt = new Date(NOW - 70 * 60_000).toISOString();
+  const card = {
+    notification_id: 'orchard-notification', producer: 'agent_question.v1', severity: 'info', title: 'Orchard on TV',
+    body: 'Which theme?', dedup_key: 'orchard-notification', state: 'answered', created_at: answeredAt, updated_at: answeredAt,
+    expires_at: new Date(NOW + 3600_000).toISOString(), resolved_at: answeredAt,
+    resolution: { at: answeredAt, action_kind: 'answered' }, actions: [], ttl_seconds: 3600,
+    question: {
+      question_id: 'orchard-question', producer_stream_id: STREAM_ID, response_mode: 'single_choice', state: 'answered',
+      header: 'Orchard on TV', title: 'Orchard on TV', question: 'Which theme?',
+      options: [{ label: 'Both themes', value: 'both' }, { label: 'Castle only', value: 'castle' }],
+      answer: { selected: [1], text: 'Keep both apples' },
+    },
+  };
+  async function open(held = true) {
+    answered = 0;
+    render(<SessionScreen />);
+    act(() => { jest.advanceTimersByTime(0); });
+    const socket = latestSocket();
+    await act(async () => {
+      socket.open();
+      socket.message({ type: 'snapshot', sessions: [session({ last_event_at: new Date(NOW).toISOString() })], events: [] });
+      socket.message({ type: 'notification', notification: card });
+    });
+    await turn(socket, 3000);
+    // Everything the phone holds is brought into the list before the service is asked.
+    for (let button; held && (button = screen.queryByLabelText(/Load \d+ earlier messages/));) {
+      fireEvent.press(button);
+      await turn(socket, 500);
+    }
+    expect(olderReads(socket)).toBe(0);
+    return socket;
+  }
+
+  test('an answered question card is drawn only once the rows of its time are loaded', async () => {
+    // Not above the first rows shown either, while rows that the phone holds are still folded away.
+    const socket = await open(false);
+    expect(screen.queryByText('Orchard on TV')).toBeNull();
+    for (let button; (button = screen.queryByLabelText(/Load \d+ earlier messages/));) {
+      fireEvent.press(button);
+      await turn(socket, 500);
+    }
+    const cardTime = Date.parse(answeredAt);
+    const loadedBack = () => Date.parse(rows.find((row) => row.daemon_seq === oldestHeld())!.timestamp);
+    expect(loadedBack()).toBeGreaterThan(cardTime);
+    expect(screen.queryByText('Orchard on TV')).toBeNull();
+    for (let pulls = 0; pulls < 12 && loadedBack() > cardTime; pulls++) await pull(socket);
+    expect(loadedBack()).toBeLessThanOrEqual(cardTime);
+    expect(screen.getByText('Orchard on TV')).toBeTruthy();
+  }, 120_000);
+
+  test('a card from before the first row of a chat is drawn once all of the chat is there', async () => {
+    rows = chat(60).map((row) => ({ ...row, timestamp: new Date(Date.parse(row.timestamp) + 69 * 60_000 + 1).toISOString() }));
+    expect(Date.parse(rows[0].timestamp)).toBeGreaterThan(Date.parse(answeredAt));
+    const socket = await open();
+    expect(olderReads(socket)).toBe(0);
+    expect(screen.getByText('Orchard on TV')).toBeTruthy();
+  }, 120_000);
+
+  test('one pull brings at least a screenful of messages, with at most six reads', async () => {
+    const socket = await open();
+    const before = drawn();
+    await pull(socket);
+    expect(olderReads(socket)).toBeLessThanOrEqual(6);
+    expect(drawn() - before).toBeGreaterThanOrEqual(12);
+  }, 120_000);
+
+  test.each(['another screen comes in front', 'the chat is closed'])('a pull reads no further page once %s', async (leaving) => {
+    const socket = await open();
+    await act(async () => { lastFlatListProps.onScrollBeginDrag({ nativeEvent: { contentOffset: { y: 1100 } } }); });
+    await act(async () => { lastFlatListProps.onScroll(geometry(1400)); });
+    await act(async () => { lastFlatListProps.onScroll(geometry(1700)); });
+    expect(olderReads(socket)).toBe(1);
+    mockIsFocused = false;
+    await act(async () => { if (leaving === 'the chat is closed') screen.unmount(); else screen.rerender(<SessionScreen />); });
+    await turn(socket);
+    expect(olderReads(socket)).toBe(1);
+  }, 120_000);
+});

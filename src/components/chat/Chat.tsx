@@ -292,6 +292,9 @@ const SELECTABLE_TEXT = { selectable: true, get selectionColor() { return P.acce
 const NON_SELECTABLE_TEXT = { selectable: false } as const;
 const INITIAL_TRANSCRIPT_ROWS = 16;
 const TRANSCRIPT_PAGE_ROWS = 48;
+// A working agent's chat holds few messages in a page of rows. One pull reads on until this many came.
+const PULL_MESSAGES = 12;
+const PULL_READS = 6;
 const OLDEST_EDGE_PADDING = 4;
 // Long lists were observed to recoil by 152–156 points on iOS.
 // Leave room beyond the manual button so it can still settle below the header.
@@ -1074,6 +1077,8 @@ type ChatFeed = {
   timestamps?: ReadonlyMap<string, string>;
   /** The answered questions of the saved picture. Each keeps its place until the chat has its own. */
   shownAnswers?: readonly QuestionTimelineItem[];
+  // The time of the oldest row in the list while older rows can still come. Answers from before it wait.
+  answersFrom?: number;
 };
 
 const receiptKey = (row: ThreadRow) => row.isUser ? row.threadRequestId ?? row.optimisticId : undefined;
@@ -1086,7 +1091,7 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
   const source: ChatFeed = exact ? {ledger: { readOnly: true, sourceDetail: true, messages: [],
     pages: [{ type: 'thread_ledger.timeline.ok', entries: [exact], next_key: null }] }} : feed;
   let {events = []} = source;
-  const {ledger, takes = [], authoritative = [], projections = {}, timestamps} = source;
+  const {ledger, takes = [], projections = {}, timestamps} = source;
   const covered = ledger?.coveredConfirmed;
   if (ledger) {
     const inline = new Set(ledger.inlineHome);
@@ -1174,9 +1179,15 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
   }
   for (const [key, take] of retained) if (!covered?.has(key)) entries.push(take);
 
+  // An answered card stands at its time. One from before the oldest row in the list would stand above that row
+  // and look like the start of the chat. It waits for the rows of its time, unless its own echo is among them.
+  const echoed = new Set(entries.flatMap(row => row.notificationId ?? []));
+  const waits = (item: {answeredAt?: string; notificationId?: string}) => source.answersFrom !== undefined
+    && Date.parse(item.answeredAt || '') < source.answersFrom && !echoed.has(item.notificationId || '');
+  const authoritative = (source.authoritative ?? []).filter(item => !waits(item));
   // Only complete question coverage replaces an echoed answer. Keep the
   // original event as a time anchor even when its display row is suppressed.
-  const local = Object.values(projections);
+  const local = Object.values(projections).filter(item => !waits(item));
   const complete = fullyCoveredAnswerNotificationIds(authoritative);
   const texts = new Set(local.map(item => item.text));
   const visible = suppressLocalQuestionAnswerEchoes(entries.filter(row =>
@@ -1192,7 +1203,7 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
     answers.push(sessionQuestionProjectionItem(item));
   }
   const named = new Set(answers.map(item => item.id));
-  for (const shown of source.shownAnswers ?? []) if (!named.has(shown.id)) answers.push(shown);
+  for (const shown of source.shownAnswers ?? []) if (!named.has(shown.id) && !waits({ answeredAt: shown.answerTimestamp, notificationId: shown.notificationId })) answers.push(shown);
   return orderChatRows(visible, answers, entries, timestamps, !!ledger, source.linkedEntries, ledger ? undefined : voiceKeys);
 }
 
@@ -1323,6 +1334,9 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     hasOlderHistoryPage: false,
   });
   const handleLoadEarlierRef = useRef<() => void>(() => {});
+  // What a pull that reads several pages needs from the render after each: the rows drawn, and the chat shown.
+  const drawnRowsRef = useRef(0);
+  const pulledStreamRef = useRef(streamId);
   const transcriptProbeScrolledRef = useRef(false);
   const transcriptScrollAnchorReadyRef = useRef(false);
   const transcriptLiveVisibleSeqRef = useRef<number | null>(null);
@@ -2216,14 +2230,20 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     }
   }, [canonicalQuestionEntries, questionFlow, session?.question, submitDurableQuestionAnswer, submitQuestionAnswer, visibleDurableQuestionCards, visibleQuestionFlow.allAnswered]);
 
+  const answersFrom = useMemo(() => {
+    if (!detail?.remainingCount && !hasOlderHistoryPage) return undefined;
+    const times = (detail?.transcriptItems ?? []).map(row => Date.parse(row.timestamp ?? '')).filter(Number.isFinite);
+    return times.length ? Math.min(...times) : undefined;
+  }, [detail?.remainingCount, detail?.transcriptItems, hasOlderHistoryPage]);
   const feed = useMemo<ChatFeed>(() => ({
+    answersFrom,
     // The session's last text would stand above rows that still wait.
     events: presentEarlierLocalMessages((detail?.transcriptItems ?? []).filter((item) => !chatBehind || !item.id.startsWith('fallback:')),
       earlierLocalMessageIds, earlierLocalRows),
     hiddenAnswers: new Set(questionNotifications.filter(privateHistoryAnswer).map(record => record.notification_id)),
     authoritative: authoritativeQuestionAnswerProjections, projections: questionAnswerProjections,
     timestamps: questionEventTimestamps, takes: voiceState.takes.filter(t => t.streamId === streamId), shownAnswers,
-  }), [shownAnswers, questionNotifications, authoritativeQuestionAnswerProjections, !!chatBehind, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
+  }), [shownAnswers, answersFrom, questionNotifications, authoritativeQuestionAnswerProjections, !!chatBehind, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
     questionAnswerProjections, questionEventTimestamps, voiceState, streamId, timeZone]);
   // Only the displayed list gets these authorized rows. Native history, receipts,
   // unread counts and saved positions still use the original session transcript.
@@ -2328,7 +2348,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       });
       return;
     }
-    void requestStreamEvents(streamId, TRANSCRIPT_PAGE_ROWS, {
+    const drawnBefore = drawnRowsRef.current;
+    const readPage = (reads: number): Promise<void> => requestStreamEvents(streamId, TRANSCRIPT_PAGE_ROWS, {
       purpose: 'older-page',
       entrySource: openEntrySourceRef.current,
     })
@@ -2343,7 +2364,12 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           received_rows: addedRows,
           empty_or_short: addedRows < TRANSCRIPT_PAGE_ROWS,
         });
-      })
+        // A short page is the start of the chat or a pause. The list has a page's rows after its next render.
+        if (addedRows < TRANSCRIPT_PAGE_ROWS || reads >= PULL_READS || pulledStreamRef.current !== streamId) return;
+        return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+          .then(() => (drawnRowsRef.current - drawnBefore < PULL_MESSAGES ? readPage(reads + 1) : undefined));
+      });
+    void readPage(1)
       .catch((err) => {
         logHarnessUiTrace('transcript_load_earlier_fetch_failed', {
           stream_id: streamId,
@@ -2358,6 +2384,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       });
   }, [detail?.remainingCount, hasOlderHistoryPage, loadingEarlier, logTranscriptAnchorSample, streamId]);
   handleLoadEarlierRef.current = handleLoadEarlier;
+  drawnRowsRef.current = transcriptData.length;
+  pulledStreamRef.current = streamId;
   const showOrigins = isFocused && compositeSession && streamId === ASSISTANT_STREAM_ID && !threadBinding;
   const labels = useThreadLabels(ASSISTANT_STREAM_ID, showOrigins, transcriptData);
   const address = useThreadReply(labels, JSON.stringify([voiceScope, streamId, threadBinding?.threadId]));
