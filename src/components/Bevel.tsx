@@ -1,4 +1,4 @@
-import React, { memo, useMemo, useState } from 'react';
+import React, { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutChangeEvent,
   StyleSheet,
@@ -39,15 +39,23 @@ export default function Bevel({
     return `M0 0 H${width - bevel} L${width} ${bevel} V${height} H${bevel} L0 ${height - bevel} Z`;
   }, [cut, size.height, size.width]);
 
-  const handleLayout = (event: LayoutChangeEvent) => {
-    const { width, height } = event.nativeEvent.layout;
+  const fit = useCallback((width: number, height: number) => {
     setSize((current) =>
       current.width === width && current.height === height ? current : { width, height },
     );
+  }, []);
+  const handleLayout = (event: LayoutChangeEvent) => {
+    fit(event.nativeEvent.layout.width, event.nativeEvent.layout.height);
   };
+  // The layout event comes after the first picture, which would show the words without their frame.
+  // The new architecture measures at once.
+  const root = useRef<View>(null);
+  useLayoutEffect(() => {
+    root.current?.measure((_x, _y, width, height) => fit(width, height));
+  }, [fit]);
 
   return (
-    <View onLayout={handleLayout} style={[styles.root, style]}>
+    <View ref={root} onLayout={handleLayout} style={[styles.root, style]}>
       <BevelFrame
         width={size.width}
         height={size.height}
