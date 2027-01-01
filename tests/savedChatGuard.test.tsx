@@ -84,7 +84,7 @@ const FIRST: Record<Part, readonly AnswerName[]> = { home: ['greeting', 'session
  * Opens the chat cold and gives the service's answers one by one. Every change of the screen on the way is returned.
  * With `slow` the picture leaves after the first rows, as on a phone, and the other answers find the live chat on the screen.
  */
-async function opening(world: World, part: Part, also: readonly AnswerName[] = [], slow = false) {
+async function opening(world: World, part: Part, also: readonly AnswerName[] = [], slow = false, statusFirst = false) {
   // Every drawing from the first one that shows the picture. Before it a thread shows its list.
   const looks: string[][] = [];
   let drawn = 0, begun = false;
@@ -100,6 +100,7 @@ async function opening(world: World, part: Part, also: readonly AnswerName[] = [
   };
   check('the first frame');
   const later = slow ? cold.answers.filter(answer => !FIRST[part].includes(answer.name)) : [];
+  if (statusFirst) later.sort((a, b) => Number(a.name === 'questions') - Number(b.name === 'questions'));
   for (const answer of cold.answers) if (!later.includes(answer)) { await answer.give(); check(answer.name); }
   await settle();
   check('the picture has gone');
@@ -185,5 +186,16 @@ test('a message sent to a thread keeps the name of the thread under it, before a
   // Once in the strip of threads and once under the message.
   expect(opened.first.filter(words => words === title)).toHaveLength(2);
   expect(opened.last.filter(words => words === title)).toHaveLength(2);
+  expect(opened.changes).toEqual([]);
+});
+
+test('a thread keeps the open question when its status answers before its question links', async () => {
+  const world = everyPartWorld('question');
+  await firstRun(world);
+  const opened = await opening(world, 'a', [], true, true);
+  app = opened.app;
+  expect(opened.first).toContain('Pick one for the front.');
+  expect(opened.last).toContain('Pick one for the front.');
+  expect(screen.queryByTestId('saved-below', { includeHiddenElements: true })).toBeNull();
   expect(opened.changes).toEqual([]);
 });
