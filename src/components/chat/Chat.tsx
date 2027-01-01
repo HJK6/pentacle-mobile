@@ -6083,15 +6083,18 @@ function ChatViewport({
   positionRef.current = history.linkReturn;
   // FlatList measures its cell wrapper in content coordinates. Forward the
   // same layout and focus events, retaining only mounted thread positions.
+  // It guesses the height of rows it does not draw from these measurements. The
+  // gap between two rows has to count, or an arrival shortens the whole chat by
+  // the gaps of all undrawn rows and a reader of old messages loses the place.
   const cells = history.linkReturn.cells;
   const readingCell = useMemo<ChatListProps['CellRendererComponent']>(() => {
-    if (!cells) return undefined;
     type Cell = React.ComponentProps<NonNullable<ChatListProps['CellRendererComponent']>>;
     return function ReadingCell({ cellKey, index, item, onLayout, ...view }: Cell) {
-      useLayoutEffect(() => () => { cells.delete(cellKey); }, [cellKey]);
+      useLayoutEffect(() => () => { cells?.delete(cellKey); }, [cellKey]);
       return <View {...view} onLayout={event => {
-        cells.set(cellKey, event.nativeEvent.layout.y);
-        onLayout?.(event);
+        const { layout } = event.nativeEvent;
+        cells?.set(cellKey, layout.y);
+        onLayout?.({ ...event, nativeEvent: { ...event.nativeEvent, layout: { ...layout, height: layout.height + transcriptSpacing.gap } } });
       }} />;
     };
   }, [cells]);

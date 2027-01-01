@@ -318,6 +318,16 @@ test('a block stands below the newest message even when it is empty, and the sav
   expect(StyleSheet.flatten(lastFlatListProps.contentContainerStyle)).toMatchObject(transcriptSpacing);
 });
 
+test('the gap between two rows counts in the height that the list remembers of a row', async () => {
+  await mountAtBottom([event(1, 'row 1', 'USER'), event(2, 'row 2', 'ASSIST')]);
+  const { transcriptSpacing } = require('../src/components/chat/Chat') as typeof import('../src/components/chat/Chat');
+  const Cell = lastFlatListProps.CellRendererComponent ?? 'View';
+  const measured = jest.fn();
+  render(<Cell cellKey="row" index={0} item={{}} onLayout={measured} testID="cell" />);
+  fireEvent(screen.getByTestId('cell'), 'layout', { nativeEvent: { layout: { x: 0, y: 100, width: 300, height: 44 } } });
+  expect(measured.mock.calls[0][0].nativeEvent.layout).toEqual({ x: 0, y: 100, width: 300, height: 44 + transcriptSpacing.gap });
+});
+
 test('older pages keep their reading anchor and only expose a reachable paging button', async () => {
   await mountAtBottom(Array.from({ length: 80 }, (_, i) => event(i + 1, `row ${i + 1}`, i % 2 ? 'USER' : 'ASSIST')));
   const page = () => screen.queryByLabelText(/^Load (?:[0-9]+ )?earlier messages$/);
