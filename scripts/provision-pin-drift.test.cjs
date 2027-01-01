@@ -46,7 +46,7 @@ test('a synced gitlink and pin pass', () => {
     fs.writeFileSync(path.join(root, 'config/pentacle-chat-core-pin.json'), JSON.stringify({ schema: 1, path: 'pentacle-chat-core', commit: sha }));
     execFileSync('git', ['add', '.'], { cwd: root, stdio: 'ignore' });
     execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '-m', 'gitlink'], { cwd: root });
-    assert.deepEqual(run(root), { path: 'pentacle-chat-core', commit: sha });
+    assert.deepEqual(run(root), { path: 'pentacle-chat-core', commit: 'broken on purpose' });
     assert.equal(fs.existsSync(path.join(core, '.git')), true, 'positive uses a real initialized nested repository');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
