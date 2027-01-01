@@ -60,10 +60,12 @@ export function SendFailedRow({
   label?: '' | 'Failed sending' | 'Retry' | 'Not delivered: approval prompt waiting' | 'Could not get a reply'
     | 'Could not save the message. Free storage and retry.';
 }) {
+  // The word Retry belongs to the button. The other sentences only say what happened.
+  const retryWord = label === 'Retry' && (!!onRetry || retryDisabled);
   return (
     <View style={styles.row} testID={testID}>
       <FontAwesome name="exclamation-circle" size={10} color={Tokens.palette.amber} />
-      {label ? <Text {...NON_SELECTABLE} style={styles.failed}>{label}</Text> : null}
+      {label && !retryWord ? <Text {...NON_SELECTABLE} style={styles.failed}>{label}</Text> : null}
       {onRetry || retryDisabled ? (
         <Pressable
           testID={retryTestID}
@@ -73,8 +75,9 @@ export function SendFailedRow({
           disabled={retryDisabled}
           hitSlop={10}
           onPress={onRetry}
-          style={styles.retry}
+          style={retryWord ? styles.retryWithWord : styles.retry}
         >
+          {retryWord ? <Text {...NON_SELECTABLE} style={styles.failed}>{label}</Text> : null}
           <Svg width={12} height={12} viewBox="0 0 24 24">
             <Path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke={accent} strokeWidth={2.6} strokeLinecap="round" strokeLinejoin="round" />
           </Svg>
@@ -90,5 +93,6 @@ const styles = themedStyles(() => ({
   sending: { color: Tokens.palette.muted, fontSize: 10, lineHeight: 14, fontFamily: Fonts.jetBrainsMono.regular },
   failed: { flexShrink: 1, color: Tokens.palette.amber, fontSize: 10, lineHeight: 14, fontFamily: Fonts.jetBrainsMono.regular },
   retry: { width: 14, height: 14, marginLeft: 6, alignItems: 'center', justifyContent: 'center' },
+  retryWithWord: { flexShrink: 1, height: 14, flexDirection: 'row', alignItems: 'center', gap: 11 },
   discard: { width: 14, height: 14, marginLeft: 10, alignItems: 'center', justifyContent: 'center' },
 }));

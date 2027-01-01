@@ -29,6 +29,16 @@ test('failed row shows the warning icon, Failed sending, a retry symbol and an X
   fireEvent.press(discard); expect(onDiscard).toHaveBeenCalledTimes(1);
 });
 
+test('the word Retry works like its arrow', () => {
+  const onRetry = jest.fn();
+  const view = render(<SendFailedRow testID="row" retryTestID="retry" label="Retry" onRetry={onRetry} />);
+  fireEvent.press(view.getByText('Retry')); expect(onRetry).toHaveBeenCalledTimes(1);
+  fireEvent.press(view.getByLabelText('Retry sending')); expect(onRetry).toHaveBeenCalledTimes(2);
+  expect(view.getAllByRole('button')).toHaveLength(1);
+  view.rerender(<SendFailedRow testID="row" retryTestID="retry" label="Retry" onRetry={onRetry} retryDisabled />);
+  fireEvent.press(view.getByText('Retry')); expect(onRetry).toHaveBeenCalledTimes(2);
+});
+
 test('a disabled retry does not fire and the X is omitted without a handler', () => {
   const onRetry = jest.fn();
   const view = render(<SendFailedRow testID="row" retryTestID="retry" discardTestID="discard" onRetry={onRetry} retryDisabled />);
