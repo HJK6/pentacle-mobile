@@ -83,7 +83,7 @@ test('the kinds that no event makes are named, and the event that comes nearest 
 test('the front desk has a lane update, a message of a helper, a message that is only a photo, a Design link, an open question and an answered one', async () => {
   const world = await live('home');
   expect(kinds()).toEqual(world.parts.home.rowsByKind);
-  expect(at('3').getByTestId('lane-update-card-update-roof')).toBeTruthy();
+  expect(at('3').getByTestId(/^lane-update-card-lane-update:wl-/)).toBeTruthy();
   expect(at('3').getByText('MILESTONE')).toBeTruthy();
   expect(at('4').getByTestId('agent-message-row-4')).toBeTruthy();
   expect(at(world.at.photo).getByTestId('message-image-0')).toBeTruthy();

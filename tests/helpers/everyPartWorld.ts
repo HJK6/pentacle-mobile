@@ -34,6 +34,8 @@ export const THREADS = { a: { id: A, title: 'Agent thread' }, b: { id: B, title:
 const LEAD = { stream_id: 'hosta:lead', generation: 'one' };
 const PHOTO = { key: 'a'.repeat(64), mime: 'image/png', width: 640, height: 480 };
 const PROMISE = 'thread-post:' + A + ':paint';
+// As the service names an update: after its lane and its source, which is longer than most IDs.
+const UPDATE = 'lane-update:wl-0123456789abcdef:spec_house__close_the_roof_before_the_winter_2026_12/milestone#1';
 
 export type World = ReturnType<typeof everyPartWorld>;
 
@@ -67,7 +69,7 @@ export function everyPartWorld(variant: Variant = 'question') {
   const homeRows: [TranscriptRowKind, string | undefined, Record<string, unknown>][] = [
     ['user', 'How is the house', desk(1, 'How is the house', { kind: 'USER' })],
     ['assistant', 'The walls stand', desk(2, 'The walls stand')],
-    ['lane-update', 'The roof is closed', desk(3, 'The roof is closed', { publish_kind: 'lane_update', raw: { lane_update: { update_id: 'update-roof', lane_id: 'lane-house', kind: 'milestone',
+    ['lane-update', 'The roof is closed', desk(3, 'The roof is closed', { publish_kind: 'lane_update', raw: { lane_update: { update_id: UPDATE, lane_id: 'lane-house', kind: 'milestone',
       summary: 'The roof is closed', source: { type: 'spec', id: 'spec-roof' }, state: 'in_progress', prior_state: null, owner_kind: null, title: 'House', ts: at(3) } } })],
     ['agent', 'The windows arrived', desk(4, '[from hosta:helper]\nThe windows arrived', { kind: 'USER' })],
     // Only a photo.
