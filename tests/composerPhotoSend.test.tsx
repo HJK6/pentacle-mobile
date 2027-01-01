@@ -1014,7 +1014,7 @@ describe('Files app attachments', () => {
 
 test('a single library video takes its caption on Send and leaves the next edit alone', async () => {
   const worker = require('../src/services/operatorVideoSend') as typeof import('../src/services/operatorVideoSend');
-  const offer = {scope:'account',socket:1,epoch:1,maxBytes:200000000,
+  const offer = {scope:'account',maxBytes:200000000,
     target:{kind:'agent' as const,id:'hostc:codex:one',host:'hostc',session:'one',generation:'one'}};
   const video = {offer,uri:'file:///clip.mov',file:{name:'clip.mov',durationMs:23000,bytes:40000000}};
   const available = jest.spyOn(worker,'videoOffer').mockResolvedValue(offer);
@@ -1080,14 +1080,13 @@ test.each(['cancel','fail','read'])('library export shows progress and keeps the
   } finally { available.mockRestore(); alert.mockRestore(); }
 });
 
-test('a recorded video goes out under the offer that holds when the camera closes', async () => {
+test('a recorded video goes out to the recipient it was made for', async () => {
   const worker=require('../src/services/operatorVideoSend');
-  const offer={scope:'account',socket:1,epoch:1,maxBytes:200000000,
+  const offer={scope:'account',maxBytes:200000000,
     target:{kind:'agent' as const,id:'hostc:codex:one',host:'hostc',session:'one',generation:'one'}};
   const video={offer,uri:'file:///shot.mov',file:{name:'shot.mov',durationMs:23000,bytes:40000000}};
   const available=jest.spyOn(worker,'videoOffer').mockResolvedValue(offer);
-  const renewed={...offer,socket:2};
-  const current=jest.spyOn(worker,'recordingOffer').mockResolvedValue(renewed);
+  const current=jest.spyOn(worker,'recordingOffer').mockResolvedValue(offer);
   const send=jest.spyOn(worker,'sendVideo').mockResolvedValue(undefined);
   const shoot = async () => {
     act(() => { fireEvent.press(screen.getByTestId('composer-plus-button')); });
@@ -1099,17 +1098,17 @@ test('a recorded video goes out under the offer that holds when the camera close
     render(<SessionScreen />);
     await shoot();
     expect(imageCapture.captureImageFromCamera).toHaveBeenCalledWith(offer);
-    expect(current).toHaveBeenCalledWith(offer,expect.anything());
+    expect(current.mock.calls).toEqual([[offer]]);
     expect(screen.getByText('0:23 · 40 MB')).toBeTruthy();
     expect(imageCapture.compressForUpload).not.toHaveBeenCalled();
     await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
-    expect(send).toHaveBeenCalledWith({...video,offer:renewed},expect.any(String),expect.any(Function),undefined);
+    expect(send).toHaveBeenCalledWith(video,expect.any(String),expect.any(Function),undefined);
   } finally { send.mockRestore(); current.mockRestore(); available.mockRestore(); }
 });
 
 test('a recording finished after the tab was left waits in its chat, and its files go once the message is saved', async () => {
   const worker=require('../src/services/operatorVideoSend'), files=require('expo-file-system/legacy');
-  const offer={scope:'account',socket:1,epoch:1,maxBytes:200000000,
+  const offer={scope:'account',maxBytes:200000000,
     target:{kind:'agent' as const,id:'hostc:codex:one',host:'hostc',session:'one',generation:'one'}};
   const video={offer,uri:'file:///cache/recording-1.mp4',file:{name:'recording.mp4',durationMs:23000,bytes:40000000}};
   const available=jest.spyOn(worker,'videoOffer').mockResolvedValue(offer);

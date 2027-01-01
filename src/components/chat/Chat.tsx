@@ -27,7 +27,7 @@ import { selectSessionDetail, decodeThreadTimelineKey, QUESTION_SKIP_TEXT, worki
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
 import { useChatTimeZone } from '../../../src/services/chatTimeZone';
 import { useComposerDraft, draftText, draftRevision, savedDraftRevision, takeTypedDraft, submitSelection, unclaimedDraft, assetLeaving, restoreDraft, submitDraft, settleDraft } from '../../../src/services/composerDrafts';
-import { consumeStagedAttachments, stagingGeneration, useStagedAttachments } from '../../../src/services/composerAttachments';
+import { consumeStagedAttachments, stagingGeneration, useMakingAttachment, useStagedAttachments } from '../../../src/services/composerAttachments';
 import { countWaitingRows, getPentacleStreamState, holdPentacleChatRows, olderReadRoomIn, requestStatusLog, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
 import { presentEarlierLocalMessages } from '../../../src/services/coldOutboxPresentation';
 import { selectSendNowVersion } from '../../../src/services/sendNowVersion';
@@ -6679,7 +6679,7 @@ export function ComposerBar({
   const mediaEpoch = useRef(0);
   useLayoutEffect(() => () => { mediaEpoch.current++; }, [mediaEnabled, mediaDraft?.target, mediaDraft?.revision, setStagedAttachments]);
   const [moreExpanded, setMoreExpanded] = useState(false);
-  const [picking, setPicking] = useState(false);
+  const [picking, beginPick] = useMakingAttachment(mediaDraft?.stagingKey ?? inputKey);
   const mediaSending = useRef(false);
   // Shared by the composer mic, the header mic and the action itself: a voice message cannot carry a document.
   const captureBlocked = stagedVideo || !mediaEnabled || !voiceDestinationId || picking || uploading ||
@@ -6789,7 +6789,7 @@ export function ComposerBar({
     const remaining = MAX_CHAT_ATTACHMENTS - stagedAttachments.length - savedCount;
     if (remaining <= 0) return onError(`You can attach up to ${MAX_CHAT_ATTACHMENTS} photos.`);
     const epoch = mediaEpoch.current, scope = stagingGeneration();
-    setPicking(true);
+    const endPick = beginPick();
     // A Files image is the picker's copy; it is released once compressed.
     let release: (() => Promise<void>) | undefined;
     // Documents only in a direct chat whose connection shows the ability now; a record, a registration or a reply is a thread.
@@ -6812,13 +6812,13 @@ export function ComposerBar({
         const asset = picked.find(item => item?.video);
         if (asset?.video) {
           // Words typed, a tab left or a connection renewed meanwhile do not touch it: it goes to the draft it was made for.
-          const now = await recordingOffer(asset.video.offer,videoDestination);
-          const { raw, ...files } = asset.recording ?? { kept: true };
-          if (!now || scope !== stagingGeneration() || staging[2]().length) {
+          const ours = await recordingOffer(asset.video.offer) && scope === stagingGeneration();
+          if (!ours || staging[2]().length) {
             void releaseRecording(asset);
-            return onError(now && scope === stagingGeneration() ? ONE_VIDEO : recordingRefusal(asset.video.offer));
+            return onError(ours ? ONE_VIDEO : recordingRefusal(asset.video.offer));
           }
-          setStagedAttachments([{...asset, video:{...asset.video, offer:now}, ...(asset.recording && {recording:files})}]);
+          const raw = asset.recording?.raw;
+          setStagedAttachments([raw ? {...asset, recording:{kept:false}} : asset]);
           if (raw) void removeRecordingFile(raw);
           setMoreExpanded(false);
           return;
@@ -6853,7 +6853,7 @@ export function ComposerBar({
       onError(error instanceof ImageFileRefusedError ? error.message
         : source === 'camera' ? 'Could not open the camera.'
         : source === 'files' ? 'Could not open Files.' : 'Could not open the photo library.');
-    } finally { await release?.(); setPicking(false); }
+    } finally { await release?.(); endPick(); }
   };
 
   const removeStagedAttachment = useCallback((index: number) => {

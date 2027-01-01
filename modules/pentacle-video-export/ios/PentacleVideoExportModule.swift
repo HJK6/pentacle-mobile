@@ -24,10 +24,15 @@ public final class PentacleVideoExportModule: Module {
           throw error
         }
       }
-      guard let track = try await AVURLAsset(url: target).loadTracks(withMediaType: .video).first else { throw VideoExportError.unreadable }
-      let (size, transform) = try await track.load(.naturalSize, .preferredTransform)
-      let shown = size.applying(transform)
-      return ["uri": target.absoluteString, "width": abs(shown.width), "height": abs(shown.height)]
+      do {
+        guard let track = try await AVURLAsset(url: target).loadTracks(withMediaType: .video).first else { throw VideoExportError.unreadable }
+        let (size, transform) = try await track.load(.naturalSize, .preferredTransform)
+        let shown = size.applying(transform)
+        return ["uri": target.absoluteString, "width": abs(shown.width), "height": abs(shown.height)]
+      } catch {
+        try? FileManager.default.removeItem(at: target)
+        throw error
+      }
     }
   }
 }

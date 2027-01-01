@@ -46,12 +46,14 @@ export async function removeRecordingFile(uri: string): Promise<void> {
 }
 /**
  * A recording brings files of its own: the camera's raw one and our conversion. They go when nobody needs them any more, but
- * the last copy only when its owner discards it or a saved message holds it. `kept` says that Photos has the recording.
+ * the last copy only when its owner discards it or a saved message holds it. `kept` says that Photos has the recording. When
+ * it does not, `raw` is the original that stays beside our conversion.
  */
 export type Recording = { kept: boolean; raw?: string };
 export async function releaseRecording({ uri, recording }: Pick<ProcessedAsset, 'uri' | 'recording'>, done = false): Promise<void> {
-  if (!recording || !recording.kept && !done) return;
-  await Promise.all([uri, recording.raw].map(file => file && removeRecordingFile(file)));
+  if (!recording || !(done || recording.kept || recording.raw)) return;
+  await removeRecordingFile(uri);
+  if (recording.raw && done) await removeRecordingFile(recording.raw);
 }
 
 /**

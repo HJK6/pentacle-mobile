@@ -2084,7 +2084,7 @@ describe('thread media on the shared composer', () => {
     expect(frames(first ? start : append)).toHaveLength(0);
   });
 
-  test('words typed while a photo is made ready keep the photo', async () => {
+  test.each(['online','offline'])('words typed while a photo is made ready stay with it (%s)', async mode => {
     let ready!:()=>void;
     const wait=new Promise<void>(resolve=>{ready=resolve;});
     const prepare=jest.spyOn(require('../src/services/imageCapture'),'compressForUpload').mockImplementation(async()=>{await wait;
@@ -2097,15 +2097,26 @@ describe('thread media on the shared composer', () => {
       await waitFor(()=>expect(prepare).toHaveBeenCalled());
       fireEvent.changeText(screen.getByTestId('composer-input'),'typed meanwhile');
       await waitFor(()=>expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('typed meanwhile'));
+      expect(screen.getByTestId('composer-send-button').props.accessibilityState?.disabled).toBe(true);
+      if (mode==='offline') await act(async()=>{socket.close(); await jest.advanceTimersByTimeAsync(5000);});
       await act(async()=>{ready();await wait;});
       await waitFor(()=>expect(screen.getByTestId('composer-attachment-remove-0')).toBeTruthy());
       expect(screen.getByTestId('composer-input').props.value).toBe('typed meanwhile');
+      if (mode==='offline') {
+        fireEvent.press(screen.getByTestId('composer-send-button'));
+        await act(async()=>{await jest.advanceTimersByTimeAsync(50); welcome(); await jest.advanceTimersByTimeAsync(2000);});
+        expect(frames(append)).toHaveLength(0);
+        await waitFor(()=>expect(screen.getByTestId('composer-attachment-remove-0')).toBeTruthy());
+      }
     } finally {ready(); prepare.mockRestore();}
   });
 
+
   // The library waits for its own export as well. Its files are not ours.
   test.each(['unchanged','typing','new agent','renewal','denied typing','denied new agent','other account','discard',
-    'library typing','library renewal','library new agent'])('a video that takes a while is never dropped without a word: %s', async action=>{
+    'library typing','library renewal','library new agent','offline typing','library offline typing','reopened typing','library reopened typing',
+    'no target','no answer','library no target'])('a video that takes a while is never dropped without a word: %s', async action=>{
+    const offline=action.includes('offline'), reopened=action.includes('reopened');
     const library=action.startsWith('library'), replaced=action.endsWith('new agent'), typed=action.endsWith('typing'), renewed=action.endsWith('renewal');
     const uri='file:///cache/recording-example.mp4', source='file:///picker/camera.mov';
     const denied=action.startsWith('denied');
@@ -2145,7 +2156,27 @@ describe('thread media on the shared composer', () => {
         fireEvent.changeText(screen.getByTestId('composer-input'),words);
         await waitFor(()=>expect(mockStore.snapshot().threadDrafts[thread_id]).toBe(words));
       }
+      const sendButton=()=>screen.getByTestId('composer-send-button');
+      const connected=async()=>{
+        await act(async()=>{await jest.advanceTimersByTimeAsync(5000); welcome();
+          socket.message({type:'snapshot',sessions:[assistantVoiceOrigin()],events:[],capabilities:{operator_videos_v1:true}}); await jest.advanceTimersByTimeAsync(2000);});
+        await waitFor(()=>expect(screen.getByTestId('composer-input')).toBeTruthy());
+      };
+      if (reopened) {
+        // Another view of the same draft still waits for what the first one began.
+        fireEvent.press(screen.getByTestId('thread-detail-back'));
+        fireEvent.press(await screen.findByTestId('thread-list-row-'+thread_id));
+        await waitFor(()=>expect(screen.getByTestId('composer-input').props.value).toBe(words));
+        expect(sendButton().props.accessibilityState?.disabled).toBe(true);
+      }
+      if (offline) {
+        storage.files.set(library ? source : uri,'x'.repeat(123));
+        await act(async()=>{socket.close(); await jest.advanceTimersByTimeAsync(10);});
+      }
+      if (action.endsWith('no target')) show={...show,operator_video_target:undefined};
+      if (action==='no answer') showReply=()=>({type:'thread_ledger.thread.show.error',error_code:'service_unavailable'});
       if (replaced) show={...show,operator_video_target:'elsewhere'};
+      const looks=frames('thread_ledger.thread.show').length;
       if (action==='other account') await act(async()=>{stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002'));});
       if (renewed) {
         await act(async()=>{socket.close(); await jest.advanceTimersByTimeAsync(5000);});
@@ -2155,6 +2186,7 @@ describe('thread media on the shared composer', () => {
       await act(async()=>{done();await pending;});
       await waitFor(()=>expect(validation).toHaveBeenCalled());
       const offer=await validation.mock.results[0].value;
+      if(action==='unchanged') expect(frames('thread_ledger.thread.show').length-looks).toBe(1);
       if(replaced) expect(offer).toBeUndefined();
       else if(action!=='other account') expect(offer?.target?.assignment).toBe('assigned');
       await act(async()=> {await jest.advanceTimersByTimeAsync(100);});
@@ -2162,8 +2194,9 @@ describe('thread media on the shared composer', () => {
       expect(alert.mock.calls.map(call=>call[0])).toEqual([...(denied ? ['Recording not saved'] : []),
         ...(replaced ? ['The thread’s agent changed.'] : []), ...(action==='other account' ? ['Account or connection changed. Start recording again.'] : [])]);
       const gone=calls.filter(call=>call.startsWith('delete'));
-      // Photos has the recording: both files go when it is refused. Without Photos the last copy stays.
-      if(library || action==='denied new agent') expect(gone).toEqual([]);
+      // Photos has the recording: both files go when it is refused. Without Photos the original stays and our export goes.
+      if(library) expect(gone).toEqual([]);
+      else if(action==='denied new agent') expect(gone).toEqual(['delete '+uri]);
       else expect(gone).toEqual(['delete '+source, ...(replaced || action==='other account' ? ['delete '+uri] : [])]);
       expect(frames('chat_video.begin')).toHaveLength(0);
       expect(!!screen.queryByTestId('composer-attachment-remove-0')).toBe(!replaced && action!=='other account');
@@ -2172,6 +2205,18 @@ describe('thread media on the shared composer', () => {
         await act(async()=>{await jest.advanceTimersByTimeAsync(50);});
         expect(screen.queryByTestId('composer-attachment-remove-0')).toBeNull();
         expect(calls).toContain('delete '+uri);
+      }
+      if(offline){
+        // One tap holds words and video together, and after the return one tap sends both to the recipient.
+        expect(sendButton().props.accessibilityState?.disabled).toBe(true);
+        fireEvent.press(sendButton());
+        await connected();
+        const held={texts:mockStore.snapshot().threadIntents.map((e:{intent:{input:string}})=>e.intent.input),sent:frames(append).length,video:!!screen.queryByTestId('composer-attachment-remove-0'),words:screen.getByTestId('composer-input').props.value};
+        expect(held).toEqual({texts:[],sent:0,video:true,words});
+        await waitFor(()=>expect(sendButton().props.accessibilityState?.disabled).toBe(false));
+        fireEvent.press(sendButton());
+        await waitFor(()=>expect(mockStore.snapshot().entries.find((e:{kind:string})=>e.kind==='video')).toMatchObject({caption:words,target:{kind:'thread',assignment:'assigned'}}));
+        expect(frames(append)).toHaveLength(0);
       }
     } finally {done(); for(const put of back.reverse()) put(); for(const spy of [choose,exporter,tracks,validation,alert])spy.mockRestore();}
   });

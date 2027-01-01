@@ -451,7 +451,9 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       if (selection.current === generation && selectedRef.current === id && showRef.current === target) setLocalProjectionPending(false);
     });
   }, [select, reconcile, launch, accountScope]);
-  const stagingKey = (id: string) => accountScope ? JSON.stringify(['thread-reply', accountScope, id]) : undefined;
+  // What is attached belongs to the account and the thread. A lost connection changes neither.
+  const draftScope = outboxStore.scopeHash() ?? undefined;
+  const stagingKey = (id: string) => draftScope && JSON.stringify(['thread-reply', draftScope, id]);
   const returning = useRef<(() => void) | null>(null);
   useEffect(() => () => returning.current?.(), []);
   const waiting = useRef<(() => void) | null>(null);
@@ -771,7 +773,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   return <View style={{ flex: 1 }}>
     {alertLine}
     {focused && transport.ready && !selected && opening
-      ? <ChatOpening key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={accountScope} threads={overviews} onSaved={reload} /> : null}
+      ? <ChatOpening key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={draftScope} threads={overviews} onSaved={reload} /> : null}
     <ThreadPosition.Provider value={position}>
     <ReviewReturn.Provider value={returnToReview}>
     <ThreadFixtureBrowser key={JSON.stringify([viewScope, visit])} chatScope={viewScope} refreshKey={focused && transport.ready ? readBoundary : null} filingReads={filingReads} listPending={!listCurrent} listFailed={listFailed} listPosition={listPosition} onReadDenied={retireThread} initialThreadId={
