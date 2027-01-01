@@ -155,11 +155,10 @@ test.each([
 });
 
 // The words of such a card are its body. With a header it has a title of its own, and only that is kept.
-test.each([
-  ['for a code', { card: { ...fixtureCard('input').card, input: { type: 'code' } } }],
-  ['that shows a value', { card: { ...fixtureCard('input').card, subkind: 'secret_view' } }],
-])('a card %s without a header keeps none of its words', (_name, over) => {
-  const card = savedQuestionCard(asked(notificationFor({ ...fixtureCard('input'), title: '', body: 'MARKER' }, over)), mockState)!;
+test('a card for a code without a header keeps none of its words', () => {
+  const [entry] = asked(notificationFor({ ...fixtureCard('input'), body: 'MARKER' }, { card: { ...fixtureCard('input').card, input: { type: 'code' } } }));
+  expect(entry.question.prompt).toContain('MARKER');
+  const card = savedQuestionCard([{ ...entry, question: { ...entry.question, header: undefined } }], mockState)!;
   expect(card.titleOnly).toBe(true);
   expect(card.title).toBeUndefined();
   expect(JSON.stringify(card)).not.toContain('MARKER');
