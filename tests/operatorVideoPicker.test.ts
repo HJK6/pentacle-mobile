@@ -10,10 +10,12 @@ jest.mock('expo-image-picker', () => ({
   launchImageLibraryAsync:jest.fn(), requestMediaLibraryPermissionsAsync:async () => ({granted:true}),
   VideoExportPreset:{Passthrough:0,H264_1920x1080:7},UIImagePickerPreferredAssetRepresentationMode:{Current:'current'},
 }));
-jest.mock('expo-file-system/legacy',()=>({__esModule:true,EncodingType:{Base64:'base64'},readAsStringAsync:async(_:string,o:{position:number,length:number})=>mockSample.subarray(o.position,o.position+o.length).toString('base64'), getInfoAsync:async()=>({exists:true,size:mockLength})}));
+jest.mock('expo-file-system/legacy',()=>({__esModule:true,EncodingType:{Base64:'base64'},readAsStringAsync:async(_:string,o:{position:number,length:number})=>mockSample.subarray(o.position,o.position+o.length).toString('base64'), getInfoAsync:async()=>({exists:true,size:mockLength}),deleteAsync:async()=>undefined}));
 jest.mock('expo-image-manipulator',()=>({}));
 jest.mock('../src/services/pentacleStream',()=>({}));
 const mockSave=jest.fn(), mockAllowed=jest.fn(async (_writeOnly:boolean)=>({granted:true}));
+const mockConvert=jest.fn(async (uri:string)=>({uri,width:1,height:1}));
+jest.mock('../modules/pentacle-video-export',()=>({videoExportModule:()=>({convert:(uri:string)=>mockConvert(uri)})}));
 jest.mock('expo-media-library',()=>({requestPermissionsAsync:(writeOnly:boolean)=>mockAllowed(writeOnly),saveToLibraryAsync:async(uri:string)=>mockSave(uri)}));
 const choose = (assets:unknown[]) => (launchImageLibraryAsync as jest.Mock).mockResolvedValueOnce({assets});
 const clip={uri:'file:///pick.mov',fileName:'pick.mov',duration:24500,type:'video',mimeType:'video/quicktime',fileSize:1};
@@ -131,8 +133,9 @@ test('the camera records only while video is offered and checks the recording li
   mockSample=example('hvc1','mp4a'); mockLength=mockSample.length;
   record(clip);
   await expect(captureImageFromCamera(offer)).resolves.toMatchObject({bytes:mockLength,
-    video:{offer,uri:clip.uri,file:{bytes:mockLength,name:'pick.mov',durationMs:24500}}});
-  expect(launchCameraAsync).toHaveBeenLastCalledWith({mediaTypes:['images','videos'],videoExportPreset:7,quality:0.9});
+    video:{offer,uri:clip.uri,file:{bytes:mockLength,name:'recording.mp4',durationMs:24500}}});
+  expect(mockConvert).toHaveBeenCalledWith(clip.uri);
+  expect(launchCameraAsync).toHaveBeenLastCalledWith({mediaTypes:['images','videos'],quality:0.9});
   record({uri:'file:///shot.jpg',type:'image',width:4,height:3});
   const photo=await captureImageFromCamera(offer);
   expect(photo).toMatchObject({uri:'file:///shot.jpg',mimeType:'image/jpeg'});
@@ -143,8 +146,6 @@ test('the camera records only while video is offered and checks the recording li
   mockSample=example('vp09'); mockLength=mockSample.length;
   record(clip);
   await expect(captureImageFromCamera(offer)).rejects.toThrow('This video cannot be played in chat. Try another video.');
-  (launchCameraAsync as jest.Mock).mockRejectedValueOnce({code:'ERR_FAILED_TO_TRANSCODE_VIDEO'});
-  await expect(captureImageFromCamera(offer)).rejects.toThrow('This video cannot be played in chat. Try another video.');
   record(clip);
   await expect(captureImageFromCamera()).rejects.toThrow('one video');
   expect(launchCameraAsync).toHaveBeenLastCalledWith({mediaTypes:['images'],quality:0.9});
@@ -153,7 +154,7 @@ test('the camera records only while video is offered and checks the recording li
 describe('a recording is in Photos before anything can refuse it', () => {
   const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>undefined);
   const record = (asset:unknown) => (launchCameraAsync as jest.Mock).mockResolvedValueOnce({assets:[asset]});
-  beforeEach(()=>{ mockSave.mockReset(); alert.mockClear(); mockSample=example('hvc1','mp4a'); mockLength=mockSample.length; });
+  beforeEach(()=>{ mockSave.mockReset(); mockConvert.mockClear(); alert.mockClear(); mockSample=example('hvc1','mp4a'); mockLength=mockSample.length; });
   afterAll(()=>alert.mockRestore());
 
   test('it is saved once, also when it is too large to send, and a photo is not',async()=>{
@@ -177,5 +178,31 @@ describe('a recording is in Photos before anything can refuse it', () => {
     record(clip);
     await expect(captureImageFromCamera(offer)).resolves.toMatchObject({video:{uri:clip.uri}});
     expect(alert).toHaveBeenCalledWith('Recording not saved','This recording could not be saved to Photos. Check photo access in Settings.');
+  });
+
+  test('it is converted like a film from the library, and only after Photos has the original',async()=>{
+    const order:string[]=[];
+    mockSave.mockImplementationOnce(()=>{ order.push('photos'); });
+    mockConvert.mockImplementationOnce(async (uri:string)=>{ order.push('convert '+uri); return {uri:'file:///cache/recording-1.mp4',width:1080,height:1920}; });
+    record({...clip,fileName:null,width:2160,height:3840});
+    await expect(captureImageFromCamera(offer)).resolves.toMatchObject({uri:'file:///cache/recording-1.mp4',mimeType:'video/mp4',width:1080,height:1920,
+      video:{uri:'file:///cache/recording-1.mp4',file:{name:'recording.mp4',durationMs:24500}}});
+    expect(order).toEqual(['photos','convert file:///pick.mov']);
+  });
+
+  test('with neither Photos nor the conversion the original is attached, so nothing is lost',async()=>{
+    mockAllowed.mockResolvedValueOnce({granted:false});
+    mockConvert.mockRejectedValueOnce(new Error('unreadable'));
+    record(clip);
+    await expect(captureImageFromCamera(offer)).resolves.toMatchObject({uri:clip.uri,video:{uri:clip.uri}});
+    expect(alert).toHaveBeenCalledTimes(1);
+  });
+
+  test('a recording that cannot be converted stays in Photos and is refused with the known words',async()=>{
+    mockConvert.mockRejectedValueOnce(new Error('unreadable'));
+    record(clip);
+    await expect(captureImageFromCamera(offer)).rejects.toThrow('This video cannot be played in chat. Try another video.');
+    expect(mockSave.mock.calls).toEqual([[clip.uri]]);
+    expect(alert).not.toHaveBeenCalled();
   });
 });

@@ -3,6 +3,7 @@ import { checkVideoTracks } from './videoTracks';
 import { Alert, Image, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as MediaLibrary from 'expo-media-library';
+import { videoExportModule } from '../../modules/pentacle-video-export';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as FileSystem from 'expo-file-system/legacy';
 import { toByteArray } from 'base64-js';
@@ -222,9 +223,26 @@ async function keepRecording(uri: string) {
   try {
     if (!(await MediaLibrary.requestPermissionsAsync(true)).granted) throw new Error('photos_denied');
     await MediaLibrary.saveToLibraryAsync(uri);
+    return true;
   } catch {
     Alert.alert('Recording not saved', 'This recording could not be saved to Photos. Check photo access in Settings.');
+    return false;
   }
+}
+
+/** iOS exports only films from the library. A recording comes in the phone's own format, which not every browser plays. */
+async function playable(shot: ImagePicker.ImagePickerAsset, kept: boolean): Promise<ImagePicker.ImagePickerAsset> {
+  const exporter = videoExportModule();
+  if (!exporter) return shot;
+  const film = await exporter.convert(shot.uri).catch(() => undefined);
+  if (!film) {
+    if (kept) throw new ImageFileRefusedError(VIDEO_FORMAT);
+    // Nothing else holds it, so it goes as it is.
+    return shot;
+  }
+  // The raw recording can be as large as the free space.
+  if (film.uri !== shot.uri) await FileSystem.deleteAsync(shot.uri, { idempotent: true }).catch(() => undefined);
+  return { ...shot, ...film, fileName: 'recording.mp4', mimeType: 'video/mp4' };
 }
 
 /** Capture a single photo, or one video while it is offered. Returns null on deny/cancel. */
@@ -236,12 +254,13 @@ export async function captureImageFromCamera(offer?: VideoOffer): Promise<Proces
   }
   const result = await ImagePicker.launchCameraAsync({
     mediaTypes: offer ? ['images','videos'] : ['images'],
-    ...(offer && videoExport()),
     quality: 0.9,
-  }).catch(error => refusedExport(error, offer));
-  if (result.canceled || !result.assets?.[0]) return null;
-  if (isVideo(result.assets[0])) await keepRecording(result.assets[0].uri);
-  return await selectedVideo(result.assets, offer) ?? toProcessed(result.assets[0]);
+  });
+  const shot = result.canceled ? undefined : result.assets?.[0];
+  if (!shot) return null;
+  if (!isVideo(shot)) return toProcessed(shot);
+  const kept = await keepRecording(shot.uri);
+  return await selectedVideo([await playable(shot, kept)], offer) ?? null;
 }
 
 // Web's per-image ceiling. A larger source is refused before it is decoded.
