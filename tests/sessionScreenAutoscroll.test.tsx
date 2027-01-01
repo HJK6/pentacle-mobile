@@ -331,9 +331,14 @@ test('the gap between two rows belongs to the row that the list measures', async
 
 test('only a drag takes a touch from a button, not the move that an arrival makes', async () => {
   await mountAtBottom([event(1, 'row 1', 'USER'), event(2, 'row 2', 'ASSIST')]);
-  expect(lastFlatListProps.disableScrollViewPanResponder).toBe(true);
-  await act(async () => { lastFlatListProps.onScrollBeginDrag({ nativeEvent: { contentOffset: { y: 0 } } }); });
-  expect(lastFlatListProps.disableScrollViewPanResponder).toBe(false);
+  // The props of before the drag. React Native asks at the first scroll event, which can come before the next render.
+  const { disableScrollViewPanResponder, onScrollShouldSetResponderCapture, onScrollBeginDrag } = lastFlatListProps;
+  expect(disableScrollViewPanResponder).toBe(true);
+  expect(onScrollShouldSetResponderCapture()).toBe(false);
+  await act(async () => {
+    onScrollBeginDrag({ nativeEvent: { contentOffset: { y: 0 } } });
+    expect(onScrollShouldSetResponderCapture()).toBe(true);
+  });
 });
 
 test('older pages keep their reading anchor and only expose a reachable paging button', async () => {

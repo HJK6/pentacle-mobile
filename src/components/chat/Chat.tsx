@@ -6246,8 +6246,10 @@ function ChatViewport({
             keyboardShouldPersistTaps="always"
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
             // React Native lets the list take a touch from a button on any scroll event, also on the move that
-            // an arrival makes. The tap is then lost. Only a drag may take it.
-            disableScrollViewPanResponder={!isDragging}
+            // an arrival makes. The tap is then lost. Only a drag may take it, from its first scroll event on:
+            // a quick flick is over before the next render.
+            disableScrollViewPanResponder
+            {...{ onScrollShouldSetResponderCapture: () => scroll.phase.current === 'drag' }}
             ListHeaderComponentStyle={styles.transcriptEnd}
             contentContainerStyle={paged ? styles.pagedTranscriptContent : styles.transcriptContent}
             // Anchored ONLY while the user is scrolled up. The list is inverted, so a new
