@@ -2,21 +2,26 @@ import { useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { decodeMessageSummary, parseMarkdown, parseNotificationAnswerNotice, parsePentacleQuestionAnswerText, peekEventsForStream, selectSessionDetail, splitFencedText,
-  type PentacleTranscriptItem } from 'pentacle-chat-core';
+import { decodeMessageSummary, parseDashboardLinkEvent, parseLaneUpdateEvent, parseMarkdown, parseNotificationAnswerNotice, parsePentacleQuestionAnswerText,
+  peekEventsForStream, privateQuestionCard, selectSessionDetail, splitFencedText, threadAnswerId, type ChatAttachment, type PentacleNotification, type PentacleTranscriptItem } from 'pentacle-chat-core';
 import { ASSISTANT_STREAM_ID, givenAssistantName, keepAssistantName } from './assistantIdentity';
+import { threadFilmMedia } from './chatFilm';
 import { selectChatBehind } from './chatRuns';
 import * as stream from './pentacleStream';
+import type { SavedAnswered, SavedBelow, SavedFiling, SavedItem, SavedLine, SavedQuestionCard, SavedRowParts } from './savedParts';
 import { threadChatCache } from './threadChatCache';
-import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, threadQualifiedLead, type ThreadLead, type ThreadOverview, type ThreadTimeline } from './threadLedger';
+import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, threadQualifiedLead, type ThreadLead, type ThreadOverview, type ThreadTimeline, type ThreadTimelineEntry } from './threadLedger';
+import { threadInputRowId } from './threadSendProtocol';
 import { threadReceipts, threadEchoSent, threadHistorySent } from './threadTurnPresentation';
 import { swatchHue } from './threadLaneColors';
 import { threadListCache } from './threadListCache';
+import { getUserPreference } from './userPreferences';
 import { voiceScopeHash } from './voiceTakeStore';
 
 // What the app shows of the threads after a restart and offline: the list, the front desk chat and the
-// threads opened last, as plain text in one file that iOS encrypts while the phone is locked and no backup
-// takes. It is only a picture. Nothing in it reaches the stream, a composer, a read mark or a send.
+// threads opened last, as words in one file that iOS encrypts while the phone is locked and no backup
+// takes. A chat keeps every part that its screen showed: its rows, the lines and cards at them and the block below
+// them (`savedParts`). It is only a picture. Nothing in it reaches the stream, a composer, a read mark or a send.
 //
 // It holds what the service has confirmed to this phone, for one account on one server under one protection
 // mode of Home. A refusal, a sign-out or another account deletes it in the same step, before anything is
@@ -25,7 +30,7 @@ import { voiceScopeHash } from './voiceTakeStore';
 //
 // A value shown with See or entered in a secret card is never a message, so it never gets here. A credential
 // written into an ordinary message is left out when its form shows it (`looksSecret`). That is a second net:
-// one that looks like ordinary words cannot be recognised.
+// one that looks like ordinary words cannot be recognised. A private question leaves no row and no answer here.
 
 export const SAVED_LIST_ROWS = 200;
 export const SAVED_THREADS = 20;
@@ -34,22 +39,29 @@ export const SAVED_TEXT = 8_000;
 export const SAVED_BYTES = 1024 * 1024;
 export const SAVED_FOR = 7 * 24 * 60 * 60_000;
 const SAVED_LINE = 500;
+/** Lines, cards, choices or files of one row. */
+const SAVED_PARTS = 40;
+/** What is left of a card or a tool row when the file is too big. */
+const SAVED_SHORT = 200;
 const WRITE_EVERY = 30_000;
 const CLOCK_SLACK = 5 * 60_000;
 export const NOT_SAVED = 'Not saved on this phone.';
 
-export type SavedMessage = { readonly mine: boolean; readonly sent?: true; readonly at?: string; readonly text: string;
+/** With a `row` the words are in it, and `text` is empty. */
+export type SavedMessage = SavedRowParts & { /** The ID of the live row, for one that has parts of its own. */ readonly id?: string;
+  /** A row that the chat puts between those of its history, as the answer to a question. */ readonly added?: true;
+  readonly mine: boolean; readonly sent?: true; readonly at?: string; readonly text: string;
   /** The short points the chat shows instead of a long message of the person. */ readonly points?: string;
-  /** The thread an agent's message came from, as the live chat labels it. */ readonly origin?: { readonly threadId: string; readonly title: string; readonly colorKey?: string };
+  /** The thread an agent's message came from, as the live chat labels it. */ readonly origin?: { readonly threadId: string; readonly title: string; readonly colorKey?: string; /** The message it answers. */ readonly quote?: string };
   /** The threads a message was sent to. */ readonly to?: readonly string[] };
 /** Oldest first. `at` is when the service last confirmed it. */
-export type SavedChat = { readonly at: number; readonly rows: readonly SavedMessage[];
+export type SavedChat = { readonly at: number; readonly rows: readonly SavedMessage[]; readonly below?: SavedBelow;
   readonly thread?: string; /** The agent and generation of a thread that is an agent's chat. */ readonly chat?: readonly [string, string] };
 type SavedRow = { readonly id: string; readonly title: string; readonly at?: string; readonly preview?: string;
   /** The lane colour the list last showed for it, so the next start shows the same one. */ readonly color?: string };
 type SavedList = { readonly at: number; readonly filtered: boolean; readonly rows: readonly SavedRow[] };
-/** Version 1 also kept messages in a form that the chat does not show, so nothing but its list is used. */
-type Saved = { readonly v: 1 | 2 | 3; readonly scope: string; readonly protectedHome?: boolean; readonly list?: SavedList;
+/** Version 1 also kept messages in a form that the chat does not show, so nothing but its list is used. Version 3 has plain messages only. */
+type Saved = { readonly v: 1 | 2 | 3 | 4; readonly scope: string; readonly protectedHome?: boolean; readonly list?: SavedList;
   /** What the front desk is called. */ readonly homeName?: string; readonly home?: SavedChat; /** The one opened last comes first. */ readonly chats: readonly SavedChat[] };
 
 /**
@@ -133,27 +145,143 @@ const record = (value: unknown): value is Record<string, unknown> => !!value && 
 const words = (value: unknown, limit: number): value is string => typeof value === 'string' && value.length <= limit;
 const optional = (value: unknown, limit: number) => value === undefined || words(value, limit);
 const moment = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
-const savedChat = (value: unknown, thread: boolean): value is SavedChat => record(value) && moment(value.at)
+
+// The forms of `savedParts` are built field by field, from the screen and from the file alike, so nothing they do not
+// name gets in. What the screen gives is checked for credentials and shortened. In the file a wrong field is damage.
+type Read = { text(value: unknown, limit: number): string; code(value: unknown): string; list(value: unknown): readonly unknown[] };
+const wrong = (): never => { throw new Error('not a saved part'); };
+const isCode = (value: unknown): value is string => typeof value === 'string' && /^[\w:. -]{0,64}$/.test(value) && !looksSecret(value);
+const fromScreen: Read = { text: (value, limit) => typeof value === 'string' ? plain(value, limit) : wrong(), code: value => isCode(value) ? value : '',
+  list: value => Array.isArray(value) ? value.slice(0, SAVED_PARTS) : wrong() };
+const fromFile: Read = { text: (value, limit) => words(value, limit) ? value : wrong(), code: value => isCode(value) ? value : wrong(),
+  list: value => Array.isArray(value) && value.length <= SAVED_PARTS ? value : wrong() };
+const fields = (value: unknown) => record(value) ? value : wrong();
+const some = <T>(value: unknown, make: (value: unknown) => T) => value === undefined ? undefined : make(value);
+const yes = (value: unknown): true => value === true || wrong();
+const idOf = (value: unknown) => plainId(value) ? value : wrong();
+const amount = (value: unknown) => moment(value) && value >= 0 ? value : wrong();
+/** Without the fields that are not there. */
+const filled = <T extends object>(of: T) => Object.fromEntries(Object.entries(of).filter(([, value]) => value !== undefined)) as T;
+const attempt = <T>(make: () => T): T | undefined => { try { return make(); } catch { return undefined; } };
+
+const TONES: readonly string[] = ['user', 'agent', 'assistant', 'tool', 'thinking', 'system'];
+/** The rules by which the chat draws a row. Hidden rows and drafts have others. */
+const DRAWN = /^(?:bubble|activity|terminal|system):[a-z-]{1,40}$/;
+
+/** What the bubble of a photo, a file or a film is drawn from. Only a film is not one without the ID of its upload. */
+function savedFile(value: unknown, read: Read): ChatAttachment {
+  const { key, mime, filename, size, width, height, duration_ms, upload_id, still } = fields(value);
+  if (typeof mime !== 'string' || !/^[\w.+-]{1,60}\/[\w.+-]{1,90}$/.test(mime)) return wrong();
+  const film = mime.startsWith('video/');
+  return filled({ key: idOf(key), mime, filename: some(filename, name => read.text(name, SAVED_LINE)), size: some(size, amount), width: some(width, amount), height: some(height, amount),
+    duration_ms: some(duration_ms, amount), upload_id: film ? some(upload_id, idOf) : undefined, still: some(film ? still : undefined, of => {
+      const picture = fields(of);
+      return { key: idOf(picture.key), mime: picture.mime === 'image/jpeg' ? picture.mime : wrong(), bytes: amount(picture.bytes), width: amount(picture.width), height: amount(picture.height) };
+    }) });
+}
+/** The thread label of a row, with the words of the message it answers and no way to find that message. */
+function savedLabel(value: unknown, read: Read): PentacleTranscriptItem['threadOrigin'] {
+  const { direction, threadId, threadIds, title, colorKey, parent } = fields(value);
+  if (direction === 'for') return { direction, threadIds: read.list(threadIds).map(idOf) };
+  if (direction !== 'from') return wrong();
+  return filled({ direction: 'from' as const, threadId: idOf(threadId), title: some(title, of => read.text(of, SAVED_LINE)), colorKey: some(colorKey, read.code),
+    parent: some(parent, of => ({ streamId: '', messageId: '', daemonSeq: 0, preview: read.text(fields(of).preview ?? '', SAVED_LINE) })) });
+}
+function savedItem(value: unknown, read: Read): SavedItem {
+  const of = fields(value), { text, code } = read;
+  const rule = code(of.displayRule), tone = code(of.tone);
+  if (!DRAWN.test(rule) || !TONES.includes(tone) || typeof of.isUser !== 'boolean') return wrong();
+  return filled({ id: text(of.id, SAVED_LINE), timestamp: some(of.timestamp, at => when(at) ?? wrong()), timestampLabel: text(of.timestampLabel, 64), label: text(of.label, SAVED_LINE),
+    tone: tone as SavedItem['tone'], provider: code(of.provider), source: code(of.source), text: text(of.text, SAVED_TEXT), kind: code(of.kind), isUser: of.isUser, eventCase: code(of.eventCase),
+    displayRule: rule as SavedItem['displayRule'],
+    disclosure: some(of.disclosure, shown => {
+      const { mode, previewText, previewTail, expandable } = fields(shown);
+      // The saved row is closed and does not open, so the words behind it are not kept.
+      return mode === 'collapsed-preview' && typeof expandable === 'boolean'
+        ? { mode, previewText: text(previewText, SAVED_LINE), previewTail: text(previewTail, SAVED_LINE), expandable, expandedText: '' } : wrong();
+    }),
+    threadOrigin: some(of.threadOrigin, origin => savedLabel(origin, read)),
+    summary: some(of.summary, points => { const { text: short, revision } = fields(points); return { text: text(short, SAVED_TEXT), revision: amount(revision) }; }),
+    laneUpdate: some(of.laneUpdate, lane => {
+      const update = parseLaneUpdateEvent({ publish_kind: 'lane_update', raw: { lane_update: lane } }) ?? wrong();
+      // The card shows neither its source nor the states of the lane.
+      return { update_id: code(update.update_id), lane_id: '-', kind: update.kind, title: text(update.title, SAVED_LINE), summary: text(update.summary, SAVED_TEXT), ts: when(update.ts) ?? '',
+        source: { type: '', id: '' }, state: null, prior_state: null, owner_kind: null };
+    }),
+    dashboardLink: some(of.dashboardLink, board => {
+      const link = parseDashboardLinkEvent({ raw: { dashboard_link: board } }) ?? wrong();
+      return filled({ ...link, title: some(link.title, name => text(name, SAVED_LINE)), subtitle: some(link.subtitle, name => text(name, SAVED_LINE)) });
+    }),
+    attachments: some(of.attachments, files => read.list(files).map(file => savedFile(file, read))),
+    voice: some(of.voice, voice => ({ duration_s: amount(fields(voice).duration_s) })) });
+}
+const savedLines = (value: unknown, read: Read): readonly SavedLine[] => read.list(value).map(line => {
+  const of = fields(line);
+  return filled({ key: read.text(of.key, SAVED_LINE), kind: read.code(of.kind), label: read.text(of.label, SAVED_TEXT), title: some(of.title, title => read.text(title, SAVED_TEXT)),
+    aside: some(of.aside, aside => read.text(aside, SAVED_TEXT)), met: some(of.met, yes), inactive: some(of.inactive, yes) });
+});
+function savedFilings(value: unknown, read: Read): SavedRowParts['filings'] {
+  const { above, below } = fields(value);
+  const cards = (of: unknown): readonly SavedFiling[] => read.list(of).map(card => ({ items: read.list(fields(card).items).map(item => {
+    const { label, name, opens } = fields(item);
+    return filled({ label: read.text(label, SAVED_LINE), name: read.text(name, SAVED_LINE), opens: some(opens, yes) });
+  }) }));
+  return filled({ above: some(above, cards), below: some(below, cards) });
+}
+const savedKind = (value: unknown, read: Read) => { const { kind, subkind } = fields(value); return filled({ kind: read.code(kind), subkind: some(subkind, read.code) }); };
+function savedAnswered(value: unknown, read: Read): SavedAnswered {
+  const of = fields(value), long = (text: unknown) => read.text(text, SAVED_TEXT);
+  return filled({ source: read.text(of.source, SAVED_LINE), header: long(of.header), kind: some(of.kind, kind => savedKind(kind, read)), words: some(of.words, long),
+    selected: read.list(of.selected).map(label => read.text(label, SAVED_LINE)), text: some(of.text, long), note: some(of.note, long) });
+}
+/** A card that keeps its title only has no body here, whatever came with it. */
+function savedQuestion(value: unknown, read: Read): SavedQuestionCard {
+  const of = fields(value), titleOnly = some(of.titleOnly, yes);
+  const body = <T>(part: unknown, make: (part: unknown) => T) => { const made = some(part, make); return titleOnly ? undefined : made; };
+  return filled({ count: amount(of.count), from: idOf(of.from), source: read.text(of.source, SAVED_LINE), title: some(of.title, title => read.text(title, SAVED_LINE)),
+    words: body(of.words, text => read.text(text, SAVED_TEXT)),
+    options: body(of.options, options => read.list(options).map(option => {
+      const { label, description } = fields(option);
+      return filled({ label: read.text(label, SAVED_LINE), description: some(description, text => read.text(text, SAVED_TEXT)) });
+    })),
+    field: body(of.field, yes), later: some(of.later, yes), skip: some(of.skip, yes), lane: some(of.lane, read.code),
+    kind: some(of.kind, kind => savedKind(kind, read)), titleOnly });
+}
+function savedBelow(value: unknown, read: Read): SavedBelow {
+  const { question, recap } = fields(value);
+  return filled({ question: some(question, card => savedQuestion(card, read)), recap: some(recap, text => read.text(text, SAVED_TEXT)) });
+}
+const hasBelow = (below?: SavedBelow) => !!below?.question || !!below?.recap;
+/** A message of the file with its parts. What it is without them has been checked. */
+const withParts = (row: SavedMessage & Record<string, unknown>): SavedMessage => filled({ ...row, id: some(row.id, id => fromFile.text(id, SAVED_LINE)), added: some(row.added, yes),
+  row: some(row.row, item => savedItem(item, fromFile)), lines: some(row.lines, lines => savedLines(lines, fromFile)), filings: some(row.filings, cards => savedFilings(cards, fromFile)),
+  notice: some(row.notice, note => fromFile.text(note, SAVED_LINE)), answered: some(row.answered, card => savedAnswered(card, fromFile)) });
+
+const plainChat = (value: unknown, thread: boolean): value is SavedChat => record(value) && moment(value.at)
   && (thread ? plainId(value.thread) : value.thread === undefined)
   && (value.chat === undefined || Array.isArray(value.chat) && value.chat.length === 2 && value.chat.every(plainId))
   && Array.isArray(value.rows) && value.rows.length <= SAVED_MESSAGES
   && value.rows.every(row => record(row) && typeof row.mine === 'boolean' && (row.sent === undefined || (row.mine && row.sent === true)) && optional(row.at, 64) && words(row.text, SAVED_TEXT) && optional(row.points, SAVED_TEXT)
-    && (row.origin === undefined || record(row.origin) && plainId(row.origin.threadId) && words(row.origin.title, SAVED_LINE) && optional(row.origin.colorKey, 64))
+    && (row.origin === undefined || record(row.origin) && plainId(row.origin.threadId) && words(row.origin.title, SAVED_LINE) && optional(row.origin.colorKey, 64) && optional(row.origin.quote, SAVED_LINE))
     && (row.to === undefined || Array.isArray(row.to) && row.to.length <= SAVED_THREADS && row.to.every(plainId)));
+function savedChat(value: unknown, thread: boolean): SavedChat {
+  if (!plainChat(value, thread)) return wrong();
+  return filled({ ...value, rows: value.rows.map(withParts), below: some(value.below, below => savedBelow(below, fromFile)) });
+}
 /** All or nothing: a file with one wrong part is damaged. */
 function decode(text: string): Saved | null {
   if (text.length > SAVED_BYTES) return null;
   let value: unknown;
   try { value = JSON.parse(text); } catch { return null; }
-  if (!record(value) || (value.v !== 1 && value.v !== 2 && value.v !== 3) || !words(value.scope, 128)
+  if (!record(value) || ![1, 2, 3, 4].includes(value.v as number) || !words(value.scope, 128)
     || (value.protectedHome !== undefined && typeof value.protectedHome !== 'boolean')
-    || !optional(value.homeName, SAVED_LINE) || (value.home !== undefined && !savedChat(value.home, false))
-    || !Array.isArray(value.chats) || value.chats.length > SAVED_THREADS || !value.chats.every(chat => savedChat(chat, true))) return null;
-  const { list } = value;
+    || !optional(value.homeName, SAVED_LINE) || !Array.isArray(value.chats) || value.chats.length > SAVED_THREADS) return null;
+  const { list, home, chats } = value;
   if (list !== undefined && !(record(list) && moment(list.at) && typeof list.filtered === 'boolean' && Array.isArray(list.rows)
     && list.rows.length <= SAVED_LIST_ROWS && list.rows.every(row => record(row) && plainId(row.id)
       && words(row.title, SAVED_LINE) && optional(row.at, 64) && optional(row.preview, SAVED_LINE) && optional(row.color, 64)))) return null;
-  return value as Saved;
+  const parts = attempt(() => ({ ...(home !== undefined && { home: savedChat(home, false) }), chats: (chats as unknown[]).map(chat => savedChat(chat, true)) }));
+  return parts ? { ...value as Saved, ...parts } : null;
 }
 
 const bytes = (value: unknown) => utf8ToBytes(JSON.stringify(value)).length + 32;
@@ -163,34 +291,62 @@ function newest<T>(rows: readonly T[], room: number): readonly T[] {
   while (from > 0 && (room -= bytes(rows[from - 1])) >= 0) from--;
   return from ? rows.slice(from) : rows;
 }
-/** Over the limit the thread opened longest ago goes first, then the oldest rows of Home, then the last of the list. */
-function fitted(saved: Saved): Saved {
+/** A row that the chat draws as a message of the person or of the agent. A tool row can have the rule of one. */
+const isMessage = (row: SavedItem) => row.isUser || row.displayRule === 'bubble:assistant' && row.tone !== 'agent' && !row.laneUpdate && row.kind !== 'TOOL_RESULT'
+  && !(row.disclosure && row.tone === 'tool');
+/** A chat without the long words of its cards and tool rows. The messages keep theirs. */
+function brief<T extends SavedChat | undefined>(chat: T): T {
+  if (!chat) return chat;
+  const short = (text: string) => plain(text, SAVED_SHORT);
+  const rows = chat.rows.map(message => {
+    const { row, answered } = message;
+    if (row && answered) return { ...message, row: { ...row, text: short(row.text) },
+      answered: filled({ ...answered, words: undefined, text: some(answered.text, text => short(text as string)), note: undefined }) };
+    if (!row || isMessage(row)) return message;
+    return { ...message, row: { ...row, text: short(row.text), ...(row.disclosure && { disclosure: { ...row.disclosure, previewText: short(row.disclosure.previewText) } }),
+      ...(row.laneUpdate && { laneUpdate: { ...row.laneUpdate, summary: short(row.laneUpdate.summary) } }) } };
+  });
+  const { question } = chat.below ?? {};
+  return { ...chat, rows, ...(question && { below: { ...chat.below, question: savedQuestion({ ...question, titleOnly: true }, fromFile) } }) };
+}
+/** Over the limit the words of cards and tool rows go first, then the thread opened longest ago, then the oldest rows of Home, then the last of the list. */
+function fitted(whole: Saved): Saved {
+  if (bytes(whole) <= SAVED_BYTES) return whole;
+  const saved: Saved = { ...whole, home: brief(whole.home), chats: whole.chats.map(brief) };
   if (bytes(saved) <= SAVED_BYTES) return saved;
   let room = SAVED_BYTES - 1024;
   let { list, home } = saved;
   if (list) list = { ...list, rows: [...newest([...list.rows].reverse(), room)].reverse() };
   room -= bytes(list ?? 0);
-  if (home) home = { ...home, rows: newest(home.rows, room) };
+  if (home) home = { ...home, rows: newest(home.rows, room - bytes(home.below ?? 0)) };
   room -= bytes(home ?? 0);
   const last = saved.chats.findIndex(chat => (room -= bytes(chat)) < 0);
   return { ...saved, list, home, chats: last < 0 ? saved.chats : saved.chats.slice(0, last) };
 }
+
+/**
+ * What the screen of a chat shows besides the rows of its history. A field that is left out is not known yet, and the
+ * copy keeps what it had. One that is there is the whole answer, also when it is empty.
+ */
+export type ShownParts = {
+  /** By the `id` of the live row. */
+  readonly lines?: ReadonlyMap<string, readonly SavedLine[]>;
+  readonly filings?: ReadonlyMap<string, NonNullable<SavedRowParts['filings']>>;
+  readonly notices?: ReadonlyMap<string, string>;
+  /** The rows that the chat puts between those of its history: answered questions, messages of Home and receipts. */
+  readonly added?: readonly PentacleTranscriptItem[];
+  readonly below?: SavedBelow;
+};
+type Shown = { readonly parts: ShownParts; readonly chat?: readonly [string, string]; readonly socketGeneration: number };
 
 /** Where a thread's messages are: an agent's chat in the stream, or the pages read of its own record. */
 export type SavedSource = { readonly chat?: ThreadLead | null; readonly pages?: readonly ThreadTimeline[] };
 type Source = { readonly chat?: readonly [string, string]; readonly pages?: readonly ThreadTimeline[]; readonly socketGeneration: number;
   /** When the service confirmed the pages. A chat in the stream is confirmed as long as its connection stands. */ readonly at: number };
 
-function pageMessages(threadId: string, pages: readonly ThreadTimeline[]): SavedMessage[] {
-  return mergeThreadTimelinePages(pages).flatMap(entry => {
-    const kind = threadEntryPresentation(entry);
-    // A row that names another thread, or none, is not this thread's own.
-    const own = entry.subject_stream.startsWith('thread:') ? entry.subject_stream === 'thread:' + threadId : entry.pointer.thread_id === threadId;
-    const { text, full, sourceMissing } = threadEntryBody(entry);
-    return own && kind !== 'activity' && !sourceMissing && text.trim() && !(kind === 'input' && parseNotificationAnswerNotice(text))
-      ? [{ mine: kind === 'input', ...(threadHistorySent(entry) && { sent: true as const }), at: when(entry.happened_at), text: messageWords(text, kind === 'input'), ...(kind === 'input' && full && shortPoints(text, decodeMessageSummary(entry.summary))) }] : [];
-  }).slice(-SAVED_MESSAGES);
-}
+/** A saved message with the ID of its live row, by which the screen names the parts at it. */
+type Taken = { readonly id: string; readonly message: SavedMessage };
+const savedId = (id: string) => plain(id, SAVED_LINE);
 
 type StreamState = ReturnType<typeof stream.getPentacleStreamState>;
 /** What the service has confirmed: no waiting, failed or local row. */
@@ -198,35 +354,175 @@ type StreamState = ReturnType<typeof stream.getPentacleStreamState>;
 // service (a server row) or by the number of its echo (a row of this run); only a row of this run without either still waits.
 export const confirmedRow = (row: PentacleTranscriptItem) => !row.sendState && !row.pending && !row.queuedWhileWorking && !row.id.startsWith('fallback:')
   && (!row.optimisticId || row.correlatedDaemonSeq != null || row.daemonSeq != null);
-/** Only messages: no question, no answer to one, also not as the notice the agent got, and nothing the chat draws as a card or a line of activity. */
-export function savedRow(row: PentacleTranscriptItem): SavedMessage | undefined {
-  return confirmedRow(row) && !row.notificationId && !row.replyToQuestionId && row.text.trim()
-    && (row.isUser ? !parseNotificationAnswerNotice(row.text) : row.displayRule === 'bubble:assistant' && row.tone !== 'agent' && !row.laneUpdate)
+/** A row with its display fields only. A credential in its words takes its preview, too, which can hold the start of one. */
+function itemMessage(row: PentacleTranscriptItem): SavedMessage | undefined {
+  const secret = looksSecret(row.text) || looksSecret(row.disclosure?.expandedText ?? '');
+  const text = !row.text.trim() ? '' : secret ? NOT_SAVED : row.disclosure ? plain(row.text, SAVED_LINE) : isMessage(row) ? messageWords(row.text, row.isUser) : row.text;
+  // A file in a form that the phone cannot read has no place in the picture.
+  const attachments = row.attachments?.flatMap(file => attempt(() => savedFile(file, fromScreen)) ?? []);
+  const item = attempt(() => savedItem({ ...row, text, timestamp: when(row.timestamp), attachments: attachments?.length ? attachments : undefined,
+    threadOrigin: row.threadOrigin && attempt(() => savedLabel(row.threadOrigin, fromScreen)), summary: row.isUser && !secret && row.summary && !looksSecret(row.summary.text) ? row.summary : undefined,
+    ...(row.disclosure && secret && { disclosure: { ...row.disclosure, previewText: NOT_SAVED, previewTail: '' } }) }, fromScreen));
+  // A divider is a line, with or without words.
+  return item && (item.text || item.attachments || item.laneUpdate || item.dashboardLink || item.voice || item.displayRule === 'terminal:divider')
+    ? { mine: row.isUser, ...(item.timestamp && { at: item.timestamp }), text: '', row: item } : undefined;
+}
+/**
+ * A plain message as its words, any other row that the chat draws as a `row`. The answer to a question that a chat holds
+ * as a notice is none of them: only the chat knows whether it shows it, and hands it over (`ShownParts.added`).
+ */
+export function savedRow(row: PentacleTranscriptItem, showTurnDuration = true): SavedMessage | undefined {
+  if (!showTurnDuration && ['terminal:divider', 'activity:turn-summary'].includes(row.displayRule)) return undefined;
+  if (!confirmedRow(row) || row.eventCase === 'agent-question-answer' || parseNotificationAnswerNotice(row.text)) return undefined;
+  if (!isMessage(row) || row.attachments?.length || row.dashboardLink || row.voice) return itemMessage(row);
+  return row.text.trim()
     ? { mine: row.isUser, at: when(row.timestamp), text: messageWords(row.text, row.isUser), ...(row.isUser && shortPoints(row.text, row.summary)), ...savedOrigin(row.threadOrigin) } : undefined;
 }
 /** The thread label of the live row, as far as it can be drawn again without the service. */
 function savedOrigin(origin: PentacleTranscriptItem['threadOrigin']): Pick<SavedMessage, 'origin' | 'to'> {
   // Without a title of its own the label takes the title of the saved list, as the live chat takes its record.
   if (origin?.direction === 'from') return plainId(origin.threadId)
-    ? { origin: { threadId: origin.threadId, title: plain(origin.title ?? '', SAVED_LINE), ...(origin.colorKey && words(origin.colorKey, 64) && { colorKey: origin.colorKey }) } } : {};
+    ? { origin: { threadId: origin.threadId, title: plain(origin.title ?? '', SAVED_LINE), ...(origin.colorKey && words(origin.colorKey, 64) && { colorKey: origin.colorKey }),
+      ...(origin.parent?.preview && { quote: plain(origin.parent.preview, SAVED_LINE) }) } } : {};
   if (origin?.direction === 'for') { const to = origin.threadIds.filter(plainId).slice(0, SAVED_THREADS); return to.length ? { to } : {}; }
   return {};
 }
-function chatMessages(state: StreamState, streamId: string): SavedMessage[] {
+
+type Question = NonNullable<PentacleNotification['question']> & { readonly questions?: readonly Question[] };
+const questionsOf = ({ question }: PentacleNotification) => question ? [question as Question, ...(question as Question).questions ?? []] : [];
+const isPrivate = (notification: PentacleNotification) => questionsOf(notification).some(({ card }) => privateQuestionCard(card));
+/** The answered card of a live row. */
+type Completed = { readonly question: { readonly question_id?: string; readonly header?: string; readonly prompt: string; readonly typed_card?: unknown;
+  readonly options: readonly { readonly index: number; readonly label: string }[] }; readonly answer: { readonly selectedIndices: readonly number[]; readonly text: string; readonly note: string } };
+const completedOf = (row: PentacleTranscriptItem) => (row as { completed?: Completed }).completed;
+/** The closed card as words, without what it shows only when it is opened. A credential in any of them takes the whole card. */
+function answeredCard(source: string, { question, answer }: Completed): SavedAnswered | undefined {
+  const typed = record(question.typed_card) && typeof question.typed_card.kind === 'string' ? question.typed_card : undefined;
+  if (privateQuestionCard(typed) || [question.prompt, answer.note].some(looksSecret)) return undefined;
+  const subkind = typed?.kind === 'review' && !typed.report ? 'design' : typed?.subkind;
+  const card = attempt(() => savedAnswered({ source, header: question.header || question.prompt, kind: typed && { kind: typed.kind, subkind: subkind ?? undefined },
+    selected: question.options.filter(option => answer.selectedIndices.includes(option.index)).map(option => option.label), text: answer.text || undefined }, fromScreen));
+  return card && ![card.header, card.text, ...card.selected].includes(NOT_SAVED) ? card : undefined;
+}
+/** The question that this row asks or answers, as the service gave it. */
+const questionOf = (state: StreamState, row: PentacleTranscriptItem) => {
+  const asked = completedOf(row)?.question.question_id ?? row.replyToQuestionId;
+  return (state.notifications ?? []).find(item => item.notification_id === row.notificationId || !!asked && questionsOf(item).some(({ question_id }) => question_id === asked));
+};
+/** A row between those of the history, once the service has confirmed what it says. */
+function addedMessage(state: StreamState, row: PentacleTranscriptItem): SavedMessage | undefined {
+  if (!confirmedRow(row)) return undefined;
+  const sent = row.isUser && row.receiptCaption === 'sent' ? { sent: true as const } : {};
+  if (row.source === 'question-answer' || row.eventCase === 'agent-question-answer' || completedOf(row)) {
+    const notification = questionOf(state, row) as PentacleNotification & { client_resolution_pending?: boolean; client_resolution_error?: string } | undefined;
+    const answered = !!notification && ['answered', 'resolved'].includes(notification.state) && !notification.client_resolution_pending && !notification.client_resolution_error;
+    const message = answered && !isPrivate(notification) && !looksSecret(row.text) ? itemMessage(row) : undefined;
+    const completed = completedOf(row), card = completed && answeredCard(row.label, completed);
+    return message && (card || !completed) ? { ...message, ...sent, ...(card && { answered: card }) } : undefined;
+  }
+  // With a note of its own the source of a message of Home is missing.
+  const message = /^(?:linked:|thread-receipt:)/.test(row.id) && !(row as { notice?: string }).notice ? savedRow(row) : undefined;
+  return message && { ...message, ...sent };
+}
+
+/** What the chat makes of a change of the thread. Oldest first, as `seen` holds the leads named before. */
+function activityWords(entry: ThreadTimelineEntry, seen: Set<unknown>): string | undefined {
+  const { text, sourceMissing } = threadEntryBody(entry);
+  if (entry.subject_kind === 'thread_event' && entry.entry_kind === 'thread_event') {
+    const source = entry.pointer.thread_id, before = seen.has(source);
+    if (entry.detail === 'renamed') return !sourceMissing && text.trim() ? `Renamed to ${text}` : 'Thread renamed';
+    if (entry.detail === 'opened') return sourceMissing ? 'Thread opened' : undefined;
+    if (typeof source === 'string' && (entry.detail === 'lead_set' || entry.detail === 'lead_cleared')) seen.add(source);
+    if (entry.detail === 'lead_cleared') return 'Thread lead removed';
+    if (entry.detail === 'lead_set') return before || /^\S+ @ \S+ replaces /.test(entry.opening_words) ? 'Thread lead changed' : sourceMissing ? 'Thread lead updated' : undefined;
+  }
+  return sourceMissing || !/[\p{L}\p{N}]/u.test(text) || /^activity$/i.test(text.trim()) ? undefined : text;
+}
+function pageMessages(threadId: string, pages: readonly ThreadTimeline[]): Taken[] {
+  const entries = mergeThreadTimelinePages(pages);
+  const seen = new Set<unknown>();
+  const inputs = new Map<string, number>();
+  for (const entry of entries) if (entry.request_id && threadEntryPresentation(entry) === 'input') inputs.set(entry.request_id, (inputs.get(entry.request_id) ?? 0) + 1);
+  return entries.flatMap(entry => {
+    const kind = threadEntryPresentation(entry), mine = kind === 'input';
+    // A row that names another thread, or none, is not this thread's own.
+    const own = entry.subject_stream.startsWith('thread:') ? entry.subject_stream === 'thread:' + threadId : entry.pointer.thread_id === threadId;
+    if (!own || threadAnswerId(entry)) return [];
+    // The chat names a message that was sent here by its request, unless two entries have the same one.
+    const id = mine && entry.request_id && inputs.get(entry.request_id) === 1
+      ? threadInputRowId(entry.request_id) : JSON.stringify([entry.subject_kind, entry.subject_id, entry.subject_stream]);
+    const row = { id, timestamp: entry.happened_at, timestampLabel: '', label: entry.author || '', provider: '', source: 'thread-timeline' };
+    if (kind === 'activity') {
+      const text = activityWords(entry, seen);
+      const message = text && itemMessage({ ...row, text, kind: 'SYSTEM', tone: 'system', eventCase: 'unknown', isUser: false, displayRule: 'activity:system' });
+      return message ? [{ id, message }] : [];
+    }
+    const { text, full, sourceMissing } = threadEntryBody(entry);
+    if (sourceMissing || (mine && parseNotificationAnswerNotice(text))) return [];
+    const dashboardLink = full && !mine && parseDashboardLinkEvent({ raw: { dashboard_link: entry.dashboard_link } }) || undefined;
+    const media = full ? mine || dashboardLink ? entry as { attachments?: unknown; voice?: unknown } : threadFilmMedia(entry) : {};
+    const attachments = Array.isArray(media.attachments) ? media.attachments as ChatAttachment[] : undefined;
+    const voice = mine && record(media.voice) ? media.voice as PentacleTranscriptItem['voice'] : undefined;
+    const sent = threadHistorySent(entry) && { sent: true as const }, summary = mine && full ? decodeMessageSummary(entry.summary) : undefined;
+    if (attachments?.length || dashboardLink || voice) {
+      const message = itemMessage({ ...row, text, attachments, dashboardLink, voice, summary, kind: mine ? 'USER' : 'ASSIST', tone: mine ? 'user' : 'assistant',
+        eventCase: mine ? 'user-message' : 'assistant-message', isUser: mine, displayRule: mine ? 'bubble:user' : 'bubble:assistant' });
+      return message ? [{ id, message: { ...message, ...sent } }] : [];
+    }
+    return text.trim() ? [{ id, message: { mine, ...sent, at: when(entry.happened_at), text: messageWords(text, mine), ...shortPoints(text, summary) } }] : [];
+  }).slice(-SAVED_MESSAGES);
+}
+function chatMessages(state: StreamState, streamId: string): Taken[] {
   const receipts = streamId !== ASSISTANT_STREAM_ID && threadReceipts(peekEventsForStream(state, streamId));
-  return (selectSessionDetail(state, streamId, { visibleCount: SAVED_MESSAGES, includeDraft: false })?.transcriptItems ?? []).flatMap(row => {
-    const copy = savedRow(row);
-    return copy && receipts && threadEchoSent(row, receipts) ? { ...copy, sent: true as const } : copy ?? [];
+  const turnTimes = getUserPreference('showTurnDuration');
+  return (selectSessionDetail(state, streamId, { visibleCount: SAVED_MESSAGES, includeDraft: false, showToolActions: getUserPreference('showToolActions'),
+    includeTurnTimes: turnTimes })?.transcriptItems ?? []).flatMap(row => {
+    const question = questionOf(state, row);
+    const copy = question && isPrivate(question) ? undefined : savedRow(row, turnTimes);
+    return copy ? [{ id: row.id, message: receipts && threadEchoSent(row, receipts) ? { ...copy, sent: true as const } : copy }] : [];
+  });
+}
+/** The rows with what the screen showed between and at them. What it does not know yet is taken from the held copy. */
+function withShown(state: StreamState, rows: readonly Taken[], shown: ShownParts | undefined, held: SavedChat | undefined): SavedMessage[] {
+  const idIn = (message: SavedMessage) => message.id ?? message.row?.id;
+  const before = new Map(held?.rows.map(message => [idIn(message), message]));
+  const added = shown?.added ? shown.added.flatMap(row => { const message = addedMessage(state, row); return message ? [{ id: row.id, message: { ...message, added: true as const } }] : []; })
+    : held?.rows.flatMap(({ lines, filings, notice, ...message }) => message.added ? [{ id: idIn(message) ?? '', message }] : []) ?? [];
+  const replaced = new Map(added.map(row => [savedId(row.id), row]));
+  const all = rows.map(row => { const other = replaced.get(savedId(row.id)); replaced.delete(savedId(row.id)); return other ?? row; });
+  for (const row of replaced.values()) {
+    const at = Date.parse(row.message.at ?? '');
+    const next = all.findIndex(({ message }) => Date.parse(message.at ?? '') > at);
+    all.splice(next < 0 ? all.length : next, 0, row);
+  }
+  return all.slice(-SAVED_MESSAGES).map(({ id, message }) => {
+    const old = before.get(savedId(id));
+    const lines = shown?.lines ? attempt(() => some(shown.lines!.get(id), of => savedLines(of, fromScreen))) : old?.lines;
+    const filings = shown?.filings ? attempt(() => some(shown.filings!.get(id), of => savedFilings(of, fromScreen))) : old?.filings;
+    const notice = shown?.notices ? attempt(() => some(shown.notices!.get(id), of => fromScreen.text(of, SAVED_LINE))) : old?.notice;
+    const parts = { ...(lines?.length && { lines }), ...((filings?.above?.length || filings?.below?.length) && { filings }), ...(notice && { notice }) };
+    return { ...message, ...(!message.row && (message.added || Object.keys(parts).length) && { id: savedId(id) }), ...parts };
   });
 }
 
 const bindingOf = (chat?: ThreadLead | null) => chat ? [chat.stream_id, chat.generation] as const : undefined;
 const homeSession = (state: StreamState) => state.sessions.find(session => session.stream_id === ASSISTANT_STREAM_ID);
 const sameBinding = (left?: readonly [string, string], right?: readonly [string, string]) => left?.[0] === right?.[0] && left?.[1] === right?.[1];
-/** What is left of a copy without these threads and agents' chats. */
-const permitted = (of: Saved, refused: readonly string[]): Saved => ({ ...of, ...(refused.includes(ASSISTANT_STREAM_ID) && { home: undefined, homeName: undefined }),
-  chats: of.chats.filter(chat => !refused.includes(chat.thread!) && !refused.includes(chat.chat?.[0] ?? '')),
-  list: of.list && { ...of.list, rows: of.list.rows.filter(row => !refused.includes(row.id)) } });
+/** A copy without the questions of these agents. */
+function unasked<T extends SavedChat | undefined>(chat: T, by: (streamId: string) => boolean): T {
+  if (!chat?.below?.question || !by(chat.below.question.from)) return chat;
+  const { question, ...below } = chat.below;
+  return { ...chat, below: hasBelow(below) ? below : undefined };
+}
+const notEmpty = (chat: SavedChat | undefined) => !!chat && (chat.rows.length > 0 || hasBelow(chat.below));
+/** What is left of a copy without these threads and agents' chats. A question of theirs, or of `others`, goes from every chat. */
+function permitted(of: Saved, refused: readonly string[], others: readonly string[] = []): Saved {
+  const agents = new Set([...refused, ...others, ...of.chats.flatMap(({ thread, chat }) => chat && refused.includes(thread!) ? [chat[0]] : [])]);
+  const home = refused.includes(ASSISTANT_STREAM_ID) ? undefined : unasked(of.home, id => agents.has(id));
+  return { ...of, ...(refused.includes(ASSISTANT_STREAM_ID) && { homeName: undefined }), home: notEmpty(home) ? home : undefined,
+    chats: of.chats.filter(chat => !refused.includes(chat.thread!) && !refused.includes(chat.chat?.[0] ?? '')).map(chat => unasked(chat, id => agents.has(id))).filter(notEmpty),
+    list: of.list && { ...of.list, rows: of.list.rows.filter(row => !refused.includes(row.id)) } };
+}
 const closedRow = (row: ThreadOverview) => !!row.merged_into || row.state === 'finished' || row.state === 'unregistered';
 
 export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date.now }: {
@@ -244,8 +540,10 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
   /** Threads of the last complete list. */
   let open: ReadonlySet<string> | undefined;
   const sources = new Map<string, Source>();
+  /** What the screens handed over, of Home and of each thread. */
+  const shown = new Map<string, Shown>();
   /** What was taken last of Home and of each thread. */
-  const taken = new Map<string, unknown>();
+  const taken = new Map<string, readonly unknown[]>();
   /** Chats whose history was refused, by the connection that said so. */
   const deniedOn = new Map<string, number>();
   let transport: ReturnType<typeof stream.voiceTransportSnapshot> | undefined;
@@ -288,7 +586,7 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
    * file is, only an answer about the phone itself deletes it: another server may have refused (`refusedUnread`).
    */
   function erase(file = !!scope) {
-    sources.clear(); taken.clear();
+    sources.clear(); shown.clear(); taken.clear();
     open = undefined;
     clearTimeout(timer); timer = undefined;
     clearTimeout(expiry);
@@ -320,7 +618,7 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
     written = found;
     // Both Home and agent chats used the old echo filter, so their saved
     // streams can omit delivered messages. Ledger pages were unaffected.
-    const kept: Saved = decoded.v === 3 ? decoded : { ...decoded, v: 3, home: undefined,
+    const kept: Saved = decoded.v === 4 ? decoded : decoded.v === 3 ? { ...decoded, v: 4 } : { ...decoded, v: 4, home: undefined,
       chats: decoded.v === 2 ? decoded.chats.filter(copy => !copy.chat) : [] };
     show(current(owed.length ? permitted(kept, owed.map(id => id.replace(`${scope}:`, ''))) : kept));
     if (saved !== decoded) commit();
@@ -338,7 +636,7 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
     onList();
     retire(stream.getPentacleStreamState());
   }
-  const base = (): Saved => saved ?? { v: 3, scope: scope!, chats: [] };
+  const base = (): Saved => saved ?? { v: 4, scope: scope!, chats: [] };
   // Asked with every change of the stream, so the account is hashed once for each state of the connection.
   let hashed: { of?: typeof transport; scope?: string } = {};
   const account = () => {
@@ -348,7 +646,12 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
   };
   const accepted = () => !!scope && !off && !!transport?.ready && transport.socketGeneration !== refusedOn && account() === scope;
 
-  const forget = (threadId: string) => { sources.delete(threadId); taken.delete(threadId); };
+  const forget = (threadId: string) => { sources.delete(threadId); shown.delete(threadId); taken.delete(threadId); };
+  /** What the screens handed over does not bring back a question of these agents. */
+  function unask(agents: readonly string[]) {
+    for (const [id, { parts, ...of }] of shown) if (parts.below?.question && agents.includes(parts.below.question.from))
+      shown.set(id, { ...of, parts: { ...parts, below: { ...parts.below, question: undefined } } });
+  }
   /** This thread was refused, closed or combined, or is no longer there. */
   function drop(threadId: string) {
     without(id => id === threadId);
@@ -386,7 +689,10 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
   function bind(threadId: string, chat?: ThreadLead | null) {
     const now = bindingOf(chat);
     const source = sources.get(threadId);
+    const handed = shown.get(threadId);
     if (source && !sameBinding(source.chat, now)) forget(threadId);
+    // The screen can hand over the parts of the new one before it names it here.
+    if (handed && sameBinding(handed.chat, now)) shown.set(threadId, handed); else shown.delete(threadId);
     if (saved?.chats.some(held => held.thread === threadId && !sameBinding(held.chat, now))) {
       show({ ...saved, chats: saved.chats.filter(held => held.thread !== threadId) });
       commit();
@@ -397,21 +703,27 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
     if (!transport) return;
     deniedOn.set(streamId, transport.socketGeneration);
     for (const [id, source] of sources) if (source.chat?.[0] === streamId) forget(id);
+    unask([streamId]);
     owe(streamId);
     if (!saved) return;
-    const chats = saved.chats.filter(chat => chat.chat?.[0] !== streamId);
-    const home = streamId === ASSISTANT_STREAM_ID ? undefined : saved.home;
-    if (chats.length === saved.chats.length && home === saved.home) return;
+    const asked = (id: string) => id === streamId;
+    const chats = saved.chats.filter(chat => chat.chat?.[0] !== streamId).map(chat => unasked(chat, asked)).filter(notEmpty);
+    const left = streamId === ASSISTANT_STREAM_ID ? undefined : unasked(saved.home, asked);
+    const home = notEmpty(left) ? left : undefined;
+    if (chats.length === saved.chats.length && chats.every((chat, index) => chat === saved!.chats[index]) && home === saved.home) return;
     show({ ...saved, chats, home });
     commit();
   }
   function without(gone: (threadId: string) => boolean) {
-    for (const id of sources.keys()) if (gone(id)) forget(id);
+    const agents = [...[...sources].map(([id, { chat }]) => [id, chat] as const), ...saved?.chats.map(({ thread, chat }) => [thread!, chat] as const) ?? []]
+      .flatMap(([id, chat]) => chat && gone(id) ? [chat[0]] : []);
+    unask(agents);
+    for (const id of new Set([...sources.keys(), ...shown.keys()])) if (id !== 'home' && gone(id)) forget(id);
     if (!saved) return;
-    const chats = saved.chats.filter(chat => !gone(chat.thread!));
-    const rows = saved.list?.rows.filter(row => !gone(row.id));
-    if (chats.length === saved.chats.length && rows?.length === saved.list?.rows.length) return;
-    show({ ...saved, chats, list: saved.list && { ...saved.list, rows: rows! } });
+    const refused = [...saved.chats.map(chat => chat.thread!), ...saved.list?.rows.map(row => row.id) ?? []].filter(gone);
+    const asked = [saved.home, ...saved.chats].some(chat => agents.includes(chat?.below?.question?.from ?? ''));
+    if (!refused.length && !asked) return;
+    show(permitted(saved, refused, agents));
     commit();
   }
   /** The one protection mode everything in the file was confirmed under. Not known is never a change. */
@@ -461,8 +773,8 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
   const emptied = (state: StreamState, chat: readonly [string, string]) => given(state, chat) && !peekEventsForStream(state, chat[0]).length;
   /** An emptied chat is a removal, and those do not wait for the next write. */
   function retire(state: StreamState) {
-    if (saved?.home && !peekEventsForStream(state, ASSISTANT_STREAM_ID).length && complete(state, ASSISTANT_STREAM_ID)
-      || saved?.chats.some(({ chat }) => chat && emptied(state, chat))) capture(false);
+    if (saved?.home?.rows.length && !peekEventsForStream(state, ASSISTANT_STREAM_ID).length && complete(state, ASSISTANT_STREAM_ID)
+      || saved?.chats.some(({ chat, rows }) => chat && rows.length && emptied(state, chat))) capture(false);
   }
   /** Takes what the app holds now. On leaving also the time, because a chat in the stream was confirmed until here. */
   function capture(leaving: boolean) {
@@ -471,29 +783,41 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
     if (!accepted() || locked) return;
     const state = stream.getPentacleStreamState();
     protection(state);
-    // A history that was given and holds nothing to save is an answer, too: the earlier messages go.
-    const take = (rows: readonly SavedMessage[], held: SavedChat | undefined, facts: Partial<SavedChat>, confirmed?: number): SavedChat | undefined => {
-      if (!rows.length) return undefined;
-      const same = !!held && JSON.stringify(held.rows) === JSON.stringify(rows);
-      const at = confirmed ?? (leaving || !same ? now() : held!.at);
-      return same && at <= held!.at ? held : { ...facts, at, rows };
+    // What a screen handed over counts for the agent it showed, on the connection it was shown on.
+    const handed = (key: string, chat?: readonly [string, string]) => {
+      const last = shown.get(key);
+      return last && last.socketGeneration === transport!.socketGeneration && sameBinding(last.chat, chat) ? last.parts : undefined;
     };
-    const fresh = (key: string, from: unknown) => {
-      if (!leaving && taken.has(key) && taken.get(key) === from) return false;
-      taken.set(key, from);
+    // A history that was given and holds nothing to save is an answer, too: the earlier messages go.
+    const take = (from: readonly Taken[], parts: ShownParts | undefined, held: SavedChat | undefined, facts: Partial<SavedChat>, confirmed?: number): SavedChat | undefined => {
+      const rows = withShown(state, from, parts, held);
+      const { below } = unasked({ at: 0, rows, below: parts?.below ? attempt(() => savedBelow(parts.below, fromScreen)) : held?.below },
+        id => deniedOn.get(id) === transport!.socketGeneration);
+      if (!rows.length && !hasBelow(below)) return undefined;
+      const same = !!held && JSON.stringify([held.rows, held.below]) === JSON.stringify([rows, hasBelow(below) ? below : undefined]);
+      const at = confirmed ?? (leaving || !same ? now() : held!.at);
+      return same && at <= held!.at ? held : { ...facts, at, rows, ...(hasBelow(below) && { below }) };
+    };
+    const settings = [getUserPreference('showToolActions'), getUserPreference('showTurnDuration')];
+    const fresh = (key: string, ...from: readonly unknown[]) => {
+      const last = taken.get(key), next = [...from, ...settings];
+      if (!leaving && last && next.every((part, index) => part === last[index])) return false;
+      taken.set(key, next);
       return true;
     };
     const before = base();
     let { home } = before;
-    if (homeSession(state) && complete(state, ASSISTANT_STREAM_ID) && fresh('home', state.eventBucketsByStream?.[ASSISTANT_STREAM_ID]))
-      home = take(chatMessages(state, ASSISTANT_STREAM_ID), home, {});
-    const held = new Map(before.chats.filter(({ chat }) => !chat || !emptied(state, chat)).map(chat => [chat.thread!, chat]));
+    const homeParts = handed('home');
+    if (homeSession(state) && complete(state, ASSISTANT_STREAM_ID) && fresh('home', state.eventBucketsByStream?.[ASSISTANT_STREAM_ID], homeParts))
+      home = take(chatMessages(state, ASSISTANT_STREAM_ID), homeParts, home, {});
+    const held = new Map(before.chats.filter(({ chat, rows }) => !chat || !rows.length || !emptied(state, chat)).map(chat => [chat.thread!, chat]));
     for (const [thread, source] of sources) {
       if (source.socketGeneration !== transport!.socketGeneration || (open && !open.has(thread))) continue;
       if (source.chat ? !given(state, source.chat) : !inTime(source.at)) continue;
       const streamId = source.chat?.[0];
-      if (!fresh(thread, streamId ? state.eventBucketsByStream?.[streamId] : source.pages)) continue;
-      const chat = take(streamId ? chatMessages(state, streamId) : pageMessages(thread, source.pages ?? []),
+      const parts = handed(thread, source.chat);
+      if (!fresh(thread, streamId ? state.eventBucketsByStream?.[streamId] : source.pages, parts)) continue;
+      const chat = take(streamId ? chatMessages(state, streamId) : pageMessages(thread, source.pages ?? []), parts,
         held.get(thread), { thread, ...(source.chat && { chat: source.chat }) }, streamId ? undefined : source.at);
       if (chat) held.set(thread, chat); else held.delete(thread);
     }
@@ -579,8 +903,19 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
       sources.set(thread, { ...(binding ? { chat: binding } : { pages }), socketGeneration: transport!.socketGeneration, at: now() });
       for (const id of sources.keys()) if (sources.size > SAVED_THREADS) forget(id);
       // A record that was emptied is a removal, and those do not wait for the next write.
-      if (!binding && saved?.chats.some(held => held.thread === thread) && !pageMessages(thread, pages ?? []).length) capture(false);
+      if (!binding && saved?.chats.some(held => held.thread === thread && held.rows.length) && !pageMessages(thread, pages ?? []).length) capture(false);
       else arm();
+    },
+    /**
+     * What the screen of Home or of a thread shows now besides its history. A thread that is an agent's chat names the agent,
+     * as in `hold`. Each call stands for the whole screen and takes the place of the one before.
+     */
+    holdParts(thread: string | 'home', parts: ShownParts, chat?: ThreadLead | null) {
+      if (!accepted() || !plainId(thread)) return;
+      shown.delete(thread);
+      shown.set(thread, { parts, chat: bindingOf(chat), socketGeneration: transport!.socketGeneration });
+      for (const id of shown.keys()) if (shown.size > SAVED_THREADS + 1 && id !== 'home') shown.delete(id);
+      arm();
     },
     drop,
     chat: (thread: string) => { const chat = saved?.chats.find(row => row.thread === thread); return chat && inTime(chat.at) ? chat : undefined; },
