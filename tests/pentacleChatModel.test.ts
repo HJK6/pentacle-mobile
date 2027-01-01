@@ -2236,7 +2236,7 @@ describe('showToolActions decision table', () => {
         raw: { source: 'claude-jsonl', subtype: 'turn-summary' },
       }),
       hiddenRules: [],
-      shownRules: [],
+      shownRules: ['activity:turn-summary'],
     },
     {
       name: 'turn summary empty',
@@ -2340,6 +2340,7 @@ test('selectSessionDetail re-filters the same events after a mid-stream showTool
     'bubble:user',
     'activity:command',
     'activity:thinking',
+    'activity:turn-summary',
     'bubble:assistant',
   ]);
 });
