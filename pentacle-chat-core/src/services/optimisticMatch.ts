@@ -25,13 +25,24 @@ export function parseServerEventTimeStrict(event: PentacleEvent): number | null 
 
 type VideoSend = Pick<OptimisticSendState, 'stream_id' | 'optimistic_id' | 'attachments' | 'video_home' | 'session_generation'>;
 
+/**
+ * The service stamps its copy of a message with the receipt as it stood on arrival, on the event itself or in its raw
+ * part. An agent's copy still says accepted then, and its arrival is the landing. Refused or unproven is neither.
+ */
+export function receiptDoubtsLanding(event: PentacleEvent): boolean {
+  const record = event as PentacleEvent & { receipt_state?: unknown; receipt_delivery?: unknown };
+  return [record.receipt_state, event.raw?.receipt_state, record.receipt_delivery, event.raw?.receipt_delivery]
+    .some(value => value != null && !['landed', 'accepted'].includes(String(value).trim().toLowerCase()));
+}
+
 /** A caption, request attempt or physical receipt never identifies a video send. */
 export function matchesVideoEcho(send: VideoSend, event: PentacleEvent): boolean {
   return event.kind === 'USER' && !event.client_origin && send.stream_id === event.stream_id
     && !!send.optimistic_id && event.optimistic_id === send.optimistic_id
     && sameChatVideo(send.attachments, event.attachments)
     && (send.video_home ? event.message_id === send.optimistic_id
-      : !!send.session_generation && event.session_generation === send.session_generation);
+      : !!send.session_generation && event.session_generation === send.session_generation)
+    && !receiptDoubtsLanding(event);
 }
 
 /**

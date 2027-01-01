@@ -250,6 +250,30 @@ test.each([[agent.stream_id,'same'],[origin.stream_id,'same'],[origin.stream_id,
   } finally {j.cleanup();}
 });
 
+test.each(['landed','accepted','not_landed','proof_unavailable'].flatMap(receipt=>[[receipt,'wire'],[receipt,'raw']]))('a video copy with the receipt %s (%s) reads as sent unless it was refused or is unproven',async (receipt,shape)=>{
+  const j=await connect(sessions);
+  try {
+    // The service stamps its copy as it arrives. An agent's copy still says accepted then, and is itself the proof.
+    const {worker,frames,row,control}=setup(j), landed=receipt==='landed' || receipt==='accepted';
+    const offer=await worker.videoOffer({streamId:agent.stream_id});
+    control.refuse=!landed;
+    await worker.sendVideo({uri,file,offer:offer!},'same',jest.fn());
+    const message=frames('send')[0], stamp={receipt_state:receipt,receipt_delivery:receipt};
+    j.socket.message({type:'chat.event',event:{...agent,session_id:agent.stream_id,kind:'USER',text:'same',attachments:[movie],
+      optimistic_id:message.optimistic_id,request_id:message.request_id,...(shape==='raw' ? {raw:stamp} : stamp),
+      daemon_seq:1,timestamp:new Date(Date.now()).toISOString()}});
+    jest.advanceTimersByTime(200);
+    await flush();
+    const core=require('pentacle-chat-core') as typeof import('pentacle-chat-core');
+    const mine=core.selectSessionDetail(j.stream.getPentacleStreamState(),agent.stream_id,{visibleCount:'all'})?.transcriptItems.filter(item=>item.isUser);
+    expect(mine?.map(item=>item.receiptCaption)).toEqual([landed ? 'sent' : undefined]);
+    // The refused or uncertain video keeps its own row with the error and Retry, and the copy does not stand in for it.
+    if (landed) return expect(row()).toBeUndefined();
+    expect(row()).toMatchObject({error:expect.any(String)});
+    expect(j.stream.videoEcho(row() as import('../src/services/outboxStore').OutboxVideo)).toBe(false);
+  } finally {j.cleanup();}
+});
+
 test.each(['agent', 'home', 'thread'])('picker requires a current receiver for %s and checks again on return', async kind => {
   const j=await connect(sessions);
   try {
