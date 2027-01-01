@@ -31,8 +31,9 @@ function movedStreams(before: StreamState, after: StreamState) {
   }
   if (before.notifications !== after.notifications) {
     const known = new Set(before.notifications.map(item => item.notification_id));
-    for (const { notification_id, question } of after.notifications)
-      if (question?.producer_stream_id && !known.has(notification_id)) moved.push(question.producer_stream_id);
+    // An answered question that is read again on a new start was asked before, and is no sign of life.
+    for (const { notification_id, question, state } of after.notifications)
+      if (state === 'open' && question?.producer_stream_id && !known.has(notification_id)) moved.push(question.producer_stream_id);
   }
   return moved;
 }
