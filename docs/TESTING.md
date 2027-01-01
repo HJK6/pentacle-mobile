@@ -121,12 +121,14 @@ runtime described in [Native builds](PENTACLE_MOBILE_BUILD.md).
 
 Run npm run test:scripts for the node:test suites: every `scripts/*.test.cjs`
 plus `test/testtime-jest-reporter.test.cjs` and `test/e2e/native/m1_cfu.test.cjs`,
-one file at a time. CI does not run them; they spawn real processes and use
-host tools. Prerequisites: node 22, writable temporary space (each suite owns
+one file at a time. They spawn real processes and use host tools, so CI runs
+them on a hosted Mac, without the two cases that need the release host; the
+workflow names both. Prerequisites: node 22, writable temporary space (each suite owns
 and removes its directories) and `sim-queue`, through `PENTACLE_SIM_QUEUE_BIN`
 or on PATH. Without `sim-queue`, the real-controller case in
 `scripts/sim-resource-guard.test.cjs` fails as a setup failure that names it.
-The full run took about 15 minutes on a macOS development host (2026-11-03).
+The full run took about 15 minutes on a macOS development host (2026-11-03)
+and about 22 minutes on the hosted Mac (2027-01-01).
 While iterating on one script, run node --test scripts/<file>.test.cjs.
 
 The explicit installed-client seam entry replays a same-run candidate daemon
@@ -193,7 +195,7 @@ Run the focused loop while iterating; run the partition row(s) your changed surf
 | `pentacle-chat-core/**` | `node --import tsx --test pentacle-chat-core/tests/<file>` | `npm --prefix pentacle-chat-core test` and `npm run test:unit` | yes (both) | core ≈ 4 s |
 | `test/e2e/tools/**`, `test/e2e/harness/**`, `test/e2e/tests/**` | `PYTHONPATH=test:test/e2e python3 -m pytest -q test/e2e/tests/<file>` | the portable pytest selection (the CI step's command) | yes | ≈ 100 s local |
 | `test/e2e/run_scenario.py`, `test/e2e/scenarios/**`, `test/e2e/recorder_preflight.py`, `test/e2e/wire_contract_validator.py` | `PYTHONPATH=test:test/e2e python3 -m pytest -q test/e2e/tests/test_run_scenario.py test/e2e/tests/test_recorder_preflight.py test/e2e/tests/test_native_capture.py` | portable pytest selection, plus one reachable scenario run (`python3 test/e2e/run_scenario.py <name>`) when behavior changes | pytest yes; scenario no | scenario: simulator host, per run |
-| `scripts/**` | `node --test scripts/<file>.test.cjs` | `npm run test:scripts` (node:test suites; needs `sim-queue` for one case) | no (host-bound) | recorded at the first measured run |
+| `scripts/**` | `node --test scripts/<file>.test.cjs` | `npm run test:scripts` (node:test suites; needs `sim-queue` for one case) | yes, except two host-bound cases | ≈ 22 min CI / ≈ 15 min local |
 | Gate-code pinned files (hash list in `scripts/storage-authority.cjs`) | as above | the row above, and the release coordinator decides whether certified gate identity changes | partially | — |
 | `ios/**`, `app.config.ts`, `eas.json`, non-dev `package-lock.json` delta, `metro.config.js`, native config plugins | `npm run validate`; `npx jest --runInBand --runTestsByPath tests/hermesRuntimeGuard.test.ts tests/prodBuildGuardrails.test.ts tests/prodBuildHostSigilGuard.test.ts` | `validate` + `test:unit`; full qualification per the release matrix row "Native/toolchain/runtime dependencies" | validate yes; full gate no | validate ≈ 35 s CI |
 | Daemon wire transport/model (`src/services/pentacleStream*.ts`, `src/model/**`, chat-core reducers) | `npx jest --runInBand --runTestsByPath tests/services/pentacleStream.test.ts tests/reconnectReplay.test.ts tests/pentacleStreamHistoryResume.test.ts tests/optimisticSendReconnect.test.ts tests/contracts/chat_sync_contracts.test.ts` | the TypeScript row plus the installed-client seam entry with a fresh daemon capture (§ above in this document) | seam: no | focused ≈ 15 s |
