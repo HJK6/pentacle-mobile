@@ -6844,7 +6844,7 @@ export function ComposerBar({
       // Photos after compression plus documents: one message is at most 20 MiB, refused before staging.
       const tooLarge = photos.length ? messageLimitRefusal(stagedAttachments, photos) : undefined;
       if (tooLarge) onError(tooLarge);
-      if (!tooLarge && photos.length && scope === stagingGeneration() && (!record || epoch === mediaEpoch.current))
+      if (!tooLarge && photos.length && scope === stagingGeneration())
         setStagedAttachments(prev => prev.some(a => a.video) ? prev : [...prev, ...photos].slice(0, MAX_CHAT_ATTACHMENTS));
       // A document copy that is not staged is not kept.
       else await Promise.all(photos.map(releaseStagedDocument));

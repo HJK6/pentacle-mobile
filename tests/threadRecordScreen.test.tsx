@@ -2084,6 +2084,25 @@ describe('thread media on the shared composer', () => {
     expect(frames(first ? start : append)).toHaveLength(0);
   });
 
+  test('words typed while a photo is made ready keep the photo', async () => {
+    let ready!:()=>void;
+    const wait=new Promise<void>(resolve=>{ready=resolve;});
+    const prepare=jest.spyOn(require('../src/services/imageCapture'),'compressForUpload').mockImplementation(async()=>{await wait;
+      return {uri:'file:///example.jpg',fileName:'example.jpg',bytes:123,mimeType:'image/jpeg',width:10,height:10};});
+    try {
+      show={...capable,media_protocol:'thread_media_v1'};
+      await editor(false,'composer-plus-button','list');
+      fireEvent.press(screen.getByTestId('composer-plus-button'));
+      fireEvent.press(await screen.findByTestId('composer-photo-button'));
+      await waitFor(()=>expect(prepare).toHaveBeenCalled());
+      fireEvent.changeText(screen.getByTestId('composer-input'),'typed meanwhile');
+      await waitFor(()=>expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('typed meanwhile'));
+      await act(async()=>{ready();await wait;});
+      await waitFor(()=>expect(screen.getByTestId('composer-attachment-remove-0')).toBeTruthy());
+      expect(screen.getByTestId('composer-input').props.value).toBe('typed meanwhile');
+    } finally {ready(); prepare.mockRestore();}
+  });
+
   // The library waits for its own export as well. Its files are not ours.
   test.each(['unchanged','typing','new agent','renewal','denied typing','denied new agent','other account','discard',
     'library typing','library renewal','library new agent'])('a video that takes a while is never dropped without a word: %s', async action=>{
