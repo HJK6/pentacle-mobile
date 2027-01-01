@@ -15,9 +15,9 @@ import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText, type 
 import { createThreadOpening, openingRefusal, type OpeningChange, type ThreadMedia, type ThreadOpening } from 'pentacle-chat-core';
 import { isRecordRefusal, threadPhotoInput, threadTargetMatches } from './threadSendProtocol';
 import { ThreadSendCoordinator } from './threadSendCoordinator';
-import { confirmedThreadRequests } from './threadTurnPresentation';
+import { confirmedThreadRequests, threadHistorySent } from './threadTurnPresentation';
 import { invalidateThreadReview, matchesThreadQuestion, sameThreadQuestion, subscribeThreadReviewInvalidation, type ThreadQuestionBinding } from './threadStatusContext';
-import { decodeThreadList, decodeThreadShow, threadReadAccessDenied, threadShowRequest, decodeThreadAppend, decodeThreadAppendStatus, threadTimelineRequest, type ThreadLead, type ThreadShow } from './threadLedger';
+import { decodeThreadList, decodeThreadShow, decodeThreadTimeline, threadReadAccessDenied, threadShowRequest, decodeThreadAppend, decodeThreadAppendStatus, threadTimelineRequest, type ThreadLead, type ThreadShow } from './threadLedger';
 import { THREAD_ARCHIVE, THREAD_RENAME, type threadArchiveRequest, type threadRenameRequest } from './threadManage';
 import { THREAD_REPLACE, THREAD_REPLACE_DISMISS, type dismissReplaceRequest, type replaceRequest } from './threadReplace';
 
@@ -7864,7 +7864,18 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string, acc
       || row.canonical_thread_id !== row.thread_id || row.merged_into !== null).map(row => row.thread_id));
     for (const id of hidden) withdrawOrigins({threadId:id});
   }
+  if (type === 'thread_ledger.timeline' && typeof threadId === 'string') await settleVideos(threadId, result);
   return result;
+}
+/** What the thread's history holds has arrived, also when its answer was lost. Its row goes before the history is shown. */
+async function settleVideos(threadId: string, history: unknown) {
+  const waiting = outboxStore.unsettledVideos(threadId);
+  if (!waiting.length) return;
+  const sent = new Set(decodeThreadTimeline(history)?.entries.filter(threadHistorySent).map(entry => entry.request_id));
+  for (const video of waiting) {
+    const {request} = videoPair(video);
+    if (sent.has(request)) await outboxStore.remove(video.id, e => e.kind === 'video' && e.attempt?.state !== 'saved' && videoPair(e).request === request).catch(() => undefined);
+  }
 }
 /** The same picker intent key recovers the same ready thread. No first message is sent. */
 export async function spawnChatThread(choice: Parameters<typeof spawnPentacleSessionV2>[0]): Promise<{ id: string; chat: ThreadLead }> {

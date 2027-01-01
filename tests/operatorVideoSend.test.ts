@@ -896,6 +896,28 @@ test.each(ways)('a stop after any write leaves one row, and one tap sends once: 
   }
 });
 
+test('a stop between the receipt and the removal of its film leaves no film',async()=>{
+  const films=()=>[...mockDisk.keys()].filter(path=>path.endsWith('/video.asset'));
+  let cut:Map<string,Buffer>|undefined;
+  const j=await connect(sessions);
+  try {
+    const kit=thread(j), fs=require('expo-file-system/legacy'), remove=fs.deleteAsync.getMockImplementation();
+    kit.leads('thread',lead,'target-A');
+    fs.deleteAsync.mockImplementation(async(path:string,...args:unknown[])=>{ if (path.endsWith('/video.asset')) cut=new Map(mockDisk); return remove(path,...args); });
+    try { await kit.send('thread'); } finally { fs.deleteAsync.mockImplementation(remove); }
+  } finally {j.cleanup();}
+  mockDisk.clear();
+  for (const [path,data] of cut!) mockDisk.set(path,data);
+  expect(films()).toHaveLength(1);
+  const k=await connect(sessions);
+  try {
+    const {store,videos,landed}=thread(k);
+    await flush();
+    expect(store.snapshot().threadIntents).toMatchObject([{state:'saved'}]);
+    expect([...videos(),...landed(),...films()]).toEqual([]);
+  } finally {k.cleanup();}
+});
+
 test('an older app skips a new waiting video of a thread, and what it left behind is read safely',async()=>{
   const j=await connect(sessions);
   let id='', folder='';

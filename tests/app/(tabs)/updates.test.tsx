@@ -523,3 +523,24 @@ test('a connection lost during the reading offers the button and does not start 
   expect(older()).toBe(1);
   expect(screen.getByLabelText('Load earlier messages')).toBeTruthy();
 });
+
+test('a good reading after a failed one takes the failure away', async () => {
+  mockState.events = [event(9000, 'Prose only', { publish_kind: 'prose' })];
+  mockHasOlderHistory = true;
+  let pages = 0;
+  (requestStreamEvents as jest.Mock).mockReset().mockImplementation(async (_id, _limit, { purpose }) => {
+    if (purpose !== 'older-page') return [];
+    if (++pages === 1) throw new Error('timeout');
+    mockHasOlderHistory = false;
+    return [];
+  });
+  const rendered = render(<UpdatesScreen />);
+  await act(async () => {});
+  await act(async () => fireEvent.press(screen.getByText('All updates · 0 ›')));
+  expect(screen.getByText('Updates unavailable')).toBeTruthy();
+  await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+  rendered.rerender(<UpdatesScreen />);
+  expect(pages).toBe(2);
+  expect(screen.queryByText('Updates unavailable')).toBeNull();
+  expect(screen.getByText('No status updates yet')).toBeTruthy();
+});

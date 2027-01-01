@@ -551,6 +551,8 @@ export class OutboxStore {
         else await this.commit({...entry, dispatched:undefined});
         continue;
       }
+      // A stop between the receipt and the removal of its film leaves the film.
+      if (!entry.removed && savedVideo(entry)) await this.io.remove(this.directory(entry) + 'video.asset').catch(() => undefined);
       const from = entry.kind === 'video' ? videoComposer(entry) : undefined;
       if (entry.kind === 'video' && entry.draftRevision && from && !('threadId' in from)) {
         const draft = this.records.get(this.key(entry.scopeHash,this.draftId(videoDraftKey(from))));
@@ -656,6 +658,11 @@ export class OutboxStore {
   private videoOf(scopeHash: string, threadId: string, request: string) {
     return [...this.records.values()].find((e): e is OutboxVideo => e.kind === 'video' && !e.removed && e.scopeHash === scopeHash
       && e.target.kind === 'thread' && e.target.id === threadId && videoPair(e).request === request);
+  }
+  /** The videos whose send to this thread may have arrived, as far as this phone knows. */
+  unsettledVideos(threadId: string): OutboxVideo[] {
+    return [...this.records.values()].filter((e): e is OutboxVideo => e.kind === 'video' && !e.removed && e.scopeHash === this.scope
+      && e.target.kind === 'thread' && e.target.id === threadId && !!e.attempt?.state && !savedVideo(e));
   }
   /** The thread has it. From here the service keeps the film, and only the message stays. */
   async recordVideoDelivery(threadId: string, request: string, state: 'saved' | 'answered' | 'dropped', dispatchId: string): Promise<ThreadIntentEntry> {
@@ -1270,7 +1277,7 @@ export class OutboxStore {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       const previous = this.records.get(key);
       const film = !previous && this.videoOf(scopeHash, threadId, requestId);
-      if (film && savedVideo(film) && (state === 'saved' || state === 'answered' || state === 'dropped') && dispatchId)
+      if (film && film.attempt?.state && (state === 'saved' || state === 'answered' || state === 'dropped') && dispatchId)
         return this.recordVideoDelivery(threadId, requestId, state, dispatchId);
       if (film && savedVideo(film) && state === 'unknown') return savedVideoTurn(film);
       if (!previous || previous.removed || previous.kind !== 'thread_intent' || previous.intent.threadId !== threadId) throw new Error('Thread intent not found');

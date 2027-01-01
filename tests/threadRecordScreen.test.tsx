@@ -11896,6 +11896,57 @@ describe('reopening a thread started on this phone', () => {
       fireEvent.press(screen.getByLabelText('Retry sending')); await pass(3000);
       expect({ append: frames(append).length - at.append, send: frames('send').length - at.send }).toEqual(chat ? { append: 0, send: 1 } : { append: 1, send: 0 });
     });
+    describe('a video the thread takes', () => {
+      const pass = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+      beforeEach(async () => {
+        spies.push(jest.spyOn(require('../src/services/documentSend'), 'readPieceBase64').mockImplementation(mockPhotoBytes));
+        await choose('camera'); await finish();
+        show = ledBy(first, { replacement: { operation_id: 'op', state: 'confirming' }, media_protocol: 'thread_media_v1', operator_video_target: 'old' });
+        await pass(15500);
+      });
+
+      test.each(['answered', 'lost', 'lost, history only', 'lost, pending only', 'lost, no history'])('stands once after a restart (%s)', async mode => {
+        appendReply = () => mode === 'answered' ? { type: append + '.ok', thread_id, state: 'saved', dispatch_id: 'route' } : undefined;
+        fireEvent.press(sendButton()); await pass(3000);
+        expect(frames(append)).toHaveLength(1);
+        const { request_id } = frames(append)[0];
+        if (mode !== 'answered') await pass(31000);
+        await cleanupAsync(); unsubscribe(); stream.setPentacleAuthToken(null);
+        const kept = mode !== 'lost, pending only' && mode !== 'lost, no history', open = mode !== 'lost, history only' && mode !== 'lost, no history';
+        const echo = { ...wire.timeline.entries[1], subject_id: request_id, request_id, opening_words: words, text: words, attachments: [movie] };
+        lookup = mode === 'lost, no history' ? { state: 'unknown' } : { state: open ? 'saved' : 'answered', dispatch_id: 'route' };
+        show = ledBy(first, { pending_protocol: 'composite_v2', media_protocol: 'thread_media_v1', operator_video_target: 'old' });
+        timeline = { ...wire.timeline, entries: kept ? [echo] : [], next_key: kept ? [echo.happened_at, echo.subject_id, echo.subject_kind, echo.subject_stream] : null };
+        page = () => ({ pending: open ? [{ request_id, thread_id, state: 'saved', dispatch_id: 'route' }] : [], next_key: null });
+        installStore(storage.io); connect(); await videos(first, next);
+        render(<ThreadsScreen initialThreadId={thread_id} />);
+        await pass(2500);
+        await waitFor(() => expect(composer().props.editable).toBe(true));
+        const lost = mode === 'lost, no history';
+        for (const later of [0, 16000]) {
+          await pass(later);
+          expect({ copies: screen.queryAllByText(words).length, sent: screen.queryAllByTestId('user-send-sent').length, retry: !!screen.queryByLabelText('Retry sending'), waiting: saved().length })
+            .toEqual({ copies: 1, sent: lost ? 0 : 1, retry: lost, waiting: lost ? 1 : 0 });
+        }
+        expect(frames(append)).toHaveLength(0);
+      });
+
+      test.each(['before', 'after'])('can be cancelled during the last read %s the claim', async mode => {
+        let held: { request_id?: unknown } | undefined;
+        showReply = frame => {
+          const row = saved()[0] as import('../src/services/outboxStore').OutboxVideo | undefined;
+          if (held || !row?.video || (mode === 'after') !== (row.attempt?.state === 'sent')) return show;
+          held = frame; return undefined;
+        };
+        fireEvent.press(sendButton()); await pass(1800);
+        expect(held).toBeDefined();
+        fireEvent.press(screen.getByLabelText('Cancel and delete'));
+        await act(async () => socket.message({ ...show, request_id: held!.request_id }));
+        await pass(1200);
+        expect(frames(append)).toHaveLength(0);
+        expect(saved()).toHaveLength(0);
+      });
+    });
     test.each(['ready', 'being made ready'])('shows the same in both composers of the thread (%s)', async state => {
       await choose('camera');
       if (state === 'ready') await finish();

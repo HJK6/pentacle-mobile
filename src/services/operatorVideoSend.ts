@@ -160,7 +160,7 @@ async function recheck(scopeHash:string, target:VideoTarget, bytes?:number) {
   return session;
 }
 
-type Work = { percent:number; controller:AbortController; sending:boolean; written?:boolean };
+type Work = { percent:number; controller:AbortController; written?:boolean };
 const active = new Map<string,Work>();
 const listeners = new Set<() => void>();
 const notify = () => { for (const fn of listeners) fn(); };
@@ -168,9 +168,10 @@ export function subscribeVideoWork(listener:()=>void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
+/** `sending` once it may have left the phone. Until then Cancel stops it. */
 export function videoProgress(id:string) {
   const work = active.get(id);
-  return work?.sending ? 'sending' : work?.percent;
+  return work?.written ? 'sending' : work?.percent;
 }
 
 /** Saves the video with its words in one waiting message. Only that crosses a network or looks for the recipient. */
@@ -207,7 +208,7 @@ async function drive(entry:OutboxVideo, seen = false) {
   const {id,scopeHash,file} = entry;
   let {target} = entry;
   if (active.has(id)) return;
-  const work: Work = {controller:new AbortController(),percent:0,sending:false};
+  const work: Work = {controller:new AbortController(),percent:0};
   active.set(id,work); notify();
   // A late answer to an earlier attempt finds another request here and changes nothing.
   const mine = (e?:OutboxEntry) => e?.kind === 'video' && e.scopeHash === scopeHash && videoPair(e).request === videoPair(entry).request;
@@ -282,10 +283,9 @@ async function drive(entry:OutboxVideo, seen = false) {
     const turn = target.kind === 'thread' ? takeSendTurn(`thread:${scopeHash}:${target.id}`) : undefined;
     try {
       if (turn?.before) { await turn.before; guard(); }
-      work.sending = true; notify();
       const {attempt,dispatched} = entry, {request} = videoPair(entry), first = !attempt?.state;
       entry = await save({dispatched:true,error:undefined,attempt:{request,state:first ? 'sent' : 'resent'}});
-      const socket = {guard, written:() => { work.written = true; free = false; turn?.over(); }};
+      const socket = {guard, written:() => { work.written = true; free = false; notify(); turn?.over(); }};
       try {
         if (target.kind === 'thread') await settle(await stream.sendThreadVideo(entry,socket));
         else {

@@ -2,7 +2,7 @@ import { takeSendTurn } from './sendOrder';
 import type { OutboxStore, ThreadIntentEntry, ThreadOutboxIntent } from './outboxStore';
 import { closedRevision, createThreadReplayBackoff, decodeThreadRecord, threadRecordLookup, decodeThreadPending, threadPendingLookup, type ThreadRecordResult } from 'pentacle-chat-core';
 import type { ThreadShow } from './threadLedger';
-import { isRecordRefusal, sameThreadIntent, threadAppendFrame, threadRecordIdentity, threadStatusFrame, threadTargetMatches } from './threadSendProtocol';
+import { isRecordRefusal, sameThreadIntent, threadAppendFrame, threadRecordIdentity, threadStatusFrame, threadTargetMatches, videoPair } from './threadSendProtocol';
 
 /** Normalized outputs must come from the reviewed shared decoder, not this module. */
 export type ThreadAdmission = { threadId: string; requestId: string; state: 'unknown' | 'admitted' | 'delivered' | 'answered' | 'failed_after_delivery' | 'not_delivered'; dispatchId: string | null };
@@ -277,7 +277,13 @@ export class ThreadSendCoordinator {
       if (pageNumber + 1 === pagesPerRefresh) this.scan = scan;
     }
     const local = new Map(this.deps.outbox.snapshot().threadIntents.map((item) => [item.intent.requestId, item]));
+    const videos = new Set(this.deps.outbox.unsettledVideos(threadId).map((video) => videoPair(video).request));
     for (const item of scan.items.values()) {
+      if (videos.has(item.request_id)) {
+        check();
+        await this.deps.outbox.recordThreadDelivery(item.request_id, threadId, 'saved', item.dispatch_id);
+        continue;
+      }
       const entry = local.get(item.request_id);
       if (entry?.intent.protocol !== 'composite_v2' || entry.intent.closedDecision || entry.intent.threadId !== threadId
           || !entry.transportStarted || entry.refusalCode || entry.state) continue;

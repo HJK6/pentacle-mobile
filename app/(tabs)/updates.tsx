@@ -100,6 +100,7 @@ function UpdatesScreen() {
       // will not fire again. Continue this one demand until a status is found.
       for (let pages = 0; pages < PAGES_PER_DEMAND; pages++) {
         const page = await requestStreamEvents(ASSISTANT_STREAM_ID, 300, { purpose: 'older-page' });
+        if (logActive.current) setError(false);
         found = page.some((event) => event.publish_kind === 'status');
         if (!logActive.current || found) break;
         const nextOldest = Math.min(...page.map((event) => event.daemon_seq));
