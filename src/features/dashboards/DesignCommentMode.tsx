@@ -86,7 +86,13 @@ export function DesignCommentLayer({ comments: c }: { comments: DesignComments }
   const screen = c.screen!;
   // Zoom belongs to the picture shown; a new screen starts at its own scale.
   const [zoomed, setZoomed] = useState({ view: screen.view_id, scale: 1 });
+  if (zoomed.view !== screen.view_id) setZoomed({ view: screen.view_id, scale: 1 });
   const zoom = zoomed.view === screen.view_id ? zoomed.scale : 1;
+  // The height the picture is centred in. It stays while zoomed: iOS drops the place and the pan of a zoomed picture when
+  // its content changes size, and the keyboard and the panel change the room all the time.
+  const [room, setRoom] = useState(0);
+  const stage = useRef(0);
+  if (zoom < 1.02) stage.current = room; // A pinch back can end a hair above 1.
   const finger = useRef<{ x: number; y: number } | null>(null);
   // A failed picture is fetched again on Retry; failures are not cached.
   const [attempt, setAttempt] = useState(0);
@@ -113,9 +119,9 @@ export function DesignCommentLayer({ comments: c }: { comments: DesignComments }
         </Pressable>
       </View>
       {/* Pinch to zoom and pan. Both take the touch from the picture where there is something to move; a drag over a picture that shows whole is told by its way. */}
-      <ScrollView key={screen.view_id} testID="design-comment-zoom" style={styles.fill} contentContainerStyle={styles.stage}
+      <ScrollView key={screen.view_id} testID="design-comment-zoom" style={styles.fill} contentContainerStyle={[styles.stage, { minHeight: stage.current }]}
         maximumZoomScale={4} minimumZoomScale={1} bouncesZoom scrollEventThrottle={32}
-        onLayout={(event: LayoutChangeEvent) => setWidth(event.nativeEvent.layout.width)}
+        onLayout={(event: LayoutChangeEvent) => { setWidth(event.nativeEvent.layout.width); setRoom(event.nativeEvent.layout.height); }}
         onScroll={({ nativeEvent }) => { const next = nativeEvent.zoomScale ?? 1; if (Math.abs(next - zoom) > 0.01) setZoomed({ view: screen.view_id, scale: next }); }}>
         {pictureWidth > 0 ? (
           // The pins and Try again stand beside the picture's button: iOS hides whatever lies inside a button from VoiceOver.
@@ -283,7 +289,7 @@ const styles = themedStyles(() => ({
   screenName: { flex: 1, color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 13 },
   arrow: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   index: { color: Tokens.palette.dim, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 12 },
-  stage: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, paddingBottom: 18 },
+  stage: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, paddingBottom: 18 },
   picture: { borderRadius: 12, overflow: 'visible', backgroundColor: Tokens.palette.panel },
   pictureImage: { borderRadius: 12 },
   pin: { position: 'absolute', width: PIN, height: PIN, borderRadius: PIN / 2, borderWidth: 1.5, borderColor: Tokens.palette.green,

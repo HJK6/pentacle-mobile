@@ -986,9 +986,35 @@ describe('phone review findings', () => {
     // iOS keeps the middle of the first, taller area when the panel takes its part, so the layout itself centres.
     const zoom = screen.getByTestId('design-comment-zoom');
     expect(zoom.props.centerContent).toBeFalsy();
-    expect(StyleSheet.flatten(zoom.props.contentContainerStyle)).toMatchObject({ flexGrow: 1, justifyContent: 'center' });
+    expect(StyleSheet.flatten(zoom.props.contentContainerStyle)).toMatchObject({ minHeight: 400, justifyContent: 'center' });
     await act(async () => { fireEvent(screen.getByTestId('design-comment-image-image'), 'error'); await flush(); });
     expect(hidden('design-comment-picture-retry')).toBeNull();
+  });
+  it('keeps a zoomed picture where it is while the keyboard and the panel change the room', async () => {
+    await openDesign();
+    await comment();
+    const room = (height: number) => fireEvent(screen.getByTestId('design-comment-zoom'), 'layout', { nativeEvent: { layout: { width: 390, height } } });
+    const stage = () => StyleSheet.flatten(screen.getByTestId('design-comment-zoom').props.contentContainerStyle);
+    const scale = (zoomScale: number) => fireEvent.scroll(screen.getByTestId('design-comment-zoom'), { nativeEvent: { zoomScale } });
+    room(337);
+    expect(stage()).toMatchObject({ minHeight: 337 });
+    scale(1.88);
+    const zoomed = stage();
+    for (const height of [40, 140, 337]) { room(height); expect(stage()).toEqual(zoomed); }
+    expect(zoomed.flexGrow).toBeUndefined();
+    room(140);
+    scale(1);
+    expect(stage()).toMatchObject({ minHeight: 140 });
+  });
+  it('starts at its own scale again when a screen comes back', async () => {
+    await openDesign();
+    await comment();
+    fireEvent.scroll(screen.getByTestId('design-comment-zoom'), { nativeEvent: { zoomScale: 2 } });
+    await press('design-comment-next');
+    await lay();
+    await press('design-comment-prev');
+    await lay();
+    expect(StyleSheet.flatten(screen.getByTestId('design-comment-pin-pin-1').props.style).transform).toEqual([{ scale: 1 }]);
   });
   it('(6) no pin goes on a picture that is loading or failed; Try again recovers it', async () => {
     await openDesign();
