@@ -3,7 +3,10 @@ import test from 'node:test';
 
 import {
   applyFetchedStreamEvents,
+  applyPentacleEvent,
   initialPentacleStreamState,
+  selectChatList,
+  selectSafeSessionSummaryPreview,
   selectSessionDetail,
   setTelemetrySink,
   type PentacleEvent,
@@ -180,4 +183,22 @@ test('the staged start of a new lead is never shown, wherever the page begins', 
   const open: Row = [start[0], start[1], { raw: { input_source_kind: 'TELL', tell_id: 'spawn-abc' } }];
   assert.equal(shown(state([open, ...after])).length, rest.length + 1);
   assert.deepEqual(shown(state([start, says('The ink is dry.'), worked(2), ...after])), ['The ink is dry.', 'Worked for 2s', ...rest]);
+});
+
+test('the staged start does not come back as the latest text of its chat or in the list', () => {
+  const pointer = `Read /tmp/pentacle-prompt-stage/pentacle-initial-prompt-${'a'.repeat(64)}.txt and follow the complete prompt exactly.`;
+  const wire = `[from fixture:desk] [send:spawn-abc]\n${pointer}`;
+  const start: Row = ['USER', wire, { raw: { input_source_kind: 'TELL', tell_id: 'spawn-abc', private_thread_start: true } }];
+  const latest = (from: PentacleStreamState, text: string, kind = 'USER') => ({ ...from, sessions: from.sessions.map(row => ({ ...row, last_text: text, last_kind: kind })) });
+  const views = (from: PentacleStreamState) => [shown(from), selectSafeSessionSummaryPreview(from, LEAD)?.text ?? null, selectChatList(from)[0].previewText];
+  const nothing = [[], null, 'Waiting for first message…'];
+  const live = applyPentacleEvent(state([]), { ...events([start])[0], timestamp: '2026-12-30T12:03:00.000Z' });
+  assert.equal(live.sessions[0].last_text, wire);
+  // Live, with its page loaded, and from the session list alone, which carries no mark.
+  for (const from of [live, latest(state([start]), wire), latest(state([]), wire), latest(state([]), wire, 'TELL'), latest(state([]), pointer)]) assert.deepEqual(views(from), nothing);
+  // The same words without the mark are a row of their own, and words around them are not the machine's.
+  const pasted = applyPentacleEvent(state([]), { ...events([user(pointer)])[0], timestamp: '2026-12-30T12:03:00.000Z' });
+  assert.deepEqual([shown(pasted), selectChatList(pasted)[0].previewText.slice(0, 9)], [[pointer], 'Read /tmp']);
+  assert.deepEqual(shown(latest(state([]), `Why does it say: ${pointer}`)), [`Why does it say: ${pointer}`]);
+  assert.deepEqual(shown(latest(state([start]), 'The ink is dry.', 'ASSIST_TEXT')), ['The ink is dry.']);
 });

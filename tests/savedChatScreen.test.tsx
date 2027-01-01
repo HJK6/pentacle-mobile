@@ -378,3 +378,37 @@ test('the saved messages stay until the agent is ready and has something to show
   await wait(1);
   expect(screen.queryByTestId('saved-chat')).toBeNull();
 });
+
+// The start instruction of a new lead is the service's own. Its text also arrives as the latest text of the session.
+test.each(['live', 'history', 'list', 'saved', 'pasted', 'answered'] as const)('the staged start of a new lead never shows: %s', async mode => {
+  const text = `[from fixture:desk] [send:spawn-abc]\nRead /tmp/pentacle-prompt-stage/pentacle-initial-prompt-${'a'.repeat(64)}.txt and follow the complete prompt exactly.`;
+  const raw = mode === 'pasted' ? {} : { input_source_kind: 'TELL', tell_id: 'spawn-abc', private_thread_start: true };
+  const start = said(5, text, { kind: 'USER', raw }), latest = { last_text: text, last_kind: 'USER', last_event_at: start.timestamp, working: false };
+  // What is drawn or read aloud. The list also holds the hidden row as data.
+  const drawn = (node: any): string => typeof node === 'string' ? node : Array.isArray(node) ? node.map(drawn).join('') : !node ? ''
+    : [node.props?.runs?.map((run: any) => run.text).join(''), node.props?.text, node.props?.accessibilityLabel, drawn(node.children)].join(' ');
+  const has = (words: string) => drawn(screen.toJSON()).includes(words) || savedWords().includes(words);
+  if (mode === 'saved') {
+    app.end();
+    app = await open([homeSession(), agent(latest)], [start]);
+    await app.listed([row(a, { title: 'Agent thread' })]);
+    app.saved.hold(a, { chat: { stream_id: 'hosta:lead', generation: 'one' } });
+    app.turn('background'); app.end(); phone.state = 'active';
+    app = await open();
+  }
+  await show('threads');
+  await step(() => fireEvent.press(screen.getByText('Agent thread')));
+  if (mode === 'saved') return expect(has('pentacle-prompt-stage')).toBe(false);
+  serve({ 'thread_ledger.thread.list': list, 'thread_ledger.thread.show': frame => shown(frame.thread_id,
+    { chat: { stream_id: 'hosta:lead', generation: 'one' }, lead: { stream_id: 'hosta:lead', generation: 'one' }, lead_qualifies: true }) });
+  await step(() => app.accept([homeSession(), agent(mode === 'answered' ? { ...latest, last_text: 'Real answer', last_kind: 'ASSIST_TEXT' }
+    : mode === 'history' || mode === 'list' ? latest : { working: false })]));
+  await alone(() => app.loaded('hosta:lead', mode === 'answered' ? [start, said(6, 'Real answer')] : mode === 'history' ? [start] : []));
+  await wait(1);
+  if (mode === 'live' || mode === 'pasted') await alone(() => app.socket.message({ type: 'chat.event', event: start }));
+  await wait(2);
+  expect(screen.queryByTestId('saved-chat')).toBeNull();
+  expect(app.stream.getPentacleStreamState().sessions.find(({ stream_id }: any) => stream_id === 'hosta:lead')?.last_text).toBe(mode === 'answered' ? 'Real answer' : text);
+  expect(has('pentacle-prompt-stage')).toBe(mode === 'pasted');
+  if (mode === 'answered') expect(has('Real answer')).toBe(true);
+});
