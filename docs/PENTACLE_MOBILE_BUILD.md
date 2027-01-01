@@ -311,14 +311,14 @@ operator window; no TestFlight or OTA is implied.
 
 ## Provider visibility and pending-send behavior
 
-New Chat offers supported providers/models from the advertised catalog when
+The **Summon** sheet, opened with **+**, offers supported providers/models from the advertised catalog when
 present. Hidden providers never return through full-catalog fallback; no
 supported choices shows an empty state and disables Start. Legacy catalogs
 without the advertised map retain their supported full catalog.
 
 ## New chat account choice
 
-For Claude and Codex the New chat sheet shows an Account chip row between Model and Effort, as web
+For Claude and Codex the **Summon** sheet shows an **Account** chip row between Model and Effort, as web
 does. Opening the sheet reads `{type:'account', action:'status'}` beside the spawn catalog
 (`getAccountStatus`, `src/services/accountStatus.ts`). The chips are the daemon's rows for the
 chosen machine and provider that are `active`, `enabled` and `healthy`. A chip shows the account
