@@ -726,7 +726,12 @@ test.each(['the chat comes back to the front', 'the app comes back to the front'
     mockIsFocused = true;
     rendered.rerender(<SessionScreen />);
   } else if (event === 'the app comes back to the front') {
-    for (const state of ['background', 'active']) await act(async () => { AppState.addEventListener.mock.calls.slice(before).forEach(([, listener]: [string, (next: string) => void]) => listener(state)); });
+    const turn = (state: string) => act(async () => { AppState.addEventListener.mock.calls.slice(before).forEach(([, listener]: [string, (next: string) => void]) => listener(state)); });
+    await turn('background');
+    await seconds(70);
+    // Nobody looks: nothing is read.
+    expect(requestStreamEvents).not.toHaveBeenCalled();
+    await turn('active');
   } else {
     session({ last_event_at: '2026-05-08T00:06:00Z', last_text: 'The answer.' });
   }

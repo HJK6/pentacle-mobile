@@ -3097,8 +3097,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   // While the chat is behind, the stream service reads it.
   const recoveryInFront = isFocused && appState !== 'background';
   useEffect(() => {
-    if (!recoveryInFront) recoveryAnsweredRef.current = { have: '', count: 0 };
-    if (!streamId || !isFocused || !connectionSlice.connected || chatBehind) return;
+    if (!recoveryInFront) { recoveryAnsweredRef.current = { have: '', count: 0 }; return; }
+    if (!streamId || !connectionSlice.connected || chatBehind) return;
     const RECOVERY_DEBOUNCE_MS = 800;
     const have = `${detail?.latestEventAt ?? ''}\n${session?.last_text ?? ''}`;
     if (recoveryAnsweredRef.current.have !== have) recoveryAnsweredRef.current = { have, count: 0 };
@@ -3161,7 +3161,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         recoveryTimerRef.current = null;
       }
     };
-  }, [streamId, isFocused, recoveryInFront, connectionSlice.connected, !!chatBehind, session?.last_event_at, session?.last_text, detail?.latestEventAt, recoveryTick]);
+  }, [streamId, recoveryInFront, connectionSlice.connected, !!chatBehind, session?.last_event_at, session?.last_text, detail?.latestEventAt, recoveryTick]);
 
   useEffect(() => () => {
     if (historyRetryTimerRef.current) {
