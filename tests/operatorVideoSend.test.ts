@@ -231,6 +231,25 @@ test('only a canonical echo with the prepared ID, hash and target generation set
   } finally {j.cleanup();}
 });
 
+test.each([[agent.stream_id,'same'],[origin.stream_id,'same'],[origin.stream_id,'']])('a landed video in %s with text "%s" reads as sent once its row has left the outbox',async (id,text)=>{
+  const j=await connect(sessions);
+  try {
+    const {worker,frames,row}=setup(j);
+    const offer=await worker.videoOffer({streamId:id});
+    await worker.sendVideo({uri,file,offer:offer!},text,jest.fn());
+    expect(row()).toBeUndefined();
+    const home=id===origin.stream_id, message=frames('send')[0];
+    const optimistic_id=String(home ? message.msg_id : message.optimistic_id);
+    j.socket.message({type:'chat.event',event:{...(home ? origin : agent),session_id:id,kind:'USER',text,attachments:[movie],
+      optimistic_id,...(home && {message_id:optimistic_id}),daemon_seq:1,timestamp:new Date(Date.now()).toISOString()}});
+    jest.advanceTimersByTime(200);
+    await flush();
+    const core=require('pentacle-chat-core') as typeof import('pentacle-chat-core');
+    const items=core.selectSessionDetail(j.stream.getPentacleStreamState(),id,{visibleCount:'all'})?.transcriptItems;
+    expect(items?.filter(item=>item.isUser)).toEqual([expect.objectContaining({text,receiptCaption:'sent'})]);
+  } finally {j.cleanup();}
+});
+
 test.each(['agent', 'home', 'thread'])('picker requires a current receiver for %s and checks again on return', async kind => {
   const j=await connect(sessions);
   try {
