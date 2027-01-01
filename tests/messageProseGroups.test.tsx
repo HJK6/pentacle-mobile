@@ -184,11 +184,25 @@ describe('height', () => {
   const base = { fontSize: 14.5, lineHeight: 22, color: '#abcdef' };
   const runs = (text: string) => proseGroupRuns(text.split('\n\n').map((part, index) => ({
     nodes: parseInline(part), style: base, spacingBefore: index ? 6 : 0, spacingAfter: 0, headIndent: 0 })));
-  const height = (view: ReturnType<typeof render>) => StyleSheet.flatten(view.getByTestId('group').props.style).height;
+  /** The frame around the native text. It has the size, the text fills it. */
+  const frame = (view: ReturnType<typeof render>) => {
+    let node = view.getByTestId('group').parent!;
+    while (typeof node.type !== 'string') node = node.parent!;
+    return StyleSheet.flatten(node.props.style);
+  };
+  const height = (view: ReturnType<typeof render>) => frame(view).height;
+  const unseen = (view: ReturnType<typeof render>) => view.UNSAFE_queryAllByType(View).filter(node => node.props.accessibilityElementsHidden);
 
-  test('before a measurement the estimate is at least one line per block', () => {
-    const view = render(<MessageSelectableText testID="group" blockId="g" runs={runs('one\n\ntwo\n\nthree')} style={base} />);
-    expect(height(view)).toBeGreaterThanOrEqual(3 * 22);
+  test('before the first measurement the same words as plain text hold the room, and nobody sees or hears them', () => {
+    const view = render(<MessageTextRow.Provider value="row"><MessageSelectableText testID="group" blockId="g" runs={runs('one\n\ntwo\n\nthree')} style={base} /></MessageTextRow.Provider>);
+    expect(height(view)).toBeUndefined();
+    expect(unseen(view)).toHaveLength(1);
+    expect(StyleSheet.flatten(unseen(view)[0].props.style).opacity).toBe(0);
+    expect(unseen(view)[0].props.importantForAccessibility).toBe('no-hide-descendants');
+    expect(unseen(view)[0].findAllByType(Text).map(({ props }) => typeof props.children === 'string' ? props.children : '').join(' ').split(/\s+/).filter(Boolean)).toEqual(['one', 'two', 'three']);
+    act(() => { fireEvent(view.getByTestId('group'), 'contentSize', { nativeEvent: { width: 300, height: 78, naturalWidth: 100, contentIdentity: 'row:g' } }); });
+    expect(unseen(view)).toHaveLength(0);
+    expect(height(view)).toBe(78);
   });
 
   test('after a text change the last measured height stays until the new measurement; a larger estimate wins', () => {
@@ -212,10 +226,9 @@ describe('height', () => {
         width, height: value, naturalWidth: 80, contentIdentity: 'row:g',
       } });
     });
-    const initial = height(view);
     measure(1, 154);
-    expect(height(view)).toBe(initial);
-    expect(StyleSheet.flatten(view.getByTestId('group').props.style).width).toBe(80);
+    expect(height(view)).toBe(22);
+    expect(frame(view).width).toBe(80);
     const report = view.getByTestId('group').props.onContentSize;
     act(() => {
       report({ nativeEvent: { width: 48, height: 44, naturalWidth: 80, contentIdentity: 'row:g' } });
@@ -232,7 +245,7 @@ describe('height', () => {
     view.rerender(<MessageTextRow.Provider value="row-b"><MessageSelectableText testID="group" blockId="g" runs={runs('one')} style={base} /></MessageTextRow.Provider>);
     const fresh = render(<MessageTextRow.Provider value="row-c"><MessageSelectableText testID="group" blockId="g" runs={runs('one')} style={base} /></MessageTextRow.Provider>);
     expect(height(view)).toBe(height(fresh));
-    expect(height(view)).toBeLessThan(200);
+    expect(height(view)).toBeUndefined();
   });
 });
 
