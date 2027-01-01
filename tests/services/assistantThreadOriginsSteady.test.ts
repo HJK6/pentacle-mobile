@@ -1185,6 +1185,25 @@ test('a chat without rows shows its newest messages before the whole window is r
   expect(reads()).toHaveLength(2);
 });
 
+test('a whole window without labels after a labelled first answer gets one colour read for the rows below it', async () => {
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await jest.advanceTimersByTimeAsync(0);
+  const rows = Array.from({length:300}, (_, i) => user(1 + i));
+  reply(latest(), rows.slice(275));
+  await jest.advanceTimersByTimeAsync(0);
+  reply(latest(), rows.map(row => ({...row, raw:{assistant_composite:true}})), {thread_origins_incomplete:true});
+  await jest.advanceTimersByTimeAsync(0);
+  expect(colourReads()).toHaveLength(1);
+  reply(latest(), rows.slice(0, 275));
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(colourReads()).toHaveLength(1);
+  expect(loaded()).toHaveLength(300);
+  expect(labels().every(label => JSON.stringify(label) === JSON.stringify(forThread(a)))).toBe(true);
+});
+
 test('a chat that fits into the first answer is read once, and a chat with rows at once as a whole', async () => {
   stream.registerFocusedPentacleStream(primary);
   socket.close();

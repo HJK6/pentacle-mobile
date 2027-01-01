@@ -4266,7 +4266,11 @@ function refetchFocusedStreamTail(afterInventory = false): Promise<PentacleEvent
   const work = requestStreamEvents(streamId, empty ? INITIAL_CHAT_FETCH_LIMIT : FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' });
   if (empty) work.then(() => {
     if (generation === currentSocketGeneration && streamId === focusedStreamId && canRequestOlderStreamEventsPage(streamId))
-      void requestStreamEvents(streamId, FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' }).catch(() => undefined);
+      void requestStreamEvents(streamId, FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' }).catch(() => undefined).then(() => {
+        // The first answer proved its own rows only. An unlabelled whole window leaves the rows below them to a colour read.
+        if (generation === currentSocketGeneration && assistantInventory?.stream_id === streamId)
+          queueOriginReads(originWindows(streamId, -Infinity, originProvenFrom).slice(0, 1));
+      });
   }, () => undefined);
   // Settled without an accepted labelled answer for the present identity (failed, incomplete, unlabelled, or
   // answered for one since retired): the newest window is proven by a colour read after all.
