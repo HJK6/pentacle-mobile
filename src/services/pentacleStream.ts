@@ -6930,6 +6930,8 @@ function connect() {
         consent_enrollment_offer_v1: true,
         consent_open_v1: true,
         status_log_v1: true,
+        // The app bounds its own history reads, so the service need not.
+        history_self_bound_v1: true,
       },
       // Narrowed fleet scope: the app renders only default-visible sessions and
       // filters hidden/nested/subagent seats client-side, so include_subagents:false

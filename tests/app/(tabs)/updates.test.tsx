@@ -468,3 +468,58 @@ test('the tab in front holds the older rows of the front desk until it is left, 
   view.unmount();
   expect(mockLeaveRows).toHaveBeenCalledTimes(2);
 });
+
+test('a log without an early status reads three pages, and goes on only from the button', async () => {
+  mockState.events = [event(9000, 'Prose only', { publish_kind: 'prose' })];
+  mockHasOlderHistory = true;
+  let statusOn = Infinity, pages = 0;
+  (requestStreamEvents as jest.Mock).mockReset().mockImplementation(async (_id, _limit, { purpose }) => {
+    if (purpose !== 'older-page') return [];
+    pages++;
+    const oldest = Math.min(...mockState.events.map((row) => row.daemon_seq));
+    const page = [event(oldest - 300, `Page ${pages}`, { publish_kind: pages === statusOn ? 'status' : 'prose' })];
+    mockState = { ...mockState, events: [...page, ...mockState.events] };
+    return page;
+  });
+  const rendered = render(<UpdatesScreen />);
+  await act(async () => {});
+  await act(async () => fireEvent.press(screen.getByText('All updates · 0 ›')));
+  expect(pages).toBe(3);
+  expect(screen.getByLabelText('Load earlier messages')).toBeTruthy();
+  // Neither the end of the list nor a new connection reads on by itself.
+  await act(async () => rendered.UNSAFE_getByType(FlatList).props.onEndReached());
+  for (const connected of [false, true]) {
+    mockState = { ...mockState, connected };
+    await act(async () => rendered.rerender(<UpdatesScreen />));
+  }
+  await act(async () => rendered.UNSAFE_getByType(FlatList).props.onEndReached());
+  expect(pages).toBe(3);
+  await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+  expect(pages).toBe(6);
+  statusOn = 8;
+  await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+  expect(pages).toBe(8);
+  rendered.rerender(<UpdatesScreen />);
+  expect(screen.getByText('Page 8')).toBeTruthy();
+  expect(screen.queryByLabelText('Load earlier messages')).toBeNull();
+});
+
+test('a connection lost during the reading offers the button and does not start again', async () => {
+  mockState.events = [event(9000, 'Prose only', { publish_kind: 'prose' })];
+  mockHasOlderHistory = true;
+  let answer!: (page: PentacleEvent[]) => void;
+  (requestStreamEvents as jest.Mock).mockReset().mockImplementation((_id, _limit, { purpose }) => purpose === 'older-page'
+    ? new Promise((resolve) => { answer = resolve; }) : Promise.resolve([]));
+  const older = () => (requestStreamEvents as jest.Mock).mock.calls.filter(([, , options]) => options.purpose === 'older-page').length;
+  const rendered = render(<UpdatesScreen />);
+  await act(async () => {});
+  await act(async () => fireEvent.press(screen.getByText('All updates · 0 ›')));
+  expect(older()).toBe(1);
+  mockState = { ...mockState, connected: false };
+  await act(async () => rendered.rerender(<UpdatesScreen />));
+  await act(async () => answer([event(8000, 'Prose', { publish_kind: 'prose' })]));
+  mockState = { ...mockState, connected: true };
+  await act(async () => rendered.rerender(<UpdatesScreen />));
+  expect(older()).toBe(1);
+  expect(screen.getByLabelText('Load earlier messages')).toBeTruthy();
+});

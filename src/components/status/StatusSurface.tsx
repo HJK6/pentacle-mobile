@@ -1,3 +1,4 @@
+import { LoadEarlierButton } from '../LoadEarlierButton';
 import HeaderVoiceMic from '../voice/HeaderVoiceMic';
 import { compactHeaderLayout } from '../headerLayout';
 import React, { useEffect, useRef, useState } from 'react';
@@ -73,10 +74,12 @@ type Props = {
   showLog: boolean;
   onShowLog: (visible: boolean) => void;
   onOpen: (streamId: string) => void;
-  onLoadEarlier: () => void;
+  onLoadEarlier: (again?: boolean) => void;
+  /** The log stopped before it found an earlier status. */
+  earlier?: 'loading' | 'offered';
 };
 
-export default function StatusSurface({ updates, lanes, working, now, top, bottom, loading, error, showLog, onShowLog, onOpen, onLoadEarlier }: Props) {
+export default function StatusSurface({ updates, lanes, working, now, top, bottom, loading, error, showLog, onShowLog, onOpen, onLoadEarlier, earlier }: Props) {
   const assistant = useAssistantIdentity();
   const latest = updates[0];
   const empty = <Text style={styles.empty}>{error ? 'Updates unavailable' : loading ? 'Loading…' : 'No status updates yet'}</Text>;
@@ -97,8 +100,9 @@ export default function StatusSurface({ updates, lanes, working, now, top, botto
         <Text style={styles.caretText}>‹</Text><Text style={styles.label}>UPDATE LOG</Text>
       </Pressable><HeaderVoiceMic /></View>
       <FlatList data={updates} keyExtractor={(item) => `${item.stream_id}:${item.daemon_seq}`}
-        contentContainerStyle={[styles.log, { paddingBottom: bottom }]} onEndReached={onLoadEarlier} onEndReachedThreshold={0.3}
-        ListEmptyComponent={empty} renderItem={({ item, index }) => <View testID={`status-update-${item.daemon_seq}`} style={styles.logRow}>
+        contentContainerStyle={[styles.log, { paddingBottom: bottom }]} onEndReached={() => onLoadEarlier()} onEndReachedThreshold={0.3}
+        ListEmptyComponent={empty} ListFooterComponent={earlier ? <LoadEarlierButton loading={earlier === 'loading'} onPress={() => onLoadEarlier(true)}
+          chrome={{ border: Tokens.palette.line, surface: Tokens.palette.panel, accent: Tokens.palette.green }} /> : null} renderItem={({ item, index }) => <View testID={`status-update-${item.daemon_seq}`} style={styles.logRow}>
           <UpdateCard event={item} latest={index === 0} log />
         </View>} />
     </> : <ScrollView contentContainerStyle={[styles.body, { paddingBottom: bottom }]}>
