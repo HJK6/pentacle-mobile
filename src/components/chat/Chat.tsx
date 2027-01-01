@@ -1333,7 +1333,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     remainingCount: 0,
     hasOlderHistoryPage: false,
   });
-  const handleLoadEarlierRef = useRef<() => void>(() => {});
+  const loadEarlierPageRef = useRef<() => void>(() => {});
   // What a pull that reads several pages needs from the render after each: the rows drawn, and the chat shown.
   const drawnRowsRef = useRef(0);
   const pulledStreamRef = useRef(streamId);
@@ -2334,7 +2334,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     });
   }, [streamId, transcriptData]);
 
-  const handleLoadEarlier = useCallback(() => {
+  const loadEarlier = useCallback((pullReads: number) => {
     const loadedRemaining = detail?.remainingCount || 0;
     if ((!loadedRemaining && !hasOlderHistoryPage) || loadingEarlier) return;
     probeFocusedLiveness('pull');
@@ -2367,7 +2367,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           empty_or_short: addedRows < TRANSCRIPT_PAGE_ROWS,
         });
         // A short page is the start of the chat or a pause. The list has a page's rows after its next render.
-        if (addedRows < TRANSCRIPT_PAGE_ROWS || reads >= PULL_READS || pulledStreamRef.current !== streamId) return;
+        if (addedRows < TRANSCRIPT_PAGE_ROWS || reads >= pullReads || pulledStreamRef.current !== streamId) return;
         return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
           .then(() => (drawnRowsRef.current - drawnBefore < PULL_MESSAGES ? readPage(reads + 1) : undefined));
       });
@@ -2385,7 +2385,9 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         }, 160);
       });
   }, [detail?.remainingCount, hasOlderHistoryPage, loadingEarlier, logTranscriptAnchorSample, streamId]);
-  handleLoadEarlierRef.current = handleLoadEarlier;
+  // Only the reader's own pull reads on to a screenful. A walk to a linked message takes one page a step.
+  const handleLoadEarlier = useCallback(() => loadEarlier(PULL_READS), [loadEarlier]);
+  loadEarlierPageRef.current = () => loadEarlier(1);
   drawnRowsRef.current = transcriptData.length;
   pulledStreamRef.current = streamId;
   const showOrigins = isFocused && compositeSession && streamId === ASSISTANT_STREAM_ID && !threadBinding;
@@ -2494,7 +2496,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       progress.oldest = oldest;
       progress.connection ??= connection;
       if (fromService) progress.pages = (progress.pages ?? 0) + 1;
-      handleLoadEarlierRef.current();
+      loadEarlierPageRef.current();
       return;
     }
     reader.set('walk', false);
@@ -2577,7 +2579,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         remaining_count: current.remainingCount,
         has_older_history_page: current.hasOlderHistoryPage,
       });
-      handleLoadEarlierRef.current();
+      loadEarlierPageRef.current();
       schedule(260);
     }
     schedule(80);

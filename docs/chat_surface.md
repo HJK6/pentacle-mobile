@@ -19,6 +19,8 @@ the Load earlier button. The list keeps the current reading anchor.
 A page is 48 rows, and in a working agent's chat few of them are messages.
 One pull therefore reads on, page after page, until 12 more messages are
 drawn, a page comes short or six pages were read.
+Only the reader's own pull reads on. The walk to a linked or quoted message
+takes one page a step.
 An answered question card stands at the time of its answer. While older rows
 can still be shown or loaded, a card from before the oldest row in the list
 is not drawn: above that row it would look like the start of the chat. It
