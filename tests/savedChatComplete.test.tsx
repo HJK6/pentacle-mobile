@@ -4,7 +4,7 @@ import { agent, entry, homeSession, mockDisk, mockKeychain, envelope, open, page
 import React from 'react';
 // Without its own cleanup, which waits on timers that this suite replaces.
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react-native/pure';
-import { StyleSheet } from 'react-native';
+import { FlatList, StyleSheet } from 'react-native';
 import { carriesText } from './helpers/carriesText';
 import { flush } from './helpers/outboxTransport';
 
@@ -169,4 +169,40 @@ test('without saved messages nothing stands in for the live chat', async () => {
   await show('assistant');
   expect(screen.queryByTestId('saved-chat')).toBeNull();
   expect(screen.queryByTestId('saved-composer', hidden)).toBeNull();
+});
+
+test('a saved lane colour stays when the service connects, until the list answers', async () => {
+  const lanes = require('../pentacle-chat-core/tests/fixtures/work-lanes-inventory.json').hello_field.work_lanes;
+  const filing = { ...wire.list.threads[0].filing, color_key: 'cyan', home_lane: lanes.lanes[0].lane_id, sequence: 3 };
+  app.end();
+  app = await open([homeSession()], [saidAtHome(1, 'Hello from Home')]);
+  await app.listed([row(a, { title: 'Agent thread', filing }), row(b, { title: 'Record thread' })]);
+  app.list.paint(thread => thread.thread_id === a ? 'cyan' : undefined);
+  app.turn('background');
+  app.end();
+  phone.state = 'active';
+  app = await open();
+  await show('assistant');
+  const colours = () => new Set(screen.getAllByTestId(`latest-thread-${a}`, hidden)
+    .map(chip => StyleSheet.flatten(within(chip).getByTestId('thread-mark', hidden).props.style).backgroundColor));
+  expect(colours()).toEqual(new Set(['#55cfe7']));
+  await step(() => app.accept());
+  await step(() => app.socket.message({ type: 'snapshot', sessions: [homeSession()], events: [], capabilities: {}, work_lanes: lanes }));
+  const asked = app.socket.frames('thread_ledger.thread.list');
+  expect(asked.length).toBeGreaterThan(0);
+  expect(colours()).toEqual(new Set(['#55cfe7']));
+  // The list is the service's word: here the thread has left its lane.
+  await step(() => { for (const { request_id } of asked) app.socket.message({ ...list(), request_id }); });
+  expect(colours().has('#55cfe7')).toBe(false);
+});
+
+test('a text field that is higher than an empty one does not cover the newest saved message', async () => {
+  await show('assistant');
+  const padding = () => StyleSheet.flatten(saved().UNSAFE_getByType(FlatList).props.contentContainerStyle).paddingTop as number;
+  const empty = padding(), { still } = stillField();
+  const laidOut = (height: number) => fireEvent(still, 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height } } });
+  await step(() => laidOut(109));
+  expect(padding()).toBe(empty);
+  await step(() => laidOut(289));
+  expect(padding()).toBe(empty + 180);
 });

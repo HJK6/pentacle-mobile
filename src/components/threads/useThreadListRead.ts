@@ -104,7 +104,8 @@ export function useThreadListRead({ focused, showing }: {
     // Only the surface in front hears the lane inventory and vouches for colours.
     if (!focused) return before;
     const swatch = laneSwatch(row.filing, inventory, inventoryCurrent);
-    if (!live) return inventoryCurrent && !swatch ? undefined : before;
+    // A row of an earlier start has no filing, so the lanes alone cannot decide it. The live list does.
+    if (!live) return inventoryCurrent && row.filing && !swatch ? undefined : before;
     if (!sameFiling(filingReads.verified(row.thread_id), row.filing)) return undefined;
     return inventoryPending ? before : swatch;
   }, [focused, !live, filingReads, filingVersion, inventory, inventoryCurrent, inventoryPending]);
