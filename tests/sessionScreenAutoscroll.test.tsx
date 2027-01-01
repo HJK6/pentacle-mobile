@@ -315,17 +315,18 @@ test('a block stands below the newest message even when it is empty, and the sav
   await mountAtBottom([event(1, 'row 1', 'USER'), event(2, 'row 2', 'ASSIST')]);
   const { transcriptSpacing } = require('../src/components/chat/Chat') as typeof import('../src/components/chat/Chat');
   expect(lastFlatListProps.ListHeaderComponent).toBeTruthy();
-  expect(StyleSheet.flatten(lastFlatListProps.contentContainerStyle)).toMatchObject(transcriptSpacing);
+  const { gap, ...edges } = transcriptSpacing;
+  expect(StyleSheet.flatten(lastFlatListProps.contentContainerStyle)).toMatchObject(edges);
+  expect(StyleSheet.flatten(lastFlatListProps.ListHeaderComponentStyle)).toEqual({ marginBottom: gap });
 });
 
-test('the gap between two rows counts in the height that the list remembers of a row', async () => {
+test('the gap between two rows belongs to the row that the list measures', async () => {
   await mountAtBottom([event(1, 'row 1', 'USER'), event(2, 'row 2', 'ASSIST')]);
   const { transcriptSpacing } = require('../src/components/chat/Chat') as typeof import('../src/components/chat/Chat');
   const Cell = lastFlatListProps.CellRendererComponent ?? 'View';
-  const measured = jest.fn();
-  render(<Cell cellKey="row" index={0} item={{}} onLayout={measured} testID="cell" />);
-  fireEvent(screen.getByTestId('cell'), 'layout', { nativeEvent: { layout: { x: 0, y: 100, width: 300, height: 44 } } });
-  expect(measured.mock.calls[0][0].nativeEvent.layout).toEqual({ x: 0, y: 100, width: 300, height: 44 + transcriptSpacing.gap });
+  render(<Cell cellKey="row" index={0} item={{}} style={{ flexDirection: 'column-reverse' }} testID="cell" />);
+  expect(StyleSheet.flatten(screen.getByTestId('cell').props.style)).toEqual({ flexDirection: 'column-reverse', paddingTop: transcriptSpacing.gap });
+  expect(StyleSheet.flatten(lastFlatListProps.contentContainerStyle).gap).toBe(0);
 });
 
 test('older pages keep their reading anchor and only expose a reachable paging button', async () => {

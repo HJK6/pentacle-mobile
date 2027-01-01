@@ -76,7 +76,7 @@ test('Threads uses the chat transcript list, content spacing and keyboard intera
   await open();
   const list = screen.getByTestId('transcript-list');
   expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({
-    paddingHorizontal: SCREEN_PAD, paddingTop: 14, paddingBottom: 4, gap: 16,
+    paddingHorizontal: SCREEN_PAD, paddingTop: 14, paddingBottom: 4, gap: 0,
   });
   expect(list.props.keyboardShouldPersistTaps).toBe('always');
   expect(list.props.keyboardDismissMode).toBe(Platform.OS === 'ios' ? 'interactive' : 'on-drag');

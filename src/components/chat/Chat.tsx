@@ -6083,18 +6083,18 @@ function ChatViewport({
   positionRef.current = history.linkReturn;
   // FlatList measures its cell wrapper in content coordinates. Forward the
   // same layout and focus events, retaining only mounted thread positions.
-  // It guesses the height of rows it does not draw from these measurements. The
-  // gap between two rows has to count, or an arrival shortens the whole chat by
-  // the gaps of all undrawn rows and a reader of old messages loses the place.
+  // It guesses the room of rows it does not draw from these measurements. So the
+  // gap above a row belongs to its cell. As a gap of the container it is not
+  // measured, an arrival then shortens the whole chat by the gaps of all undrawn
+  // rows, and a reader of old messages loses the place.
   const cells = history.linkReturn.cells;
   const readingCell = useMemo<ChatListProps['CellRendererComponent']>(() => {
     type Cell = React.ComponentProps<NonNullable<ChatListProps['CellRendererComponent']>>;
-    return function ReadingCell({ cellKey, index, item, onLayout, ...view }: Cell) {
+    return function ReadingCell({ cellKey, index, item, onLayout, style, ...view }: Cell) {
       useLayoutEffect(() => () => { cells?.delete(cellKey); }, [cellKey]);
-      return <View {...view} onLayout={event => {
-        const { layout } = event.nativeEvent;
-        cells?.set(cellKey, layout.y);
-        onLayout?.({ ...event, nativeEvent: { ...event.nativeEvent, layout: { ...layout, height: layout.height + transcriptSpacing.gap } } });
+      return <View {...view} style={[style, styles.transcriptCell]} onLayout={event => {
+        cells?.set(cellKey, event.nativeEvent.layout.y);
+        onLayout?.(event);
       }} />;
     };
   }, [cells]);
@@ -6236,6 +6236,7 @@ function ChatViewport({
             inverted
             keyboardShouldPersistTaps="always"
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+            ListHeaderComponentStyle={styles.transcriptEnd}
             contentContainerStyle={paged ? styles.pagedTranscriptContent : styles.transcriptContent}
             // Anchored ONLY while the user is scrolled up. The list is inverted, so a new
             // row is data index 0 at content-layout y=0 and grows the content at its
@@ -8350,8 +8351,11 @@ const styles = themedStyles(() => ({
     lineHeight: 18,
     letterSpacing: 1,
   },
-  transcriptContent: { ...transcriptSpacing, paddingBottom: OLDEST_EDGE_PADDING },
-  pagedTranscriptContent: { ...transcriptSpacing, paddingBottom: PAGED_EDGE_PADDING },
+  transcriptContent: { ...transcriptSpacing, gap: 0, paddingBottom: OLDEST_EDGE_PADDING },
+  pagedTranscriptContent: { ...transcriptSpacing, gap: 0, paddingBottom: PAGED_EDGE_PADDING },
+  transcriptCell: { paddingTop: transcriptSpacing.gap },
+  // In the inverted list the space towards the rows is below this block.
+  transcriptEnd: { marginBottom: transcriptSpacing.gap },
   sessionBody: {
     flex: 1,
     minHeight: 0,
