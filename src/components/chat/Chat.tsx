@@ -4452,6 +4452,7 @@ export const TranscriptRow = memo(function TranscriptRow({
                 height={att.height}
                 borderColor={P.userBorder}
                 testID={`message-image-${i}`}
+                still={still}
                 onPress={() => onPressAttachment?.(att.uri, att.attachmentIndex ?? i)}
                 onError={onAttachmentError}
               />
@@ -4708,6 +4709,7 @@ export const TranscriptRow = memo(function TranscriptRow({
               height={att.height}
               borderColor={chrome.border}
               testID={`assistant-message-image-${i}`}
+              still={still}
               onPress={() => onPressAttachment?.(att.uri, att.attachmentIndex ?? i)}
               onError={onAttachmentError}
             />
