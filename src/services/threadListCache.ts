@@ -223,12 +223,13 @@ export function createThreadListCache(transport: Transport = { subscribe: subscr
     observe(listener: () => void, refused: () => void) { listeners.add(listener); refusals.add(refused); },
     snapshot: () => list,
     /** The list of an earlier start. It fills an empty cache only, and nothing in it is live. */
-    restore(scope: string, rows: readonly ThreadOverview[], protectedHome: boolean, filtered: boolean) {
+    restore(scope: string, rows: readonly ThreadOverview[], protectedHome: boolean, filtered: boolean, swatches: ReadonlyMap<string, string> = new Map()) {
       // The credential it belongs to was loaded in this same step. That is not a change of account.
       if (seen !== undefined) seen = standing();
       if (list.saved?.scope === scope) return;
       restored = true;
-      publish({ saved: { scope, rows, protectedHome, filtered, swatches: new Map() } });
+      // The colours it was painted in, kept as any other until a live list or the lanes decide.
+      publish({ saved: { scope, rows, protectedHome, filtered, swatches } });
     },
     /** The restored list has come to its end. A list answered in this run stays. */
     expire() { if (restored) { restored = false; publish({ saved: null }); } },

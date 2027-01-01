@@ -488,7 +488,9 @@ position, working line and thread colours until the new connection's answers
 replace them in one update. The earlier-history sheet stays open for the same
 account and front desk identity and is not read again.
 
-Each connection reads the focused chat's newest window once. The stream's
+Each connection reads the focused chat's newest window once. When the front desk's
+chat has no rows, its newest 25 messages come first in an answer of their own,
+because its rows wait for the end of their answer. The stream's
 focused refetch of 300 is that read; the screen's mount fetch shares it, and an
 answered window of 300 stands for the catch-up. The front desk's tail waits for
 the connection's inventory, at the latest its first snapshot, so it carries the

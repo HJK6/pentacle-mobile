@@ -124,7 +124,7 @@ export function estimatedRunsHeight(runs: MessageTextRun[]): number {
 }
 
 // The runs of a message as the native view draws them, one text for each paragraph that has its own spacing or indent.
-function StillText({ runs, shrinkToFit, style, testID, onNaturalWidth }: { runs: MessageTextRun[]; shrinkToFit: boolean; style: StyleProp<ViewStyle>; testID?: string; onNaturalWidth?: (width: number) => void }) {
+function StillText({ runs, shrinkToFit, style, testID, onNaturalWidth }: { runs: MessageTextRun[]; shrinkToFit: boolean; style?: StyleProp<ViewStyle>; testID?: string; onNaturalWidth?: (width: number) => void }) {
   const spaced = runs.some((run) => run.spacingBefore || run.spacingAfter || run.headIndent);
   const paragraphs = runs.reduce<MessageTextRun[][]>((all, run) => {
     all[all.length - 1].push(run);
@@ -199,7 +199,15 @@ export default function MessageSelectableText({ children, nodes, runs: groupRuns
   // again; the estimate is used only when it is larger.
   const measured = measurement?.identity === identity ? measurement : undefined;
   const height = measured?.contentKey === contentKey ? measured.height : Math.max(measured?.height ?? 0, estimatedRunsHeight(runs));
-  return <NativeText
+  // The native view tells its size only after it is drawn. Until then the same words as plain text, unseen, hold
+  // exactly that room, so a bubble has its final size in the first frame and no row changes its height afterwards.
+  return <View style={[style as StyleProp<ViewStyle>, { minHeight: (base.lineHeight ?? 22) * fontScale, alignSelf: 'stretch' },
+    shrinkToFit && { alignSelf: 'flex-start', minWidth: 1, maxWidth: '100%' },
+    measured && { height, width: shrinkToFit && measured.contentKey === contentKey ? measured.naturalWidth : undefined }]}>
+  {measured ? null : <View testID="unseen-words" style={styles.unseen} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+    <StillText runs={runs} shrinkToFit={shrinkToFit} />
+  </View>}
+  <NativeText
     runs={runs}
     contentIdentity={identity}
     textIdentifier={testID ?? `message-text-${identity}`}
@@ -207,7 +215,7 @@ export default function MessageSelectableText({ children, nodes, runs: groupRuns
     selectionRowPosition={blockPosition === undefined ? undefined : order?.rowPosition}
     selectionBlockPosition={blockPosition}
     testID={testID ?? `message-text-${identity}`}
-    style={[style, { height, minHeight: (base.lineHeight ?? 22) * fontScale, alignSelf: 'stretch' }, shrinkToFit && { alignSelf: 'flex-start', minWidth: 1, width: measurement?.contentKey === contentKey ? measurement.naturalWidth : undefined, maxWidth: '100%' }]}
+    style={StyleSheet.absoluteFill}
     onContentSize={({ nativeEvent }) => {
       if (nativeEvent.contentIdentity !== identity || !Number.isFinite(nativeEvent.height) || nativeEvent.height <= 0 || nativeEvent.width <= 0) return;
       onNaturalWidth?.(nativeEvent.naturalWidth);
@@ -239,5 +247,8 @@ export default function MessageSelectableText({ children, nodes, runs: groupRuns
         subsystem: 'chat', bug_ref: 'message_native_text_selection_2026_10', font_family: nativeEvent.fontFamily,
       });
     }}
-  />;
+  />
+  </View>;
 }
+
+const styles = StyleSheet.create({ unseen: { opacity: 0 } });

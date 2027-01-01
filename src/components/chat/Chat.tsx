@@ -5,6 +5,7 @@ import { ONE_VIDEO, VIDEO_FORMAT } from '../../services/operatorVideoUpload';
 import { hasChatVideo, sameChatVideo } from 'pentacle-chat-core';
 import { openExistingThread } from '../../services/threadNavigation';
 import { OriginContext, ThreadOriginRow, type Quote } from './ThreadOriginRow';
+import { createRowPlaces } from './rowPlaces';
 import { SummarizedMessage, SummaryPoints, SummaryScrollContext, useHeldTop, useSummaryScroll } from './MessageSummary';
 import { RecordRow } from '../threads/ThreadStatusViews';
 import { ThreadFilingCards, filingRows, type FilingTarget, type RowFilings } from '../threads/ThreadFilingCards';
@@ -94,7 +95,7 @@ import { VoiceAnswersStatusNote, voiceAnswersItemCount } from '../../../src/comp
 import { MicGlyph, VoiceRecordFace } from '../../../src/components/voice/VoiceGlyphs';
 import { isDesignLink, parseDashboardLinkEvent, threadMedia, type ThreadMedia } from 'pentacle-chat-core';
 import type { ThreadMediaDraft, RecordSend } from '../../../src/services/threadSendProtocol';
-import { orderTranscriptRows } from '../../../src/services/transcriptOrdering';
+import { orderTranscriptRows, waitsForService } from '../../../src/services/transcriptOrdering';
 import { failedSendLabel } from '../../../src/services/reconnectReplay';
 import { uuid } from 'expo-modules-core';
 import { uploadStagedAttachments } from '../../../src/services/attachmentUpload';
@@ -1102,7 +1103,10 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
   }
   // Keep confirmed placeholders untimed at the tail until the exact echo
   // or a successful head requested after confirmation covers the receipt.
-  const provisional: ThreadRow[] = [], confirmed: ThreadRow[] = [];
+  // All sends stand there in the order of their taps, whichever is confirmed first. What was sent
+  // after such a placeholder stays below it, also when the thread has newer entries than its tap.
+  const sends: ThreadRow[] = [];
+  let placeholder = false;
   let upload = ledger?.preview;
   for (const receipt of ledgerReceipts(ledger?.intents ?? [], ledger?.submitting)) {
     const id = receiptKey(receipt.row);
@@ -1116,9 +1120,10 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
         receipt.row = {...receipt.row,id:'pending-video-' + id};
       }
     } else if (echoes.has(id) || (receipt.confirmed && covered?.has(id))) continue;
-    (receipt.confirmed ? confirmed : provisional).push(receipt.row);
+    placeholder ||= receipt.confirmed;
+    sends.push(placeholder && receipt.row.timestamp ? {...receipt.row, timestamp:undefined, tappedAt:receipt.row.timestamp} : receipt.row);
   }
-  if (upload?.requestId && !echoes.has(upload.requestId)) provisional.push({ ...ledgerMessage(upload), receiptCaption: 'sending' });
+  if (upload?.requestId && !echoes.has(upload.requestId)) sends.push({ ...ledgerMessage(upload), receiptCaption: 'sending' });
   const retained = new Map<string, ThreadRow>();
   for (const take of takes) {
     const row: ThreadRow = voiceTakeRow(take);
@@ -1136,7 +1141,7 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
     retained.set(receiptKey(row) ?? row.id, row);
   }
   const entries: ThreadRow[] = [];
-  for (const row of [...events, ...provisional, ...confirmed]) {
+  for (const row of [...events, ...sends]) {
     const key = receiptKey(row);
     const take = key && echoes.get(key) !== null && retained.get(key);
     const exact = row.threadRequestId && row.isUser && echoes.get(row.threadRequestId);
@@ -1150,7 +1155,7 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
         entries.push({...take, text:ledger || row.text.trim() ? row.text : take.text, attachments:row.attachments ?? take.attachments,
           // What limits a summary on the row it replaces still limits it here.
           ...(row.summary && {summary:row.summary}), ...((row as ThreadRow).notice && {notice:(row as ThreadRow).notice}),
-          ...(row.threadRequestId && {timestamp:row.timestamp, localIntent:row.localIntent, ledgerKey:row.ledgerKey,
+          ...(row.threadRequestId && {timestamp:row.timestamp, tappedAt:(row as ThreadRow).tappedAt, localIntent:row.localIntent, ledgerKey:row.ledgerKey,
             threadSourcePointer:row.threadSourcePointer, sourceKey:row.sourceKey})});
         continue;
       }
@@ -4802,6 +4807,11 @@ function renderAssistantCard(
   );
 }
 
+function sameAttachments(before?: ChatAttachment[], after?: ChatAttachment[]): boolean {
+  return !!after?.length && before?.length === after.length &&
+    after.every(({ key, mime }, index) => !!key && key === before[index]?.key && mime === before[index]?.mime);
+}
+
 function TranscriptRowWithFetchedAttachments({
   item,
   ...props
@@ -4812,24 +4822,30 @@ function TranscriptRowWithFetchedAttachments({
   );
   const [fetchedAttachments, setFetchedAttachments] = useState<RenderAttachment[] | undefined>(localAttachments);
   const [retryFromBlob, setRetryFromBlob] = useState(false);
+  const shownFor = useRef(item.attachments);
 
   useEffect(() => { setRetryFromBlob(false); }, [item.attachments]);
 
   useEffect(() => {
     let cancelled = false;
+    // Every reread of a chat brings its rows anew. What is drawn for the same attachments stays
+    // until their sources are looked up again.
+    const same = sameAttachments(shownFor.current, item.attachments);
+    shownFor.current = item.attachments;
+    const fallBack = () => setFetchedAttachments(current => (same && current) || localAttachments);
     if (!item.attachments?.length) {
       setFetchedAttachments(localAttachments);
       return () => {
         cancelled = true;
       };
     }
-    setFetchedAttachments(localAttachments);
+    fallBack();
     fetchRenderAttachments(item.attachments, { ignoreLocalUri: retryFromBlob })
       .then((next) => {
         if (!cancelled) setFetchedAttachments(next);
       })
       .catch(() => {
-        if (!cancelled) setFetchedAttachments(localAttachments);
+        if (!cancelled) fallBack();
       });
     return () => {
       cancelled = true;
@@ -5304,6 +5320,8 @@ type ThreadRow = PentacleTranscriptItem & {
   ledgerKey?: ThreadTimelineKey;
   replyToInputId?: string;
   notice?: string;
+  /** The tap of an accepted send whose entry has not arrived. For the clock above it, never for its place. */
+  tappedAt?: string;
 };
 
 function visibleMedia(entry: ThreadTimelineEntry): ThreadMedia {
@@ -5385,13 +5403,22 @@ export function useChatQuestions(links?: OpenThreadQuestion[], threadId?: string
 
 function chatRows<T extends PentacleTranscriptItem>(items: T[], timestamp?: (row: T) => string | undefined) {
   const ordered = orderTranscriptRows(items, timestamp, !timestamp);
+  const minuteOf = (row: T) => Math.floor(Date.parse((timestamp ? timestamp(row) : row.timestamp) ?? (row as ThreadRow).tappedAt ?? '') / 60000);
+  // A send that waits keeps no clock older than the rows above it. Its minute can have been the first of its kind.
+  const moved = new Set<number>();
+  for (const row of timestamp ? ordered : []) if (waitsForService(row) && row.timestampLabel) moved.add(minuteOf(row));
   let lastMinute: number | undefined;
   for (let index = ordered.length - 1; index >= 0; index--) {
     const row = ordered[index];
-    const minute = Math.floor(Date.parse((timestamp ? timestamp(row) : row.timestamp) ?? '') / 60000);
+    const minute = minuteOf(row);
     if (!Number.isFinite(minute)) continue;
+    if ((waitsForService(row) || (!row.timestamp && (row as ThreadRow).tappedAt)) && lastMinute !== undefined && minute <= lastMinute) {
+      if (row.timestampLabel) ordered[index] = {...row, timestampLabel: ''};
+      continue;
+    }
     // Preserve clocks already assigned by the session reader. It never saw an inserted receipt.
-    if (lastMinute !== minute && (!timestamp || isPromiseReceipt(row))) ordered[index] = {...row, timestampLabel: answerClock(row.timestamp)};
+    if (lastMinute !== minute && (!timestamp || isPromiseReceipt(row) || (moved.has(minute) && !row.timestampLabel)))
+      ordered[index] = {...row, timestampLabel: answerClock(row.timestamp ?? (row as ThreadRow).tappedAt)};
     lastMinute = minute;
   }
   return ordered;
@@ -5589,6 +5616,7 @@ function ledgerReceipts(turns: readonly ThreadTurn[], submitting?: Delivery['sou
     const row = ledgerMessage({kind:'input', id:inputKey(id), requestId:id, author:'You',
       text:intent.input, localIntent:true, ...threadMedia(intent),
       timestamp: !saved && Number.isFinite(time.getTime()) ? time.toISOString() : undefined});
+    if (saved && Number.isFinite(time.getTime())) row.tappedAt = time.toISOString();
     // A saved record has reached the thread even while its answer is pending.
     // A held send is queued only until transport starts. The voice player owns uploads.
     const active = !intent.voice && submitting?.find(send => send.requestId === id);
@@ -6083,18 +6111,22 @@ function ChatViewport({
   positionRef.current = history.linkReturn;
   // FlatList measures its cell wrapper in content coordinates. Forward the
   // same layout and focus events, retaining only mounted thread positions.
+  // The gap above a row belongs to its cell, so that the height of a row is all
+  // the room it takes, also while the list does not draw it.
   const cells = history.linkReturn.cells;
+  const places = useMemo(() => createRowPlaces(() => !isAtBottomRef.current), [isAtBottomRef]);
   const readingCell = useMemo<ChatListProps['CellRendererComponent']>(() => {
-    if (!cells) return undefined;
     type Cell = React.ComponentProps<NonNullable<ChatListProps['CellRendererComponent']>>;
-    return function ReadingCell({ cellKey, index, item, onLayout, ...view }: Cell) {
-      useLayoutEffect(() => () => { cells.delete(cellKey); }, [cellKey]);
-      return <View {...view} onLayout={event => {
-        cells.set(cellKey, event.nativeEvent.layout.y);
+    return function ReadingCell({ cellKey, index, item, onLayout, style, ...view }: Cell) {
+      useLayoutEffect(() => () => { cells?.delete(cellKey); }, [cellKey]);
+      return <View {...view} style={[style, styles.transcriptCell]} onLayout={event => {
+        cells?.set(cellKey, event.nativeEvent.layout.y);
+        places.measured(cellKey, index, event.nativeEvent.layout);
         onLayout?.(event);
       }} />;
     };
-  }, [cells]);
+  }, [cells, places]);
+  useLayoutEffect(() => places.serve(transcriptRef.current));
   const reportVisible = useRef((info: {viewableItems: ViewToken[]}) => {
     const row = info.viewableItems.find(token => token.isViewable && token.item && !token.item.linkedHome);
     positionRef.current.partial = row ? {id: row.item.id, index: row.index} : null;
@@ -6113,6 +6145,12 @@ function ChatViewport({
   const settleReturn = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const measuredOffset = useRef(0);
   const { scroll: summaryScroll, spacer: summarySpacer } = useSummaryScroll(transcriptRef, measuredOffset, isAtBottomRef, NEAR_BOTTOM_OFFSET, setAtBottom);
+  const newestRow = transcriptData[0]?.id, arrivedRow = useRef(newestRow);
+  useLayoutEffect(() => {
+    if (arrivedRow.current === newestRow) return;
+    arrivedRow.current = newestRow;
+    if (!isAtBottomRef.current) summaryScroll.arrives();
+  }, [newestRow, summaryScroll, isAtBottomRef]);
   const stripShown = !inspecting && !isAtBottom;
   useEffect(() => { if (!stripShown) summaryScroll.cover(0); }, [stripShown, summaryScroll]);
   const { revealCard, cancelCard, beforeCard } = scroll;
@@ -6233,6 +6271,12 @@ function ChatViewport({
             inverted
             keyboardShouldPersistTaps="always"
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+            // React Native lets the list take a touch from a button on any scroll event, also on the move that
+            // an arrival makes. The tap is then lost. Only a drag may take it, from its first scroll event on:
+            // a quick flick is over before the next render.
+            disableScrollViewPanResponder
+            onScrollShouldSetResponderCapture={() => scroll.phase.current === 'drag'}
+            ListHeaderComponentStyle={styles.transcriptEnd}
             contentContainerStyle={paged ? styles.pagedTranscriptContent : styles.transcriptContent}
             // Anchored ONLY while the user is scrolled up. The list is inverted, so a new
             // row is data index 0 at content-layout y=0 and grows the content at its
@@ -6603,6 +6647,21 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
       {requestId, onPersisted: () => consumeStagedAttachments(staging)});
   };
   return {composer: record?.value ?? value, setComposer: record?.edit ?? edit, staging, submit};
+}
+
+/**
+ * The text field as the live chat draws it, for the saved picture of a chat: nothing can be touched,
+ * focused or read out. A direct chat passes its stream and shows its own draft. The draft of a thread
+ * is not under a stream, so a thread passes none.
+ */
+export function StillComposer({ streamId, chrome, onHeight }: { streamId?: string; chrome: HostChrome; /** A long draft, a photo or a waiting video makes it higher than an empty field. */ onHeight: (height: number) => void }) {
+  const nothing = () => undefined;
+  return <View testID="saved-composer" pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+    onLayout={event => { const { height } = event.nativeEvent.layout; if (height > 0) onHeight(height); }}
+    style={[styles.composerWrap, { paddingBottom: COMPOSER_CLOSED_BOTTOM_INSET }]}>
+    <ComposerBar streamId={streamId} conversationVisible={false} host="" chrome={chrome} disabled dismissToken={0} refocusToken={0}
+      onFocus={nothing} onError={nothing} />
+  </View>;
 }
 
 export function ComposerBar({
@@ -8347,8 +8406,11 @@ const styles = themedStyles(() => ({
     lineHeight: 18,
     letterSpacing: 1,
   },
-  transcriptContent: { ...transcriptSpacing, paddingBottom: OLDEST_EDGE_PADDING },
-  pagedTranscriptContent: { ...transcriptSpacing, paddingBottom: PAGED_EDGE_PADDING },
+  transcriptContent: { ...transcriptSpacing, gap: 0, paddingBottom: OLDEST_EDGE_PADDING },
+  pagedTranscriptContent: { ...transcriptSpacing, gap: 0, paddingBottom: PAGED_EDGE_PADDING },
+  transcriptCell: { paddingTop: transcriptSpacing.gap },
+  // In the inverted list the space towards the rows is below this block.
+  transcriptEnd: { marginBottom: transcriptSpacing.gap },
   sessionBody: {
     flex: 1,
     minHeight: 0,

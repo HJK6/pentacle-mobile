@@ -199,7 +199,7 @@ test('native boundary preserves parsed table text, alignment and strong styling'
 
 function tableCellStyle(text: ReturnType<typeof render>['root']) {
   let parent = text.parent;
-  while (parent && parent.type !== View) parent = parent.parent;
+  while (parent && !(parent.type === View && StyleSheet.flatten(parent.props.style)?.borderRightWidth !== undefined)) parent = parent.parent;
   return StyleSheet.flatten(parent!.props.style);
 }
 

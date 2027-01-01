@@ -73,3 +73,35 @@ test('an arrival between the tap and its measurement keeps the tap, then a drag 
   act(() => { scroll.cancel(); measured(0, 100, 300, 240); jest.advanceTimersByTime(650); });
   expect(list.current.scrollToOffset).not.toHaveBeenCalled();
 });
+
+test('a tap between the layout of an arrival and its move holds the place the reader sees', () => {
+  const offset = { current: 480 }, list = { current: { scrollToOffset: jest.fn() } };
+  const { result } = renderHook(() => useSummaryScroll(list, offset, { current: false }, 24));
+  const { scroll } = result.current;
+  let top = 262;
+  native.measureInWindow.mockImplementation((done: (x: number, y: number, w: number, h: number) => void) => done(0, top, 300, 60));
+  const view = render(<SummaryScrollContext.Provider value={scroll}>
+    <SummarizedMessage rowId="three" summaryBubble={<Text>Short</Text>} wordsBubble={<Text>Full message</Text>} />
+  </SummaryScrollContext.Provider>);
+  // The layout has the new row already, the list's offset not yet: everything measures 38 points off.
+  act(() => { scroll.arrives(); scroll.contentResized(8038); });
+  top -= 38;
+  fireEvent.press(view.getByLabelText('Show original message'));
+  act(() => { top += 38; offset.current += 38; scroll.emit(); jest.advanceTimersByTime(32); });
+  expect(view.getByLabelText('Show summary')).toBeTruthy();
+  act(() => { scroll.emit(); jest.advanceTimersByTime(650); });
+  expect(list.current.scrollToOffset).not.toHaveBeenCalled();
+});
+
+test('a tap opens the message when the phone reports no move after an arrival', () => {
+  const { result } = renderHook(() => useSummaryScroll({ current: { scrollToOffset: jest.fn() } }, { current: 480 }, { current: false }, 24));
+  native.measureInWindow.mockImplementation((done: (x: number, y: number, w: number, h: number) => void) => done(0, 262, 300, 60));
+  const view = render(<SummaryScrollContext.Provider value={result.current.scroll}>
+    <SummarizedMessage rowId="four" summaryBubble={<Text>Short</Text>} wordsBubble={<Text>Full message</Text>} />
+  </SummaryScrollContext.Provider>);
+  act(() => { result.current.scroll.arrives(); });
+  fireEvent.press(view.getByLabelText('Show original message'));
+  expect(view.queryByLabelText('Show summary')).toBeNull();
+  act(() => { jest.advanceTimersByTime(600); });
+  expect(view.getByLabelText('Show summary')).toBeTruthy();
+});

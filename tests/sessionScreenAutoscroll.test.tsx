@@ -315,7 +315,30 @@ test('a block stands below the newest message even when it is empty, and the sav
   await mountAtBottom([event(1, 'row 1', 'USER'), event(2, 'row 2', 'ASSIST')]);
   const { transcriptSpacing } = require('../src/components/chat/Chat') as typeof import('../src/components/chat/Chat');
   expect(lastFlatListProps.ListHeaderComponent).toBeTruthy();
-  expect(StyleSheet.flatten(lastFlatListProps.contentContainerStyle)).toMatchObject(transcriptSpacing);
+  const { gap, ...edges } = transcriptSpacing;
+  expect(StyleSheet.flatten(lastFlatListProps.contentContainerStyle)).toMatchObject(edges);
+  expect(StyleSheet.flatten(lastFlatListProps.ListHeaderComponentStyle)).toEqual({ marginBottom: gap });
+});
+
+test('the gap between two rows belongs to the row that the list measures', async () => {
+  await mountAtBottom([event(1, 'row 1', 'USER'), event(2, 'row 2', 'ASSIST')]);
+  const { transcriptSpacing } = require('../src/components/chat/Chat') as typeof import('../src/components/chat/Chat');
+  const Cell = lastFlatListProps.CellRendererComponent ?? 'View';
+  render(<Cell cellKey="row" index={0} item={{}} style={{ flexDirection: 'column-reverse' }} testID="cell" />);
+  expect(StyleSheet.flatten(screen.getByTestId('cell').props.style)).toEqual({ flexDirection: 'column-reverse', paddingTop: transcriptSpacing.gap });
+  expect(StyleSheet.flatten(lastFlatListProps.contentContainerStyle).gap).toBe(0);
+});
+
+test('only a drag takes a touch from a button, not the move that an arrival makes', async () => {
+  await mountAtBottom([event(1, 'row 1', 'USER'), event(2, 'row 2', 'ASSIST')]);
+  // The props of before the drag. React Native asks at the first scroll event, which can come before the next render.
+  const { disableScrollViewPanResponder, onScrollShouldSetResponderCapture, onScrollBeginDrag } = lastFlatListProps;
+  expect(disableScrollViewPanResponder).toBe(true);
+  expect(onScrollShouldSetResponderCapture()).toBe(false);
+  await act(async () => {
+    onScrollBeginDrag({ nativeEvent: { contentOffset: { y: 0 } } });
+    expect(onScrollShouldSetResponderCapture()).toBe(true);
+  });
 });
 
 test('older pages keep their reading anchor and only expose a reachable paging button', async () => {

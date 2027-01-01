@@ -284,6 +284,28 @@ test('a delivered image recovers a removed preview through the daemon attachment
     .toBe(`file:///cache/pentacle-chat-attachments/${key}.jpg`);
 });
 
+test('an older photo stays on the screen when its chat is read again', async () => {
+  const sent = (key: string) => [event({ kind: 'USER', text: 'Sent image',
+    attachments: [{ key, mime: 'image/jpeg', width: 120, height: 240 }] })];
+  const cached = (key: string) => `file:///cache/pentacle-chat-attachments/${key}.jpg`;
+  const [key, other] = ['a'.repeat(64), 'b'.repeat(64)];
+  mockState.events = sent(key);
+  const view = render(<SessionScreen />);
+  await act(async () => {});
+  expect(screen.getByTestId('message-image-0-img').props.source.uri).toBe(cached(key));
+  mockState = { ...mockState, events: sent(key) };
+  view.rerender(<SessionScreen />);
+  expect(screen.getByTestId('message-image-0-img').props.source.uri).toBe(cached(key));
+  await act(async () => {});
+  expect(screen.getByTestId('message-image-0-img').props.source.uri).toBe(cached(key));
+  // Another photo in the same place never stands under the earlier picture.
+  mockState = { ...mockState, events: sent(other) };
+  view.rerender(<SessionScreen />);
+  expect(screen.queryByTestId('message-image-0-img')).toBeNull();
+  await act(async () => {});
+  expect(screen.getByTestId('message-image-0-img').props.source.uri).toBe(cached(other));
+});
+
 test('a preview lost after the existence check recovers once after native image failure', async () => {
   const key = 'e'.repeat(64);
   const uri = 'file:///preview.jpg';

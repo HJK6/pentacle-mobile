@@ -54,6 +54,7 @@ function drawn(tree: Tree | Tree[] | null): string[] {
     if (!node) return;
     if (Array.isArray(node)) { node.forEach(child => walk(child, inherited)); return; }
     if (typeof node === 'string') { add(node, inherited); return; }
+    if (node.props.testID === 'unseen-words') return;
     if (node.props.runs) { node.props.runs.forEach((run: Record<string, any>) => add(run.text, run)); return; }
     const own = StyleSheet.flatten(node.props.style) as TextStyle | undefined;
     walk(node.children, node.type !== 'Text' || !own ? inherited : {
@@ -259,8 +260,10 @@ test('the times, the frames and the line below a summary stand where the live ch
       if (!node) return;
       if (Array.isArray(node)) { node.forEach(child => walk(child, edge)); return; }
       if (typeof node === 'string') { found.push(`${edge}${node}`); return; }
+      if (node.props.testID === 'unseen-words') return;
       if (node.props.runs) { found.push(edge + node.props.runs.map((run: { text: string }) => run.text).join('')); return; }
-      const own = StyleSheet.flatten(node.props.style) as Record<string, unknown> | undefined;
+      // The frame of a native text belongs to the text.
+      const own = node.children?.some(child => typeof child !== 'string' && child.props.runs) ? undefined : StyleSheet.flatten(node.props.style) as Record<string, unknown> | undefined;
       const next = ['alignSelf', 'alignItems', 'maxWidth', 'paddingHorizontal', 'paddingVertical', 'paddingTop', 'marginTop'].filter(key => own?.[key] && own[key] !== 'stretch').map(key => `${key}=${own![key]} `).join('');
       walk(node.children, edge + next);
     };

@@ -1,6 +1,6 @@
 import React from 'react';
 import { fireEvent, render } from '@testing-library/react-native';
-import { Dimensions, Linking, Platform } from 'react-native';
+import { Dimensions, Linking, Platform, StyleSheet } from 'react-native';
 import { parseInline, teeTelemetrySink } from 'pentacle-chat-core';
 import MessageSelectableText, { MessageTextRow, estimatedRunsHeight, messageTextRuns } from '../src/components/MessageSelectableText';
 
@@ -52,8 +52,13 @@ test('content updates replace stale runs, bounded layout stabilizes, selection t
   const events: any[] = []; const stop = teeTelemetrySink(payload => events.push(payload));
   try {
     const view = render(<MessageTextRow.Provider value="row-a"><MessageSelectableText testID="text" blockId="body" style={base}>A 😀 silver amber violet</MessageSelectableText></MessageTextRow.Provider>);
+    const frame = () => {
+      let node = view.getByTestId('text').parent!;
+      while (typeof node.type !== 'string') node = node.parent!;
+      return StyleSheet.flatten(node.props.style);
+    };
     fireEvent(view.getByTestId('text'), 'contentSize', { nativeEvent: { contentIdentity: 'row-a:body', width: 300, height: 44 } });
-    expect(view.getByTestId('text').props.style).toEqual(expect.arrayContaining([expect.objectContaining({ height: 44 })]));
+    expect(frame()).toMatchObject({ height: 44 });
     fireEvent(view.getByTestId('text'), 'selectionChange', { nativeEvent: { start: 5, end: 11, length: 6, text: 'DO_NOT_RETAIN' } });
     expect(events[events.length - 1]).toMatchObject({ subsystem: 'chat', bug_ref: 'message_native_text_selection_2026_10', data: { row_id: 'row-a', block_id: 'body', start: 5, end: 11, length: 6 } });
     expect(JSON.stringify(events)).not.toContain('DO_NOT_RETAIN');
@@ -61,7 +66,7 @@ test('content updates replace stale runs, bounded layout stabilizes, selection t
     view.rerender(<MessageTextRow.Provider value="row-b"><MessageSelectableText testID="text" blockId="body" style={base}>replacement</MessageSelectableText></MessageTextRow.Provider>);
     expect(view.getByTestId('text').props.runs.map((run: any) => run.text).join('')).toBe('replacement');
     fireEvent(view.getByTestId('text'), 'contentSize', { nativeEvent: { contentIdentity: 'row-a:body', width: 300, height: 200 } });
-    expect(view.getByTestId('text').props.style).toEqual(expect.arrayContaining([expect.objectContaining({ height: 22 * Dimensions.get('window').fontScale })]));
+    expect(frame().height).toBeUndefined();
     fireEvent(view.getByTestId('text'), 'selectionChange', { nativeEvent: { start: 0, end: 100, length: 100 } });
     expect(events).toHaveLength(1);
   } finally { stop(); }

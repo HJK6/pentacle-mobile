@@ -1,5 +1,5 @@
 import React from 'react';
-import { Platform } from 'react-native';
+import { Image, Platform } from 'react-native';
 import { render, fireEvent, screen } from '@testing-library/react-native';
 import { MediaBubble } from '../src/components/MediaBubble';
 const props = { onPress: () => {}, testID: 'photo', borderColor: '#fff' };
@@ -88,4 +88,29 @@ test('failed or empty image keeps a labelled accessible fallback tap target', ()
   view.rerender(<MediaBubble {...props} uri="" onPress={onPress} />);
   expect(screen.getByTestId('photo').props.accessible).toBe(true);
   expect(screen.getByTestId('photo').props.accessibilityRole).toBe('button');
+});
+
+test('a drawn photo stays until its replacement is drawn, so that an accepted photo never disappears', () => {
+  const view = render(<MediaBubble {...props} uri="file:///picked.png" />);
+  const images = () => view.UNSAFE_getAllByType(Image);
+  fireEvent(screen.getByTestId('photo-img'), 'load');
+  const picked = images()[0];
+  view.rerender(<MediaBubble {...props} uri="https://example.test/photo.png" />);
+  // The same native picture, not a second one of the same file: that would start empty too.
+  expect(images().map(image => image.props.source.uri)).toEqual(['file:///picked.png', 'https://example.test/photo.png']);
+  expect(images()[0]).toBe(picked);
+  expect(screen.queryByTestId('photo-loading')).toBeNull();
+  expect(screen.getAllByLabelText('Open attached image')).toHaveLength(1);
+  fireEvent(screen.getByTestId('photo-img'), 'load');
+  expect(images().map(image => image.props.source.uri)).toEqual(['https://example.test/photo.png']);
+});
+
+test('a replacement that fails is said, also after a drawn photo', () => {
+  const onError = jest.fn();
+  const view = render(<MediaBubble {...props} uri="file:///picked.png" onError={onError} />);
+  fireEvent(screen.getByTestId('photo-img'), 'load');
+  view.rerender(<MediaBubble {...props} uri="https://example.test/photo.png" onError={onError} />);
+  fireEvent(screen.getByTestId('photo-img'), 'error');
+  expect(screen.getByTestId('photo-broken')).toBeTruthy();
+  expect(onError).toHaveBeenCalledTimes(1);
 });

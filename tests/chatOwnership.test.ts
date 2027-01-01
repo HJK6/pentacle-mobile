@@ -263,8 +263,14 @@ test('Chat owns one row assembly and one viewport mount', () => {
     if (!value || !ts.isIdentifier(value)) throw Error(`${key} must forward the unmodified transcript`);
     return checker.getSymbolAtLocation(value)?.valueDeclaration;
   }
-  const composer = only('ComposerBar');
+  const [composer, still, ...others] = sites.get('ComposerBar') ?? [];
+  expect(others).toEqual([]);
   expect(composer.owner?.name?.text).toBe('ChatViewport');
+  // The saved picture of a chat draws the same text field, and it can do nothing.
+  expect(still.owner?.name?.text).toBe('StillComposer');
+  const inert = ts.isCallExpression(still.node) ? [] : still.node.attributes.properties.map(prop => prop.getText());
+  expect(inert).toEqual(expect.arrayContaining(['disabled', 'conversationVisible={false}', 'onFocus={nothing}', 'onError={nothing}']));
+  expect(inert.filter(prop => /^(onSend|onRecording|record|registration|threadVoiceDestination|\{)/.test(prop))).toEqual([]);
   expect(only('useChatDraft').owner?.name?.text).toBe('ComposerBar');
   expect(only('useStagedAttachments').owner?.name?.text).toBe('useChatDraft');
   expect(only('DeliveryControls').owner?.name?.text).toBe('LedgerChat');

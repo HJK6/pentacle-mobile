@@ -11,12 +11,12 @@ jest.mock('react-native-svg', () => ({
   default: ({ children }: any) => children ?? null,
   Svg: ({ children }: any) => children ?? null,
   Path: (props: any) => {
-    mockPathRenders();
+    mockPathRenders(props.d);
     return null;
   },
 }));
 
-import { BevelFrame } from '../src/components/Bevel';
+import Bevel, { BevelFrame } from '../src/components/Bevel';
 
 beforeEach(() => mockPathRenders.mockClear());
 
@@ -52,4 +52,13 @@ test('BevelFrame renders nothing before layout (empty path)', () => {
 
 test('BevelFrame is a React.memo component', () => {
   expect((BevelFrame as any).$$typeof).toBe(Symbol.for('react.memo'));
+});
+
+test('a frame is drawn together with its words, without waiting for the layout event', () => {
+  // On the phone this answers at once. The layout event comes a frame later.
+  const { measure } = jest.requireActual('react-native/jest/MockNativeMethods').default;
+  measure.mockImplementationOnce((done: (...box: number[]) => void) => done(0, 0, 100, 40, 0, 0));
+  render(<Bevel cut={12}>{null}</Bevel>);
+  expect(mockPathRenders).toHaveBeenCalledTimes(1);
+  expect(mockPathRenders).toHaveBeenCalledWith(FRAME.path);
 });

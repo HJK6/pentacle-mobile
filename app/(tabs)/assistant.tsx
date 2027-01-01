@@ -71,8 +71,10 @@ function AssistantScreen() {
 
 // The real SessionScreen keeps its own narrow live subscriptions.
 const AssistantThread = React.memo(function AssistantThread({ onHomeAnchorMissing, ...props }: React.ComponentProps<typeof AssistantHeader> & Pick<SessionScreenProps, 'onHomeAnchorMissing'>) {
-  return <SavedCover thread="home" streamId={ASSISTANT_STREAM_ID} header={<AssistantHeader {...props} />}>
-    {covered => <SessionScreen streamId={ASSISTANT_STREAM_ID} header={<><AssistantHeader {...props} /><LatestThreads /></>} questionsInHeader
+  // One header for the saved messages and for the live chat: its threads come from the saved list, so they are there with the first message.
+  const header = <><AssistantHeader {...props} /><LatestThreads /></>;
+  return <SavedCover thread="home" streamId={ASSISTANT_STREAM_ID} header={header}>
+    {covered => <SessionScreen streamId={ASSISTANT_STREAM_ID} header={header} questionsInHeader
       conversationVisible={!covered} onHomeAnchorMissing={onHomeAnchorMissing} />}
   </SavedCover>;
 });

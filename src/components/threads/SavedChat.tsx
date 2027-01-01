@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useReducer, useRef } from 'react';
+import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { FlatList, StyleSheet, Text, View } from 'react-native';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
@@ -9,7 +9,7 @@ import { selectStreamEventsLoadState, usePentacleStreamSelectorWhen } from '../.
 import { confirmedRow, savedThreads, useSavedChat, type SavedChat as Saved, type SavedMessage } from '../../services/savedThreads';
 import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
 import Starfield from '../Starfield';
-import { answerClock, AssistantWords, EMPTY_COMPOSER_HEIGHT, hostChrome, movesSideways, SavedOwnRow, OwnWords, RowTimestamp, SentCaption, transcriptSpacing } from '../chat/Chat';
+import { answerClock, AssistantWords, EMPTY_COMPOSER_HEIGHT, hostChrome, movesSideways, SavedOwnRow, OwnWords, RowTimestamp, SentCaption, StillComposer, transcriptSpacing } from '../chat/Chat';
 import { OriginContext, ThreadOriginRow, type ThreadLabel } from '../chat/ThreadOriginRow';
 import { MessageTextStill } from '../MessageSelectableText';
 import { plainInlineMarkdown } from '../../utils/plainInlineMarkdown';
@@ -22,10 +22,12 @@ function spokenWords(text: string) {
 
 type Row = SavedMessage & { note?: string };
 
+const nothing = () => undefined;
 /** Saved messages, drawn as in the live chat. Nothing can be sent, opened or answered from here: a finger only moves code and tables sideways. */
-function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string; header: React.ReactNode }) {
+function SavedChat({ chat, streamId, direct, header }: { chat: Saved; streamId?: string; /** The chat of one agent, whose draft stands under its stream. */ direct: boolean; header: React.ReactNode }) {
   const { palette: p, scheme } = useActiveTheme();
   const zone = useChatTimeZone();
+  const [field, setField] = useState(EMPTY_COMPOSER_HEIGHT);
   // What the person wrote since stands below the saved messages until the live chat shows it.
   const waiting = usePentacleStreamSelectorWhen(!!streamId, state => JSON.stringify((streamId && selectSessionDetail(state as PentacleStreamState, streamId,
     { includeDraft: false })?.transcriptItems || []).flatMap(row => row.isUser && row.optimisticId && !confirmedRow(row) && (row.text.trim() || row.attachments?.length)
@@ -51,7 +53,6 @@ function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string;
     }
     const marks = threadMarks([...titles.keys()]);
     for (const [id, title] of titles) if (title) labelled.set(id, { id, title, mark: marks.get(id)!, color: p.muted, writable: false });
-    const nothing = () => undefined;
     return { static: true, labels: labelled, open: nothing, quote: nothing, reply: nothing };
   }, [rows, p.muted]);
   const renderItem = ({ item: { row: item, label, key } }: { item: { row: Row; label: string; key: string } }) => {
@@ -76,8 +77,10 @@ function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string;
     <View pointerEvents="none" style={StyleSheet.absoluteFill}><Starfield /></View>
     {header}
     <OriginContext.Provider value={links}>
-      <FlatList inverted data={data} extraData={`${zone}:${scheme}`} keyExtractor={entry => entry.key} renderItem={renderItem} contentContainerStyle={styles.list} />
+      <FlatList inverted data={data} extraData={`${zone}:${scheme}`} keyExtractor={entry => entry.key} renderItem={renderItem} contentContainerStyle={[styles.list, { paddingTop: styles.list.paddingTop + field }]} />
     </OriginContext.Provider>
+    {/* The text field of the live chat, so it is there with the first message and the live one takes its place without a change. */}
+    <StillComposer streamId={direct ? streamId : undefined} chrome={chrome} onHeight={setField} />
   </View>;
 }
 
@@ -119,14 +122,14 @@ export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading =
   return <View style={styles.fill}>
     <View style={styles.fill} pointerEvents={covered ? 'none' : 'auto'} accessibilityElementsHidden={covered}
       importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>{children(covered)}</View>
-    {covered ? <SavedChat chat={saved} streamId={streamId} header={header} /> : null}
+    {covered ? <SavedChat chat={saved} streamId={streamId} direct={thread === 'home'} header={header} /> : null}
   </View>;
 }
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  // As the live list lays out its rows. The text field and the block below the newest message come with the live chat: their place is kept, so the messages stay where they are.
-  list: { ...transcriptSpacing, paddingTop: transcriptSpacing.paddingTop + transcriptSpacing.gap + EMPTY_COMPOSER_HEIGHT, paddingBottom: 10 },
+  // As the live list lays out its rows. The height of the text field comes on top, and the place of the block below the newest message is kept, so the messages stay where they are.
+  list: { ...transcriptSpacing, paddingTop: transcriptSpacing.paddingTop + transcriptSpacing.gap, paddingBottom: 10 },
   row: { alignSelf: 'stretch' },
   words: { gap: 6 },
   sent: { alignItems: 'flex-end' },

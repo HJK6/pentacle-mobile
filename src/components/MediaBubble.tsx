@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { logTelemetry, TELEMETRY_EVENTS } from 'pentacle-chat-core';
 import {
   View,
@@ -53,13 +53,7 @@ export interface MediaBubbleProps {
   borderColor: string;
 }
 
-export function MediaBubble(props: MediaBubbleProps) {
-  // A source owns its loading/error state. Replacing it also isolates callbacks
-  // from the previous native image request.
-  return <MediaBubbleSource key={props.uri} {...props} />;
-}
-
-function MediaBubbleSource({
+export function MediaBubble({
   uri,
   width,
   height,
@@ -68,8 +62,16 @@ function MediaBubbleSource({
   testID,
   borderColor,
 }: MediaBubbleProps) {
-  const [loading, setLoading] = useState(true);
-  const [broken, setBroken] = useState(false);
+  // Each source owns its state, so a late callback of an earlier one settles nothing.
+  const [drawn, setDrawn] = useState('');
+  const [failed, setFailed] = useState('');
+  const broken = failed === uri;
+  const loading = drawn !== uri;
+  // The picture on the screen stays until its replacement is drawn. An accepted photo changes
+  // from the phone's file to the service's copy.
+  const before = loading && !broken && uri ? drawn : '';
+  const current = useRef(uri);
+  current.current = uri;
   const box = reservedSize(width, height);
   const loadState = broken || !uri ? 'failed' : loading ? 'loading' : 'loaded';
   const sourceKind = uri.startsWith('file:') ? 'local' : uri.startsWith('http') ? 'remote' : 'other';
@@ -89,28 +91,33 @@ function MediaBubbleSource({
       testID={testID}
       style={[styles.frame, { width: box.width, height: box.height, borderColor }]}
     >
-      {!broken && uri ? (
+      {(broken || !uri ? [] : before ? [before, uri] : [uri]).map(source => (
         <Image
-          accessible={Platform.OS === 'ios'}
+          key={source}
+          accessible={Platform.OS === 'ios' && source === uri}
           accessibilityRole={Platform.OS === 'ios' ? 'button' : undefined}
-          accessibilityLabel={Platform.OS === 'ios' ? 'Open attached image' : undefined}
+          accessibilityLabel={Platform.OS === 'ios' && source === uri ? 'Open attached image' : undefined}
           onAccessibilityTap={Platform.OS === 'ios' ? onPress : undefined}
-          source={{ uri }}
-          style={styles.image}
+          source={{ uri: source }}
+          style={before ? [styles.image, styles.stacked] : styles.image}
           resizeMode="cover"
           // Fabric may report a cached completion before its loadStart event.
           // Initial state already represents loading; completion stays terminal
           // for this source instead of a late start restoring the spinner.
-          onLoad={() => setLoading(false)}
+          onLoad={() => {
+            if (source !== current.current) return;
+            setDrawn(source);
+            setFailed('');
+          }}
           onError={() => {
-            setLoading(false);
-            setBroken(true);
+            if (source !== current.current) return;
+            setFailed(source);
             onError?.();
           }}
-          testID={`${testID}-img`}
+          testID={source === uri ? `${testID}-img` : undefined}
         />
-      ) : null}
-      {loading && !broken && uri ? (
+      ))}
+      {loading && !before && !broken && uri ? (
         <View style={styles.overlay} testID={`${testID}-loading`}>
           <ActivityIndicator />
         </View>
@@ -135,6 +142,11 @@ const styles = themedStyles(() => ({
   image: {
     width: '100%',
     height: '100%',
+  },
+  stacked: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
   },
   overlay: {
     ...StyleSheet.absoluteFillObject,

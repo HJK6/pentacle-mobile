@@ -363,7 +363,9 @@ test('a link walk after a drop keeps the rows held until it ends, then one more 
   act(() => { jest.advanceTimersByTime(0); });
   const first = latestSocket();
   await open(first);
+  // An empty chat reads its newest messages first, then the whole window.
   await act(async () => { newestReads(first).forEach(read => answer(first, read)); });
+  await act(async () => { newestReads(first).slice(1).forEach(read => answer(first, read)); });
   await wait(1000);
   expect([Math.min(...held()), Math.max(...held())]).toEqual([4701, 5000]);
 
@@ -462,7 +464,10 @@ test('a slow link that breaks every minute: one newest page per reconnect, three
   process.stdout.write(`\nTS5 per connection: ${JSON.stringify(counted.map(c => ({ ...c, tailKB: c.tailBytes.map(b => Math.round(b / 1024)) })))}\n`);
   // The first connection: the opening reads and the bounded walk for the link, three older pages.
   expect(counted[0].older).toBe(3);
-  expect(counted[0].tail).toBe(1);
+  // The chat is empty then, so its newest messages come first and the whole window after them.
+  expect(counted[0].tail).toBe(2);
+  expect(counted[0].tailBytes[0]).toBeLessThan(page / 10);
+  expect(counted[0].tailBytes[1]).toBe(page);
   // Every reconnect: exactly one newest-window read of one page and no older page.
   for (const c of counted.slice(1)) {
     expect(c.tail).toBe(1);

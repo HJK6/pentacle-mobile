@@ -1,6 +1,7 @@
 // Public synthetic fixtures preserve the reviewed notification-answer wire shapes.
 import { readFileSync } from 'node:fs';
 import {
+  answerClock,
   assembleChatRows,
   formatNotificationAnswerTellItem,
   resolvedDurableQuestionProjections,
@@ -463,4 +464,59 @@ test('a late question echo cannot anchor an old answer below a newer message', (
   const newer = {...detailNoticeEcho('10', 'newer message'), timestamp: '2026-10-17T06:26:00Z'};
   const rows = assembleChatRows({authoritative:[projection], events:[newer, echo]});
   expect(rows.map(row => row.timestamp)).toEqual(['2026-10-17T06:26:00Z', '2026-10-17T05:48:00Z']);
+});
+
+test('two sends of a thread keep the order of their taps while the first one is accepted', () => {
+  const send = (requestId: string, second: number, state?: string) => ({ kind: 'thread_intent', transportStarted: true, state,
+    createdAt: Date.parse('2026-12-29T09:00:00Z') + second * 1000,
+    intent: { threadId: 'thread', requestId, protocol: 'composite_v2', input: requestId } });
+  const shown = (...intents: unknown[]) => assembleChatRows({ ledger: { messages: [], intents } } as never).map(row => row.text).reverse();
+  expect(shown(send('first', 0), send('second', 1))).toEqual(['first', 'second']);
+  expect(shown(send('first', 0, 'saved'), send('second', 1))).toEqual(['first', 'second']);
+  expect(shown(send('first', 0), send('second', 1, 'saved'))).toEqual(['first', 'second']);
+  // Somebody else wrote in between, by the service's clock after both taps.
+  const other = { kind: 'reply', id: 'other', text: 'other', timestamp: '2026-12-29T09:00:30Z' };
+  const among = (...intents: unknown[]) => assembleChatRows({ ledger: { messages: [other], intents } } as never).map(row => row.text).reverse();
+  expect(among(send('first', 0, 'saved'), send('second', 1))).toEqual(['other', 'first', 'second']);
+  expect(among(send('first', 0), send('second', 1, 'saved'))).toEqual(['first', 'other', 'second']);
+});
+
+test('a send that still waits stands below the one the service has confirmed, under its time', () => {
+  const at = (clock: string) => '2026-12-29T' + clock + 'Z';
+  const own = (id: string, clock: string, extra = {}) => ({ ...detailNoticeEcho(id, id), optimisticId: id, timestamp: at(clock),
+    timestampLabel: '', ...extra } as PentacleTranscriptItem);
+  const shown = (...events: PentacleTranscriptItem[]) => assembleChatRows({ events }).map(row => [row.text, row.timestampLabel]).reverse();
+  const second = own('second', '09:37:50', { sendState: 'sending', receiptCaption: 'sending', timestampLabel: answerClock(at('09:37:50')) });
+  // The core sorts by time: the tap of the second one is older than the service's time of the first one.
+  expect(shown(second, own('first', '09:38:20', { correlatedDaemonSeq: 7, timestampLabel: answerClock(at('09:38:20')) })))
+    .toEqual([['first', answerClock(at('09:38:20'))], ['second', '']]);
+  // Both in one minute: the clock stands above the first of them.
+  const near = own('second', '09:38:01', { sendState: 'sending', receiptCaption: 'sending', timestampLabel: answerClock(at('09:38:01')) });
+  expect(shown(near, own('first', '09:38:20', { correlatedDaemonSeq: 7 })))
+    .toEqual([['first', answerClock(at('09:38:20'))], ['second', '']]);
+  // Two that wait keep the order of their taps. A message that did not go out keeps its own place.
+  expect(shown(own('a', '09:30:00', { sendState: 'sending' }), own('b', '09:31:00', { sendState: 'queued' }), own('c', '09:38:20')).map(row => row[0]))
+    .toEqual(['c', 'a', 'b']);
+  expect(shown(own('lost', '09:30:00', { sendState: 'failed' }), own('c', '09:38:20')).map(row => row[0])).toEqual(['lost', 'c']);
+});
+
+test('an accepted send of a thread keeps the clock above it until its entry arrives', () => {
+  const send = (state?: string) => ({ kind: 'thread_intent', transportStarted: true, state, createdAt: Date.parse('2026-12-29T09:00:00Z'),
+    intent: { threadId: 'thread', requestId: 'first', protocol: 'composite_v2', input: 'first' } });
+  const row = (state?: string) => assembleChatRows({ ledger: { messages: [], intents: [send(state)] } } as never)[0];
+  expect(row().timestampLabel).toBe(answerClock('2026-12-29T09:00:00Z'));
+  expect(row('saved').timestampLabel).toBe(answerClock('2026-12-29T09:00:00Z'));
+  // Only the clock. The phone's time never sorts a row that the service has accepted.
+  expect(row('saved').timestamp).toBeUndefined();
+});
+
+test('an accepted voice message of a thread keeps the clock above it until its entry arrives', () => {
+  const createdAt = Date.parse('2026-12-29T09:00:00Z');
+  const take = { recordingId: '123e4567-e89b-42d3-a456-426614174000', createdAt, durationS: 3, status: 'sending', streamId: 'x',
+    manifest: { threadDestination: { threadId: 'thread' } } };
+  const send = (state?: string) => ({ kind: 'thread_intent', transportStarted: true, state, createdAt,
+    intent: { threadId: 'thread', requestId: 'thread-voice-' + take.recordingId, protocol: 'composite_v2', input: 'spoken', voice: { duration_s: 3 } } });
+  const shown = (state: string) => assembleChatRows({ takes: [take], ledger: { messages: [], intents: [send(state)] } } as never)
+    .map(row => [row.id, row.timestamp, row.timestampLabel]);
+  expect(shown('saved')).toEqual([[expect.stringContaining(take.recordingId), undefined, answerClock('2026-12-29T09:00:00Z')]]);
 });
