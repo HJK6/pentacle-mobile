@@ -313,7 +313,8 @@ describe('install-release-config', () => {
     ['-r', ACCOUNT_HOME_PRELOAD, PROD_BUILD, 'install-release-config', ...args],
     {
       cwd: phone,
-      env: { PATH: process.env.PATH || '', NODE_ENV: 'production', HOME: tempDir('core-level-seat-'), PENTACLE_TEST_ACCOUNT_HOME: host() },
+      // TMPDIR: the release gate forbids writing to /tmp, and the check needs a temporary folder.
+      env: { PATH: process.env.PATH || '', TMPDIR: os.tmpdir(), NODE_ENV: 'production', HOME: tempDir('core-level-seat-'), PENTACLE_TEST_ACCOUNT_HOME: host() },
       encoding: 'utf8',
       timeout: 20000,
     },

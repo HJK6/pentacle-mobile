@@ -370,6 +370,8 @@ describe('release settings CLI routes', () => {
       cwd: tree,
       env: {
         PATH: process.env.PATH || '',
+        // The release gate forbids writing to /tmp, and install-release-config needs a temporary folder.
+        TMPDIR: os.tmpdir(),
         NODE_ENV: 'production',
         HOME: tempDir('release-cli-seat-home-'),
         PENTACLE_TEST_ACCOUNT_HOME: accountHome,
