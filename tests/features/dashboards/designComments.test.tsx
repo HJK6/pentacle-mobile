@@ -949,6 +949,30 @@ describe('phone review findings', () => {
     expect(screen.getByTestId('design-comment-gone')).toHaveTextContent('Comments did not load.');
     expect(mockPreventRemove.prevent).toBe(true);
   });
+  it('keeps the page loaded behind Comment, out of sight and out of reach', async () => {
+    await openDesign();
+    await comment();
+    const page = screen.getByTestId('design-page', { includeHiddenElements: true });
+    expect(StyleSheet.flatten(page.props.style)).toMatchObject({ position: 'absolute', opacity: 0 });
+    expect(StyleSheet.flatten(page.props.style).display).toBeUndefined();
+    expect(page.props.pointerEvents).toBe('none');
+    expect(screen.queryByTestId('design-webview')).toBeNull();
+    await press('design-mode-preview');
+    expect(screen.getByTestId('design-webview')).toBeTruthy();
+  });
+  it('places no pin when the finger was dragged over the picture', async () => {
+    await openDesign();
+    await comment();
+    const at = (pageX: number, pageY: number) => ({ nativeEvent: { locationX: pageX - 16, locationY: pageY - 160, pageX, pageY } });
+    const touch = async (from: [number, number], to: [number, number]) => {
+      await act(async () => { fireEvent(screen.getByTestId('design-comment-picture'), 'pressIn', at(...from)); await flush(); });
+      await press2('design-comment-picture', at(...to));
+    };
+    await touch([120, 260], [260, 262]);
+    expect(screen.queryByTestId('design-comment-pin-new')).toBeNull();
+    await touch([120, 260], [124, 263]);
+    expect(screen.getByTestId('design-comment-pin-new')).toBeTruthy();
+  });
   it('leaves every button where VoiceOver finds it and the picture in the middle of its own area', async () => {
     await openDesign();
     await comment();

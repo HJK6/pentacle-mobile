@@ -65,10 +65,18 @@ export function DesignReviewSurface({ reviewKey, target, thread, enabled, pageVi
   // Back, the edge swipe and any other way off the screen go through the same draft guard as the panel.
   usePreventRemove(comments.commenting && comments.holds, () => comments.refocus());
   return <>
-    <View style={comments.commenting ? styles.hidden : styles.fill}>{page}</View>
+    {/* Out of sight, never display none: iOS then takes the page out and loads it again, and the answer bar with its way back is gone meanwhile. */}
+    <View testID="design-page" style={comments.commenting ? styles.hidden : styles.fill} pointerEvents={comments.commenting ? 'none' : 'auto'}
+      accessibilityElementsHidden={comments.commenting} importantForAccessibility={comments.commenting ? 'no-hide-descendants' : 'auto'}>{page}</View>
     {comments.commenting ? <DesignCommentLayer comments={comments} /> : null}
     {answerBar({ comments: bar, held, hidden, onWriting: setLegacyOpen })}
   </>;
+}
+
+const DRAG = 10;
+// A finger that went further than a tap does. A press without a place (VoiceOver) went nowhere.
+function dragged(from: { x: number; y: number } | null, { pageX, pageY }: { pageX: number; pageY: number }): boolean {
+  return !!from && Math.hypot(pageX - from.x, pageY - from.y) > DRAG;
 }
 
 export function DesignCommentLayer({ comments: c }: { comments: DesignComments }) {
@@ -79,6 +87,7 @@ export function DesignCommentLayer({ comments: c }: { comments: DesignComments }
   // Zoom belongs to the picture shown; a new screen starts at its own scale.
   const [zoomed, setZoomed] = useState({ view: screen.view_id, scale: 1 });
   const zoom = zoomed.view === screen.view_id ? zoomed.scale : 1;
+  const finger = useRef<{ x: number; y: number } | null>(null);
   // A failed picture is fetched again on Retry; failures are not cached.
   const [attempt, setAttempt] = useState(0);
   const picture = c.pictures[screen.view_id];
@@ -103,7 +112,7 @@ export function DesignCommentLayer({ comments: c }: { comments: DesignComments }
           <ChevronRightIcon color={Tokens.palette.dim} size={16} />
         </Pressable>
       </View>
-      {/* Pinch to zoom and pan; a pan or pinch takes the touch from the picture, so it places nothing. */}
+      {/* Pinch to zoom and pan. Both take the touch from the picture where there is something to move; a drag over a picture that shows whole is told by its way. */}
       <ScrollView key={screen.view_id} testID="design-comment-zoom" style={styles.fill} contentContainerStyle={styles.stage}
         maximumZoomScale={4} minimumZoomScale={1} bouncesZoom scrollEventThrottle={32}
         onLayout={(event: LayoutChangeEvent) => setWidth(event.nativeEvent.layout.width)}
@@ -113,8 +122,9 @@ export function DesignCommentLayer({ comments: c }: { comments: DesignComments }
           <View>
             <Pressable testID="design-comment-picture" accessibilityRole="button" accessibilityLabel={`${screen.title}. Tap to place a pin`}
               accessibilityState={{ disabled: !c.writable || picture !== 'shown' }}
+              onPressIn={({ nativeEvent }) => { finger.current = { x: nativeEvent.pageX, y: nativeEvent.pageY }; }}
               // locationX and locationY are in the picture's own coordinates, whatever the zoom and pan.
-              onPress={({ nativeEvent }) => { const point = tapPoint(nativeEvent.locationX, nativeEvent.locationY, pictureWidth, pictureHeight); if (point) c.place(point); }}
+              onPress={({ nativeEvent }) => { if (dragged(finger.current, nativeEvent)) return; const point = tapPoint(nativeEvent.locationX, nativeEvent.locationY, pictureWidth, pictureHeight); if (point) c.place(point); }}
               style={[styles.picture, { width: pictureWidth, height: pictureHeight }]}>
               <View pointerEvents="none" style={styles.fill}>
                 <QuestionPicture key={attempt} blob={screen.blob!} alt={screen.title} title={screen.title} aspect={screen.w / screen.h} style={styles.pictureImage}
@@ -262,7 +272,7 @@ function DesignCommentPanel({ comments: c, size, height }: { comments: DesignCom
 // The mock's phone layout (screen.html, @media(max-width:800px)), through the theme's tokens.
 const styles = themedStyles(() => ({
   fill: { flex: 1 },
-  hidden: { display: 'none' },
+  hidden: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, opacity: 0 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   switch: { flexDirection: 'row', marginLeft: 'auto', marginRight: 12, padding: 3, gap: 2, borderRadius: 12, backgroundColor: Tokens.palette.ink },
   switchButton: { height: 34, paddingHorizontal: 11, borderRadius: 9, justifyContent: 'center' },

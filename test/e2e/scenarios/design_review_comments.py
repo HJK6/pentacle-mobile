@@ -213,10 +213,12 @@ def run(config, stream, cap=None):
 
         # Send feedback through the durable answer, then read back as the asking seat.
         tap("design-answer-send-comments")
-        deadline = time.monotonic() + 30
-        while not stored_feedback(elements(config)) and time.monotonic() < deadline:
-            time.sleep(0.5)
-        checks["feedback_stored"] = stored_feedback(elements(config))
+        # The result line stands for a moment, then Design closes.
+        deadline, stored = time.monotonic() + 30, False
+        while not stored and time.monotonic() < deadline:
+            stored = stored_feedback(elements(config))
+        checks["feedback_stored"] = stored
+        checks["design_closed"] = bool(frames(["dashboards-tab-button"], 10))
         if cap:
             cap.screenshot("feedback-sent")
         # The daemon recorded the answer: this question, no selection, the count text.
