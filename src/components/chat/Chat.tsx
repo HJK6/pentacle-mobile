@@ -5845,9 +5845,11 @@ function ChatViewport({
   const questionsRead = atHome ? !!homeDeck : !!place?.questionsRead;
   const deck = threadDeck ? threadDeck.entries : homeDeck;
   const deckShown = useQuestionCardVisibility(threadDeck?.store ?? questionCardStore).shown;
+  if (questionsRead) place?.spent.add('questions');
+  if (atHome || place?.recapRead || quiet || disturbed) place?.spent.add('recap');
   const shownBelow = !inspecting && composer && !threadDeck?.links.length ? place?.shown?.below : undefined;
-  const stillQuestion = questionsRead ? undefined : shownBelow?.question;
-  const stillRecap = stillQuestion || quiet || disturbed || atHome || place?.recapRead ? undefined : shownBelow?.recap;
+  const stillQuestion = place?.spent.has('questions') ? undefined : shownBelow?.question;
+  const stillRecap = stillQuestion || place?.spent.has('recap') ? undefined : shownBelow?.recap;
   const cards = ordinaryCards || secretCards || quiet || stillQuestion || stillRecap ? (
     <View testID="transcript-bottom-item" onLayout={event => history.scroll.cardLayout('height', event.nativeEvent.layout.height)}>
       {ordinaryCards ? <QuestionDeckCard embedded threadDeck={threadDeck ?? undefined}
@@ -5992,14 +5994,18 @@ function ChatViewport({
   })), [place?.shown]);
   // The labels of the threads that messages came from are read after the rows. Until then none is known to take a reply.
   const labels = React.useContext(OriginContext)?.labels;
-  const statusWaits = !!sourceNavigation?.pending, notesWait = !isOverdue.read, labelsWait = !labels?.size;
+  // The status of a thread is read, or refused, once it is no longer on its way. The front desk has none.
+  const statusRead = sourceNavigation ? !sourceNavigation.pending : place?.thread === 'home';
+  if (statusRead) place?.spent.add('lines');
+  if (isOverdue.read) place?.spent.add('notes');
+  if (labels?.size) place?.spent.add('labels');
+  const statusWaits = !!place && !place.spent.has('lines'), notesWait = !!place && !place.spent.has('notes'), labelsWait = !!place && !place.spent.has('labels');
   const shownAt = useCallback((id: string): SavedRowParts | undefined => {
     const row = (statusWaits || notesWait || labelsWait) && shownRows.get(id);
     return row ? { ...(statusWaits && { lines: row.lines, filings: row.filings }), ...(notesWait && { notice: row.notice }), ...(labelsWait && { reply: row.reply }) } : undefined;
   }, [shownRows, statusWaits, notesWait, labelsWait]);
   // The copy for the next opening gets what stands at the rows besides their words. What the service has not
   // answered about is left out, so the copy keeps what it has.
-  const statusRead = sourceNavigation ? !sourceNavigation.pending && !sourceNavigation.refused : place?.thread === 'home';
   useEffect(() => {
     if (!place || inspecting || !ready) return;
     const lines = new Map<string, SavedLine[]>(), cards = new Map<string, NonNullable<SavedRowParts['filings']>>(), notices = new Map<string, string>();
@@ -6017,9 +6023,9 @@ function ChatViewport({
     // A card the person closed is not on the screen, and is not kept.
     const question = ordinaryCards && deckShown && deck?.length ? savedQuestionCard(deck) : undefined;
     const below = questionsRead && (atHome || place.recapRead) ? { ...(question && { question }), ...(quiet && recapWords(quiet.recap)), ...(atHome && homeDeck?.length && { asked: homeDeck.length }) } : undefined;
-    savedThreads.holdParts(place.thread, { ...(statusRead && { lines, filings: cards }), ...(isOverdue.read && { notices }), ...((!labelsWait || !fromThreads) && { replies }),
+    savedThreads.holdParts(place.thread, { ...(statusRead && !sourceNavigation?.refused && { lines, filings: cards }), ...(isOverdue.read && { notices }), ...((labels?.size || !fromThreads) && { replies }),
       added: transcriptData, ...(below && { below }) }, place.chat);
-  }, [place, inspecting, ready, transcriptData, sourceAdapter.markers, rowFilings, isOverdue, statusRead, ordinaryCards, deckShown, deck, questionsRead, atHome, quiet, labels, labelsWait]);
+  }, [place, inspecting, ready, transcriptData, sourceAdapter.markers, rowFilings, isOverdue, statusRead, ordinaryCards, deckShown, deck, questionsRead, atHome, quiet, labels, sourceNavigation?.refused]);
   const readOnly = inspecting || composer === null;
   // A registered thread shares Chat's outbox. Only an undispatched local
   // message is waiting offline. A lost connection cannot undo a send.

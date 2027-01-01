@@ -138,7 +138,8 @@ export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading =
   if (off || (ready && !saved)) passed.current = true;
   const covered = !!saved && !passed.current;
   if (covered) shown.current ??= saved;
-  const place = useMemo(() => ({ thread, chat, shown: shown.current, questionsRead, recapRead }), [thread, chat?.stream_id, chat?.generation, shown.current, questionsRead, recapRead]);
+  const spent = useRef<SavedPlace['spent']>(new Set()).current;
+  const place = useMemo(() => ({ thread, chat, shown: shown.current, spent, questionsRead, recapRead }), [thread, chat?.stream_id, chat?.generation, shown.current, questionsRead, recapRead]);
   useEffect(() => {
     if (!covered || !ready) return;
     const timer = setTimeout(() => { passed.current = true; pass(); }, OPEN_WAIT_MS);
