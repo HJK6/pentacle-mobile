@@ -6,7 +6,7 @@
 import React from 'react';
 import { act, cleanup, screen } from '@testing-library/react-native/pure';
 import { StyleSheet } from 'react-native';
-import { coldStart, everyPartWorld, firstRun, NOT_FROM_EVENTS, settle, type Part, type Variant, type World } from './helpers/everyPartWorld';
+import { coldStart, everyPartWorld, firstRun, NOT_FROM_EVENTS, settle, THREADS, type Part, type Variant, type World } from './helpers/everyPartWorld';
 
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
 // Its endless animation never ends here.
@@ -136,4 +136,28 @@ test.each([
   app = opened.app;
   expect(opened.changes.length).toBeGreaterThan(0);
   expect(opened.changes.some(({ change: differs }) => 'came' in differs && !!differs.came?.length)).toBe(true);
+});
+
+test.each([false, true])('a publication keeps its Reply arrow and original words (quoted %s)', async quoted => {
+  const world = everyPartWorld('question');
+  const { id, title } = THREADS.a;
+  const parent = { stream_id: world.sessions[0].stream_id, message_id: 'm1', daemon_seq: 1, preview: 'How is the house' };
+  Object.assign(world.events.home[1], {
+    ...(quoted && { reply_to_message_id: parent.message_id }),
+    provider: 'composite', publish_kind: 'prose', message_id: 'publication:2',
+    raw: { assistant_composite: true, publish_kind: 'prose', thread_origin: { direction: 'from', thread_id: id, title, ...(quoted && { parent }) } },
+  });
+  // The quoted parent is in earlier history. Its preview belongs to the publication.
+  if (quoted) world.events.home.shift();
+  await firstRun(world, ['home']);
+  const opened = await opening(world, 'home');
+  app = opened.app;
+  const mark = '[thread-reply-' + id + ']';
+  if (quoted) {
+    expect(opened.last.join(' ')).toContain('“How is the house”');
+    expect(opened.first.join(' ')).toContain('“How is the house”');
+  }
+  expect(opened.last).toContain(mark);
+  expect(opened.first).toContain(mark);
+  expect(opened.changes).toEqual([]);
 });
