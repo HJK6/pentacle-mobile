@@ -22,6 +22,7 @@ import { compareTimelineKeys, timelineEntryKey, mergeThreadTimelinePages, thread
 import { markerKey, useFirstStatusWait, useThreadFactDisplay } from '../threads/useThreadFactDisplay';
 import type { SavedItem, SavedLine, SavedRowParts } from '../../services/savedParts';
 import { SavedPlace } from './SavedPlace';
+import { savedThreads } from '../../services/savedThreads';
 import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
 import InlineSecretViewCards from './InlineSecretViewCards';
 import { messageLinkNodes, openMessageLink } from '../../../src/services/messageLinks';
@@ -5323,7 +5324,6 @@ export function useChatScroll() {
 }
 
 const inputKey = threadInputRowId;
-type ShownRow = SavedRowParts & { id?: string };
 const NO_THREAD_TAKES: readonly VoiceTake[] = [];
 const OVERDUE = 'Overdue';
 
@@ -5971,8 +5971,8 @@ function ChatViewport({
   // What the saved picture showed at a row keeps its place until the service has answered about it: the lines and
   // cards of a thread until its status is read, a note above a message until the overdue ones are.
   const place = React.useContext(SavedPlace);
-  const shownRows = useMemo(() => new Map(((place?.shown?.rows ?? []) as readonly ShownRow[]).flatMap(row => {
-    const id = row.row?.id ?? row.id;
+  const shownRows = useMemo(() => new Map((place?.shown?.rows ?? []).flatMap(row => {
+    const id = row.id ?? row.row?.id;
     return id && (row.lines || row.filings || row.notice) ? [[id, row] as const] : [];
   })), [place?.shown]);
   const statusWaits = !!sourceNavigation?.pending, notesWait = !isOverdue.read;
@@ -5980,6 +5980,22 @@ function ChatViewport({
     const row = (statusWaits || notesWait) && shownRows.get(id);
     return row ? { ...(statusWaits && { lines: row.lines, filings: row.filings }), ...(notesWait && { notice: row.notice }) } : undefined;
   }, [shownRows, statusWaits, notesWait]);
+  // The copy for the next opening gets what stands at the rows besides their words. What the service has not
+  // answered about is left out, so the copy keeps what it has.
+  const statusRead = sourceNavigation ? !sourceNavigation.pending && !sourceNavigation.refused : place?.thread === 'home';
+  useEffect(() => {
+    if (!place || inspecting || !ready) return;
+    const lines = new Map<string, SavedLine[]>(), cards = new Map<string, NonNullable<SavedRowParts['filings']>>(), notices = new Map<string, string>();
+    for (const row of transcriptData) {
+      const own = sourceAdapter.markers.get(row.id)?.flatMap(entry => entry.kind !== 'held' && (entry.kind === 'check' || threadFactLabel(entry)) ? [factLine(entry)] : []);
+      if (own?.length) lines.set(row.id, own);
+      const placed = rowFilings.get(row.id), above = savedFilings(placed?.above), below = savedFilings(placed?.below);
+      if (above || below) cards.set(row.id, { ...(above && { above }), ...(below && { below }) });
+      const notice = isOverdue(row) ? OVERDUE : row.notice;
+      if (notice) notices.set(row.id, notice);
+    }
+    savedThreads.holdParts(place.thread, { ...(statusRead && { lines, filings: cards }), ...(isOverdue.read && { notices }), added: transcriptData }, place.chat);
+  }, [place, inspecting, ready, transcriptData, sourceAdapter.markers, rowFilings, isOverdue, statusRead]);
   const readOnly = inspecting || composer === null;
   // A registered thread shares Chat's outbox. Only an undispatched local
   // message is waiting offline. A lost connection cannot undo a send.

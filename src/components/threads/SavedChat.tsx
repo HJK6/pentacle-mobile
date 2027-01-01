@@ -10,7 +10,6 @@ import { confirmedRow, savedThreads, useSavedChat, type SavedChat as Saved, type
 import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
 import Starfield from '../Starfield';
 import { answerClock, AssistantWords, EMPTY_COMPOSER_HEIGHT, hostChrome, movesSideways, SavedOwnRow, OwnWords, RowTimestamp, SentCaption, StillComposer, StillEventLines, StillRow, transcriptSpacing } from '../chat/Chat';
-import type { SavedRowParts } from '../../services/savedParts';
 import { StillFilingCards } from './ThreadFilingCards';
 import { OriginContext, ThreadOriginRow, type ThreadLabel } from '../chat/ThreadOriginRow';
 import { SavedPlace } from '../chat/SavedPlace';
@@ -23,7 +22,7 @@ function spokenWords(text: string) {
   return splitFencedText(text).map(({ source, code }) => code ?? plainInlineMarkdown(source)).filter(Boolean).join('\n');
 }
 
-type Row = SavedMessage & SavedRowParts & { note?: string };
+type Row = SavedMessage & { note?: string };
 
 const nothing = () => undefined;
 /** Saved messages, drawn as in the live chat. Nothing can be sent, opened or answered from here: a finger only moves code and tables sideways. */
