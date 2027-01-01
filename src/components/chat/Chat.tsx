@@ -161,6 +161,7 @@ import {
 } from '../../../src/services/optimisticSendUnit';
 import {
   fetchRenderAttachments, resolveImageAttachment,
+  renderAttachmentsFromCache,
   renderAttachmentsWithLocalUris,
 } from '../../../src/services/attachmentFetch';
 import type { RenderAttachment } from '../../../src/types/renderAttachment';
@@ -4730,10 +4731,10 @@ export const TranscriptRow = memo(function TranscriptRow({
 
 /**
  * A row of a saved chat, drawn by the row of the live chat. It is only a picture: it takes no tap, asks the stream
- * nothing, reports nothing, and shows a photo only when the phone still holds it.
+ * nothing, reports nothing, and shows a photo from the copy that the phone kept when it was fetched.
  */
 export function StillRow({ item, chrome }: { item: SavedItem; chrome: HostChrome }) {
-  const attachments = useMemo(() => renderAttachmentsWithLocalUris(item.attachments), [item.attachments]);
+  const attachments = useMemo(() => renderAttachmentsFromCache(item.attachments), [item.attachments]);
   return <TranscriptRow still item={item as PentacleTranscriptItem} chrome={chrome} attachments={attachments} />;
 }
 

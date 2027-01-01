@@ -314,7 +314,7 @@ describe('what the screen hands over', () => {
     app.saved.holdParts('home', { added: [done('n1'), done('n2', { text: 'it is ' + secret }), done('n3', { text: 'code-canary' })] });
     leave();
     await again();
-    expect(app.saved.home()!.rows.flatMap(message => message.answered ?? [])).toEqual([{ from: 'hosta:lead', source: 'Host A', header: 'Which colour? n1', kind: { kind: 'decision', subkind: 'choice' }, selected: ['Blue'] }]);
+    expect(app.saved.home()!.rows.flatMap(message => message.answered ?? [])).toEqual([{ from: 'hosta:lead', source: 'Hosta', header: 'Which colour? n1', kind: { kind: 'decision', subkind: 'choice' }, selected: ['Blue'] }]);
     for (const left of ['n2', 'n3', 'ghp_', 'canary']) expect(onDisk()).not.toContain(left);
   });
 

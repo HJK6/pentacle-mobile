@@ -61,6 +61,7 @@ function parts(tree: Tree | Tree[] | null): unknown {
   return { type: tree.type, id: tree.props.testID, look, runs: tree.props.runs, children: parts(tree.children) };
 }
 const chrome = () => chat().hostChrome('hosta');
+const fetched = (files: Item['attachments']) => (require('../src/services/attachmentFetch') as typeof import('../src/services/attachmentFetch')).renderAttachmentsFromCache(files);
 
 beforeEach(() => { jest.useFakeTimers({ now: new Date('2026-12-28T14:05:00Z') }); mockAsked.length = 0; mockReported.mockClear(); });
 afterEach(() => { jest.useRealTimers(); });
@@ -75,7 +76,8 @@ test.each(KINDS)('a saved %s row has the parts of the live one', async kind => {
   const { TranscriptRow, StillRow } = chat();
   const item = live(kind);
   // The chat gives its rows a way to open a Design link, and only then they draw its card.
-  const drawn = render(<TranscriptRow item={item} chrome={chrome()} onOpenDesign={jest.fn()} />);
+  // The chat gives its rows their photos once they are fetched.
+  const drawn = render(<TranscriptRow item={item} chrome={chrome()} onOpenDesign={jest.fn()} attachments={fetched(item.attachments)} />);
   // The live row has come in.
   await act(async () => { jest.advanceTimersByTime(400); });
   const still = render(<StillRow item={kept(item)} chrome={chrome()} />);

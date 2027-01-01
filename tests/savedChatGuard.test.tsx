@@ -26,12 +26,8 @@ const MARKS = /^(latest-threads|latest-thread-.+|composer-input|composer-mic-but
 /** The same part has another name in the picture than in the live chat. A reader cannot tell them apart. */
 const SAME: Record<string, string> = { 'thread-menu-mark': 'thread-menu-button' };
 
-/**
- * What a reader sees, top to bottom: every run of words, and a mark for each part that has none. While the saved
- * picture is up it covers the live screen, so it alone is read.
- */
-function seen(): string[] {
-  const all = screen.toJSON() as Tree | Tree[] | null;
+/** The saved picture, while it is up. */
+function picture(all = screen.toJSON() as Tree | Tree[] | null): Tree[] {
   const found: Tree[] = [];
   const find = (node: Tree | Tree[] | null) => {
     if (!node || typeof node === 'string') return;
@@ -39,6 +35,17 @@ function seen(): string[] {
     if (node.props.testID === 'saved-chat') found.push(node); else find(node.children);
   };
   find(all);
+  return found;
+}
+const pictureUp = () => picture().length > 0;
+
+/**
+ * What a reader sees, top to bottom: every run of words, and a mark for each part that has none. While the saved
+ * picture is up it covers the live screen, so it alone is read.
+ */
+function seen(): string[] {
+  const all = screen.toJSON() as Tree | Tree[] | null;
+  const found = picture(all);
   const out: string[] = [];
   const read = (node: Tree | Tree[] | null) => {
     if (!node) return;
@@ -54,7 +61,6 @@ function seen(): string[] {
   read(found.length ? found : all);
   return out;
 }
-const pictureUp = () => JSON.stringify(screen.toJSON()).includes('"testID":"saved-chat"');
 
 /** What came and what went between two looks at the screen, each with how often. */
 function change(before: readonly string[], after: readonly string[]) {
@@ -67,10 +73,15 @@ function change(before: readonly string[], after: readonly string[]) {
 
 /** Opens the chat cold and gives the service's answers one by one. Every change of the screen on the way is returned. */
 async function opening(world: World, part: Part) {
+  // Every drawing from the first one that shows the picture. Before it a thread shows its list.
   const looks: string[][] = [];
-  const cold = await coldStart(world, part, view => <React.Profiler id="guard" onRender={() => { looks.push(seen()); }}>{view}</React.Profiler>);
+  let drawn = 0, begun = false;
+  const look = () => { drawn += 1; begun ||= pictureUp(); if (begun) looks.push(seen()); };
+  const cold = await coldStart(world, part, view => <React.Profiler id="guard" onRender={look}>{view}</React.Profiler>);
+  // The front desk shows its picture in its very first drawing.
+  if (part === 'home') expect([drawn > 0, looks.length]).toEqual([true, drawn]);
   expect(pictureUp()).toBe(true);
-  const first = seen();
+  const first = looks[0] ?? seen();
   const changes: { after: string; change: NonNullable<ReturnType<typeof change>> }[] = [];
   const check = (after: string) => {
     for (const look of [...looks.splice(0), seen()]) { const differs = change(first, look); if (differs && !changes.some(old => JSON.stringify(old.change) === JSON.stringify(differs))) changes.push({ after, change: differs }); }

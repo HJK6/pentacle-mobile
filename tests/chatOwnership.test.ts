@@ -294,7 +294,7 @@ test('Chat owns one row assembly and one viewport mount', () => {
   const given = ts.isCallExpression(pictures[0].node) ? [] : pictures[0].node.attributes.properties.map(prop => prop.getText().split('=')[0]);
   expect(given.sort()).toEqual(['attachments', 'chrome', 'item', 'still']);
   const inPicture = [...sites].filter(([, found]) => found.some(site => site.owner?.name?.text === 'StillRow')).map(([name]) => name);
-  expect(inPicture.sort()).toEqual(['TranscriptRow', 'renderAttachmentsWithLocalUris', 'useMemo']);
+  expect(inPicture.sort()).toEqual(['TranscriptRow', 'renderAttachmentsFromCache', 'useMemo']);
   expect(only('useChatDraft').owner?.name?.text).toBe('ComposerBar');
   expect(only('useStagedAttachments').owner?.name?.text).toBe('useChatDraft');
   expect(only('DeliveryControls').owner?.name?.text).toBe('LedgerChat');
