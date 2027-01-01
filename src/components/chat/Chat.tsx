@@ -1103,7 +1103,8 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
   }
   // Keep confirmed placeholders untimed at the tail until the exact echo
   // or a successful head requested after confirmation covers the receipt.
-  const provisional: ThreadRow[] = [], confirmed: ThreadRow[] = [];
+  // All sends stand there in the order of their taps, whichever is confirmed first.
+  const sends: ThreadRow[] = [];
   let upload = ledger?.preview;
   for (const receipt of ledgerReceipts(ledger?.intents ?? [], ledger?.submitting)) {
     const id = receiptKey(receipt.row);
@@ -1117,9 +1118,9 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
         receipt.row = {...receipt.row,id:'pending-video-' + id};
       }
     } else if (echoes.has(id) || (receipt.confirmed && covered?.has(id))) continue;
-    (receipt.confirmed ? confirmed : provisional).push(receipt.row);
+    sends.push(receipt.row);
   }
-  if (upload?.requestId && !echoes.has(upload.requestId)) provisional.push({ ...ledgerMessage(upload), receiptCaption: 'sending' });
+  if (upload?.requestId && !echoes.has(upload.requestId)) sends.push({ ...ledgerMessage(upload), receiptCaption: 'sending' });
   const retained = new Map<string, ThreadRow>();
   for (const take of takes) {
     const row: ThreadRow = voiceTakeRow(take);
@@ -1137,7 +1138,7 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
     retained.set(receiptKey(row) ?? row.id, row);
   }
   const entries: ThreadRow[] = [];
-  for (const row of [...events, ...provisional, ...confirmed]) {
+  for (const row of [...events, ...sends]) {
     const key = receiptKey(row);
     const take = key && echoes.get(key) !== null && retained.get(key);
     const exact = row.threadRequestId && row.isUser && echoes.get(row.threadRequestId);

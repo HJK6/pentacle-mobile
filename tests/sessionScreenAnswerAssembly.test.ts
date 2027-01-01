@@ -464,3 +464,13 @@ test('a late question echo cannot anchor an old answer below a newer message', (
   const rows = assembleChatRows({authoritative:[projection], events:[newer, echo]});
   expect(rows.map(row => row.timestamp)).toEqual(['2026-10-17T06:26:00Z', '2026-10-17T05:48:00Z']);
 });
+
+test('two sends of a thread keep the order of their taps while the first one is accepted', () => {
+  const send = (requestId: string, second: number, state?: string) => ({ kind: 'thread_intent', transportStarted: true, state,
+    createdAt: Date.parse('2026-12-29T09:00:00Z') + second * 1000,
+    intent: { threadId: 'thread', requestId, protocol: 'composite_v2', input: requestId } });
+  const shown = (...intents: unknown[]) => assembleChatRows({ ledger: { messages: [], intents } } as never).map(row => row.text).reverse();
+  expect(shown(send('first', 0), send('second', 1))).toEqual(['first', 'second']);
+  expect(shown(send('first', 0, 'saved'), send('second', 1))).toEqual(['first', 'second']);
+  expect(shown(send('first', 0), send('second', 1, 'saved'))).toEqual(['first', 'second']);
+});
