@@ -5860,11 +5860,13 @@ function ChatViewport({
   const questionsRead = atHome ? !!homeDeck : !!place?.questionsRead && !sourceNavigation?.pending;
   const deck = threadDeck ? threadDeck.entries : homeDeck;
   const deckShown = useQuestionCardVisibility(threadDeck?.store ?? questionCardStore).shown;
-  if (questionsRead) place?.spent.add('questions');
+  // A nonempty thread deck becomes visible one commit after its entries arrive.
+  const visibleThreadCard = !!threadDeck?.entries.length && deckShown;
+  if (visibleThreadCard || (questionsRead && !threadDeck?.entries.length)) place?.spent.add('questions');
   if (atHome || place?.recapRead || quiet || disturbed) place?.spent.add('recap');
   // A thread knows its questions before it can draw their card, and the live card draws itself one step after it
   // has its questions. The picture's card stands until the live one does.
-  const shownBelow = !inspecting && composer && !(threadDeck?.entries.length && deckShown) ? place?.shown?.below : undefined;
+  const shownBelow = !inspecting && composer && !visibleThreadCard ? place?.shown?.below : undefined;
   const stillQuestion = place?.spent.has('questions') ? undefined : shownBelow?.question;
   const stillRecap = stillQuestion || place?.spent.has('recap') ? undefined : shownBelow?.recap;
   const cards = ordinaryCards || secretCards || quiet || stillQuestion || stillRecap ? (
