@@ -461,6 +461,12 @@ function enforceReleaseSettings(label, options = {}) {
   return { manifestPresent: true, stamp: null };
 }
 
+// On by default at every release entry point; see scripts/check-core-level.cjs.
+function enforceCoreLevel(root, options) {
+  const check = options.checkCoreLevel || require('./check-core-level.cjs').releaseCoreLevel;
+  return check({ root, reason: options.coreLevelReason });
+}
+
 function installReleaseConfig(options = {}) {
   const projectRoot = options.cwd || process.cwd();
   const releaseHome = options.releaseHome || releaseHomeDir();
@@ -472,6 +478,7 @@ function installReleaseConfig(options = {}) {
   if (sha256Hex(data) !== manifest.config_sha256) {
     throw refuse(`retained settings file ${manifest.retainedPath} sha256 does not match the manifest config_sha256`);
   }
+  enforceCoreLevel(projectRoot, options);
   const target = path.join(projectRoot, LOCAL_CONFIG_FILENAME);
   const temp = `${target}.release-${process.pid}`;
   fs.writeFileSync(temp, data, { mode: 0o600 });
@@ -568,7 +575,7 @@ function verifyProdBundleEndpoint(targetPaths, endpoint) {
   return files;
 }
 
-function writeProductionBuildEvidence(evidencePath, resolvedEndpoint, bundleFiles) {
+function writeProductionBuildEvidence(evidencePath, resolvedEndpoint, bundleFiles, coreLevel) {
   const evidence = {
     schema_version: 1,
     sanitized_endpoint: resolvedEndpoint.sanitizedEndpoint,
@@ -581,6 +588,7 @@ function writeProductionBuildEvidence(evidencePath, resolvedEndpoint, bundleFile
       endpoint_match: true,
       artifact_count: bundleFiles.length,
     },
+    ...(coreLevel && { core_level: coreLevel }),
   };
   fs.mkdirSync(path.dirname(evidencePath), { recursive: true });
   fs.writeFileSync(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`, { mode: 0o600 });
@@ -632,6 +640,7 @@ function exportAndVerifyIosBundle(label, options = {}) {
     path.join(exportDir, PRODUCTION_BUILD_EVIDENCE_FILENAME),
     resolvedEndpoint,
     bundleFiles,
+    options.coreLevel,
   );
   return 0;
 }
@@ -650,8 +659,10 @@ function runIosRelease(options = {}) {
     cwd: projectRoot,
     readConfig: options.readConfig,
   });
+  const coreLevel = enforceCoreLevel(projectRoot, options);
   const exportStatus = exportAndVerifyIosBundle('ios:release', {
     ...options,
+    coreLevel,
     processEnv: sourceEnv,
     cwd: projectRoot,
     resolvedEndpoint,
@@ -682,8 +693,10 @@ function runIosDevice(options = {}) {
     cwd: projectRoot,
     readConfig: options.readConfig,
   });
+  const coreLevel = enforceCoreLevel(projectRoot, options);
   const exportStatus = exportAndVerifyIosBundle('ios:device', {
     ...options,
+    coreLevel,
     processEnv: sourceEnv,
     cwd: projectRoot,
     resolvedEndpoint,
@@ -702,8 +715,12 @@ function runIosDevice(options = {}) {
 
 function main(argv) {
   const command = argv[2];
-  if (command === 'run-ios-release') return runIosRelease();
-  if (command === 'run-ios-device') return runIosDevice();
+  const [, reason = '', ...more] = argv.slice(Math.max(argv.indexOf('--core-level-reason'), 0));
+  // One text. Another option in its place, however it is padded, or a second reason counts as none, which is refused.
+  const coreLevelReason = !argv.includes('--core-level-reason') ? undefined
+    : reason.trim().startsWith('-') || more.includes('--core-level-reason') ? '' : reason;
+  if (command === 'run-ios-release') return runIosRelease({ coreLevelReason });
+  if (command === 'run-ios-device') return runIosDevice({ coreLevelReason });
   if (command === 'verify-fingerprints') {
     verifyProdBundleFingerprints(argv.slice(3));
     return 0;
@@ -738,7 +755,7 @@ function main(argv) {
     return runCommand(argv.slice(3));
   }
   if (command === 'install-release-config') {
-    installReleaseConfig();
+    installReleaseConfig({ coreLevelReason });
     return 0;
   }
   throw new Error(`[prod-env-guard] Unknown command: ${command || '<missing>'}`);
