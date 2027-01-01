@@ -11,6 +11,7 @@ import type { StatusPanelPosition } from './useStatusPanelPosition';
 import type { ThreadMilestones } from './useThreadMilestones';
 import type { ThreadStatusContext } from './useThreadStatusContext';
 import type { StatusEvent, StatusSource } from '../../services/threadStatus';
+import type { SavedLine } from '../../services/savedParts';
 import { sourceIdentity } from './threadSourceNavigation';
 import type { ThreadStatusController } from './useThreadStatus';
 
@@ -81,6 +82,30 @@ function EventCopy({ label, aside, title, strong, struck, chat }: { chat?: boole
   </View>;
 }
 
+/** What a saved fact shows as a line in the chat. The saved copy of a chat keeps these words and no more of the fact. */
+export function factLine(entry: StatusEvent): SavedLine {
+  const decision = entry.kind === 'decision';
+  const title = decision ? entry.choice : entry.kind === 'progress' ? entry.outcome ?? entry.result : entry.text;
+  const label = threadFactLabel(entry) ?? (entry.kind !== 'check' ? 'Status updated' : entry.state === 'met' ? 'Met' : 'Open');
+  return { key: String(entry.sequence), kind: entry.kind, label, ...(title && { title }), ...(decision && { aside: `P${entry.sequence}` }),
+    ...(entry.kind === 'check' && entry.state === 'met' && { met: true as const }), ...(decision && !entry.active && { inactive: true as const }) };
+}
+
+function FactMark({ line, color, chat }: { line: SavedLine; color: string; chat: boolean }) {
+  return line.kind === 'objective' ? <View style={styles.marker} accessible={false}><ObjectiveMark color={color} /></View>
+    : line.kind === 'scope' ? <View style={styles.marker} accessible={false}><ScopeMark color={color} /></View>
+    : line.kind === 'check' && chat ? <View style={styles.marker}><CriterionMark met={!!line.met} /></View>
+    : <Marker strong={line.kind === 'decision'} inactive={!!line.inactive} />;
+}
+
+/** A line of the chat as a saved chat shows it: the same mark and words, and no tap. */
+export function FactLine({ line, color }: { line: SavedLine; color: string }) {
+  return <View style={styles.logRow}>
+    <FactMark line={line} color={color} chat />
+    <View style={styles.logCopy}><EventCopy chat label={line.label} aside={line.aside ?? ''} title={line.title} strong struck={!!line.inactive} /></View>
+  </View>;
+}
+
 /** One saved fact, in the Event log and, with `line`, as a line in the chat. */
 export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent; color: string; onSource?: (source: StatusSource) => void;
   line?: { words: string; hold: (change: () => void) => void } }) {
@@ -89,21 +114,18 @@ export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent
   const decision = entry.kind === 'decision';
   const expandable = decision && !!(line ? line.words : entry.reason || onSource);
   const inactive = decision && !entry.active;
-  const title = decision ? entry.choice : entry.kind === 'progress' ? entry.outcome ?? entry.result : entry.text;
+  const shown = factLine(entry);
+  const title = shown.title;
   // A check names its state alone beside its message, where the message already says what it is about.
-  const label = threadFactLabel(entry) ?? (entry.kind !== 'check' ? 'Status updated'
-    : line ? (entry.state === 'met' ? 'Met' : 'Open') : entry.state === 'met' ? 'Criterion met' : 'Criterion open');
+  const label = line || entry.kind !== 'check' ? shown.label : entry.state === 'met' ? 'Criterion met' : 'Criterion open';
   // In the chat every kind has one form; in the log only an active decision stands out.
   const strong = !!line || decision && !inactive;
   // A chat line shows the point number where the log row has the clock time.
-  const aside = !line ? time(entry.saved_at) : decision ? `P${entry.sequence}` : '';
+  const aside = !line ? time(entry.saved_at) : shown.aside ?? '';
   const copy = <EventCopy chat={!!line} label={label} aside={aside} title={title} strong={strong} struck={inactive} />;
   return <View style={styles.logRow}>
     {expandable && expanded && <CutFill color={p.greenWash} />}
-    {entry.kind === 'objective' ? <View style={styles.marker} accessible={false}><ObjectiveMark color={color} /></View>
-      : entry.kind === 'scope' ? <View style={styles.marker} accessible={false}><ScopeMark color={color} /></View>
-      : entry.kind === 'check' && line ? <View style={styles.marker}><CriterionMark met={entry.state === 'met'} /></View>
-      : <Marker strong={decision} inactive={inactive} />}
+    <FactMark line={shown} color={color} chat={!!line} />
     <View style={styles.logCopy}>
       {line ? line.words ? <Pressable accessibilityRole="button" accessibilityLabel={`${label}: ${title}`} testID={`thread-event-toggle-${entry.sequence}`}
           accessibilityState={{ expanded }} onPress={() => line.hold(() => setExpanded(value => !value))} style={styles.rowTarget}>{copy}</Pressable> : copy

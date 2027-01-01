@@ -271,6 +271,14 @@ test('Chat owns one row assembly and one viewport mount', () => {
   const inert = ts.isCallExpression(still.node) ? [] : still.node.attributes.properties.map(prop => prop.getText());
   expect(inert).toEqual(expect.arrayContaining(['disabled', 'conversationVisible={false}', 'onFocus={nothing}', 'onError={nothing}']));
   expect(inert.filter(prop => /^(onSend|onRecording|record|registration|threadVoiceDestination|\{)/.test(prop))).toEqual([]);
+  // A saved row is the live row told to be a picture. It gets its words, its colours and the photos the phone
+  // still holds: no stream, no handler, and it fetches nothing.
+  const pictures = (sites.get('TranscriptRow') ?? []).filter(site => site.owner?.name?.text === 'StillRow');
+  expect(pictures.length).toBe(1);
+  const given = ts.isCallExpression(pictures[0].node) ? [] : pictures[0].node.attributes.properties.map(prop => prop.getText().split('=')[0]);
+  expect(given.sort()).toEqual(['attachments', 'chrome', 'item', 'still']);
+  const inPicture = [...sites].filter(([, found]) => found.some(site => site.owner?.name?.text === 'StillRow')).map(([name]) => name);
+  expect(inPicture.sort()).toEqual(['TranscriptRow', 'renderAttachmentsWithLocalUris', 'useMemo']);
   expect(only('useChatDraft').owner?.name?.text).toBe('ComposerBar');
   expect(only('useStagedAttachments').owner?.name?.text).toBe('useChatDraft');
   expect(only('DeliveryControls').owner?.name?.text).toBe('LedgerChat');

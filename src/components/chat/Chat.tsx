@@ -7,7 +7,7 @@ import { openExistingThread } from '../../services/threadNavigation';
 import { OriginContext, ThreadOriginRow, type Quote } from './ThreadOriginRow';
 import { createRowPlaces } from './rowPlaces';
 import { SummarizedMessage, SummaryPoints, SummaryScrollContext, useHeldTop, useSummaryScroll } from './MessageSummary';
-import { RecordRow } from '../threads/ThreadStatusViews';
+import { FactLine, RecordRow } from '../threads/ThreadStatusViews';
 import { ThreadFilingCards, filingRows, type FilingTarget, type RowFilings } from '../threads/ThreadFilingCards';
 import { useThreadLabels } from './useThreadLabels';
 import { useThreadReply } from './useThreadReply';
@@ -20,6 +20,7 @@ import type { VoiceTake } from '../../services/voiceDelivery';
 import { sourceIdentity, EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNavigation, type ChatMarker, type QuoteTarget, type ThreadSourceNavigation } from '../../../src/components/threads/threadSourceNavigation';
 import { compareTimelineKeys, timelineEntryKey, mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry, type ThreadLead } from '../../../src/services/threadLedger';
 import { markerKey, useFirstStatusWait, useThreadFactDisplay } from '../threads/useThreadFactDisplay';
+import type { SavedItem, SavedLine } from '../../services/savedParts';
 import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
 import InlineSecretViewCards from './InlineSecretViewCards';
 import { messageLinkNodes, openMessageLink } from '../../../src/services/messageLinks';
@@ -528,13 +529,13 @@ function finishHarnessRowMount(input: HarnessRowTelemetryInput, handle: HarnessR
   harnessMountGenerations.set(handle.baseKey, handle.mountGeneration + 1);
 }
 
-function useHarnessRowRenderTelemetry(input: HarnessRowTelemetryInput) {
+function useHarnessRowRenderTelemetry(input: HarnessRowTelemetryInput, still = false) {
   const latestInputRef = useRef(input);
   const handleRef = useRef<HarnessRowMountHandle | null>(null);
   latestInputRef.current = input;
 
   useEffect(() => {
-    if (process.env.EXPO_PUBLIC_HARNESS !== '1') return undefined;
+    if (still || process.env.EXPO_PUBLIC_HARNESS !== '1') return undefined;
     const handle = beginHarnessRowMount(latestInputRef.current);
     handleRef.current = handle;
     return () => {
@@ -4258,9 +4259,12 @@ export const TranscriptRow = memo(function TranscriptRow({
   onOpenDirectChildThread,
   selectionRowPosition,
   readOnly = false,
+  still = false,
 }: {
   item: PentacleTranscriptItem;
   readOnly?: boolean;
+  // The row of a saved chat: drawn at once and as the live one, it asks the stream nothing and reports nothing.
+  still?: boolean;
   chrome: HostChrome;
   streamId?: string;
   isLatestThinking?: boolean;
@@ -4299,13 +4303,13 @@ export const TranscriptRow = memo(function TranscriptRow({
     blockPositions: new Map(rowSelectionBlocks(item).map((block, index) => [block.blockId, index] as const)),
   }, [item, selectionRowPosition, timeZone]);
   // The acknowledged row keeps the cell ID but owns its own delivery caption.
-  const voiceTake = readOnly || item.source !== 'voice' ? undefined
+  const voiceTake = readOnly || still || item.source !== 'voice' ? undefined
     : voiceState.takes.find(t => voiceTakeRowId(t) === item.id);
   const rowKind = transcriptRowKind(item, showTurnDuration);
   const hidesTurnDuration = rowKind === 'hidden';
   // A thread history row is named by its own stream and message; a preview or missing source shows none.
   const { ledgerKey, notice: sourceNotice } = item as ThreadRow;
-  const summaryKey = item.isUser && !sourceNotice ? ledgerKey : undefined;
+  const summaryKey = !still && item.isUser && !sourceNotice ? ledgerKey : undefined;
   const pushed = usePentacleStreamSelectorWhen(!!summaryKey, state => summaryKey ? state.messageSummaries?.[summaryKey[3]]?.[summaryKey[1]] : undefined);
   const latestSummary = pushed && (!item.summary || pushed.revision > item.summary.revision) ? pushed : item.summary;
   const reading = React.useContext(ReadingHistory);
@@ -4316,11 +4320,11 @@ export const TranscriptRow = memo(function TranscriptRow({
   useLayoutEffect(() => {
     lastShown.current = { id: item.id, text: item.text, summary };
   }, [item.id, item.text, summary]);
-  const shouldAnimate = !animatedRowIds.has(item.id);
+  const shouldAnimate = !still && !animatedRowIds.has(item.id);
   const fade = useRef(new Animated.Value(shouldAnimate ? 0 : 1)).current;
   const lift = useRef(new Animated.Value(shouldAnimate ? 6 : 0)).current;
   // Earlier history is read from the ledger, so its rows look up their own result.
-  const earlierKey = readOnly && item.isUser ? ledgerKey : undefined;
+  const earlierKey = readOnly && !still && item.isUser ? ledgerKey : undefined;
   const earlierResult = usePentacleStreamSelectorWhen(!!earlierKey, state => earlierKey ? state.workingStates?.[earlierKey[3]]?.assistant_input_results?.[earlierKey[1]] : undefined);
   const localAffordance = userSendAffordance(item, sendNowPending);
   const namedResult = item.inputResult ?? earlierResult;
@@ -4353,10 +4357,10 @@ export const TranscriptRow = memo(function TranscriptRow({
     viewportVisible: !hidesTurnDuration,
   };
 
-  useHarnessRowRenderTelemetry(rowTelemetry);
+  useHarnessRowRenderTelemetry(rowTelemetry, still);
 
   useEffect(() => {
-    if (harnessRuntime?.hasAction('composite_chat_load_probe') && !item.optimisticId) return;
+    if (still || harnessRuntime?.hasAction('composite_chat_load_probe') && !item.optimisticId) return;
     const mountGeneration = (transcriptItemMountGenerations.get(item.id) || 0) + 1;
     transcriptItemMountGenerations.set(item.id, mountGeneration);
     logTelemetry(TELEMETRY_EVENTS.HARNESS_TRANSCRIPT_ITEM_MOUNTED, {
@@ -4364,7 +4368,7 @@ export const TranscriptRow = memo(function TranscriptRow({
       mount_generation: mountGeneration,
       stream_id: streamId,
     });
-  }, [item.id, streamId]);
+  }, [item.id, streamId, still]);
 
   useEffect(() => {
     if (!shouldAnimate) return;
@@ -4625,7 +4629,7 @@ export const TranscriptRow = memo(function TranscriptRow({
       const invocation = parseToolInvocation(item.text);
       return (
         <Animated.View style={[styles.toolUseRow, animatedStyle]}>
-          <ToolInvocationCard invocation={invocation} chrome={chrome} renderTelemetry={rowTelemetry} />
+          <ToolInvocationCard invocation={invocation} chrome={chrome} renderTelemetry={rowTelemetry} still={still} />
         </Animated.View>
       );
     }
@@ -4658,7 +4662,7 @@ export const TranscriptRow = memo(function TranscriptRow({
 
   const messageTargetId = messageCopyTargetId(item.id);
   const link = Platform.OS === 'ios' ? item.dashboardLink : undefined;
-  const designLink = link && onOpenDesign && isDesignLink(link) ? link : undefined;
+  const designLink = link && (onOpenDesign || still) && isDesignLink(link) ? link : undefined;
   // Any other link opens only a board the catalog holds; a hosted view takes no target. Otherwise it is an ordinary message.
   const catalogLink = link && !isDesignLink(link) && linkedBoard?.id === link.dashboard
     && !(linkedBoard.kind === 'hosted-view' && link.target) ? link : undefined;
@@ -4671,11 +4675,11 @@ export const TranscriptRow = memo(function TranscriptRow({
   return (
     <Animated.View style={[styles.assistantRow, animatedStyle]}
       accessibilityHint={response === 'acknowledged' ? 'Acknowledgment' : response === 'final' ? 'Final reply' : undefined}>
-      {designLink && onOpenDesign ? <DashboardLinkPreview
+      {designLink ? <DashboardLinkPreview
         link={designLink}
         caption={item.text}
         imageUri={attachments?.[previewIndex]?.uri}
-        onOpen={() => onOpenDesign(designLink.target && designLink.revision_id
+        onOpen={() => onOpenDesign?.(designLink.target && designLink.revision_id
           ? { ...designLink.target, revision_id: designLink.revision_id }
           : designLink.target)}
         onImageError={onAttachmentError}
@@ -4719,6 +4723,15 @@ export const TranscriptRow = memo(function TranscriptRow({
     </Animated.View>
   );
 });
+
+/**
+ * A row of a saved chat, drawn by the row of the live chat. It is only a picture: it takes no tap, asks the stream
+ * nothing, reports nothing, and shows a photo only when the phone still holds it.
+ */
+export function StillRow({ item, chrome }: { item: SavedItem; chrome: HostChrome }) {
+  const attachments = useMemo(() => renderAttachmentsWithLocalUris(item.attachments), [item.attachments]);
+  return <TranscriptRow still item={item as PentacleTranscriptItem} chrome={chrome} attachments={attachments} />;
+}
 
 export function SentCaption() {
   return <View style={styles.userSendStatusRow} testID="user-send-sent">
@@ -4860,10 +4873,12 @@ function ToolInvocationCard({
   invocation,
   chrome,
   renderTelemetry,
+  still = false,
 }: {
   invocation: ToolInvocation;
   chrome: HostChrome;
   renderTelemetry?: HarnessRowTelemetryInput;
+  still?: boolean;
 }) {
   const isBash = invocation.title === 'Bash';
   const bodyPreview = truncateTranscriptLines(invocation.body, isBash ? 2 : 6);
@@ -4879,7 +4894,7 @@ function ToolInvocationCard({
     componentName: 'ToolInvocationCard',
     componentKey: renderTelemetry ? `${renderTelemetry.streamId}:ToolInvocationCard:${renderTelemetry.rowId}` : undefined,
     viewportVisible: renderTelemetry?.viewportVisible,
-  });
+  }, still);
 
   return (
     <View style={[styles.toolInvocationCard, { backgroundColor: chrome.surface, borderColor: chrome.border }]}>
@@ -6531,6 +6546,11 @@ function ThreadEventLine({ entry, color, words }: { entry: ChatMarker; color: st
     testID={held ? 'thread-event-space' : `thread-event-line-${entry.sequence}`}>
     {entry.kind === 'held' ? null : <RecordRow entry={entry} color={color} line={{ words, hold }} />}
   </View>;
+}
+
+/** The lines under a saved message, in the place and form of the live ones. */
+export function StillEventLines({ lines, color }: { lines: readonly SavedLine[]; color: string }) {
+  return <>{lines.map(line => <View key={line.key} style={styles.eventLine} testID={`thread-event-line-${line.key}`}><FactLine line={line} color={color} /></View>)}</>;
 }
 
 function RestoredPhoto({ image, index }: { image: NonNullable<ThreadMedia['attachments']>[number]; index: number }) {

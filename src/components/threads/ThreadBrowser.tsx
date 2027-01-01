@@ -203,7 +203,7 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
     </ThreadQuestions.Provider> : conversation(titleHeader)}</WaitingForAgent.Provider></ComposerStatusRow.Provider></QuietRecap.Provider>;
   };
   if (selected) return <SavedCover key={selected.id} thread={selected.id} chat={selected.chat} loading={selected.loading}
-    off={selected.unavailable} header={header(!!status && !selected.hideContent, true)}>{content}</SavedCover>;
+    off={selected.unavailable} header={header(!!status && !selected.hideContent, true)} lineColor={selected.color}>{content}</SavedCover>;
 
   return <ThreadList threads={threads} state={listState} position={listPosition ?? localPosition} back={onBack && back} newThread={newThread}
     onSelect={select} color={color} mark={mark} />;

@@ -9,7 +9,9 @@ import { selectStreamEventsLoadState, usePentacleStreamSelectorWhen } from '../.
 import { confirmedRow, savedThreads, useSavedChat, type SavedChat as Saved, type SavedMessage } from '../../services/savedThreads';
 import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
 import Starfield from '../Starfield';
-import { answerClock, AssistantWords, EMPTY_COMPOSER_HEIGHT, hostChrome, movesSideways, SavedOwnRow, OwnWords, RowTimestamp, SentCaption, StillComposer, transcriptSpacing } from '../chat/Chat';
+import { answerClock, AssistantWords, EMPTY_COMPOSER_HEIGHT, hostChrome, movesSideways, SavedOwnRow, OwnWords, RowTimestamp, SentCaption, StillComposer, StillEventLines, StillRow, transcriptSpacing } from '../chat/Chat';
+import type { SavedRowParts } from '../../services/savedParts';
+import { StillFilingCards } from './ThreadFilingCards';
 import { OriginContext, ThreadOriginRow, type ThreadLabel } from '../chat/ThreadOriginRow';
 import { MessageTextStill } from '../MessageSelectableText';
 import { plainInlineMarkdown } from '../../utils/plainInlineMarkdown';
@@ -20,11 +22,12 @@ function spokenWords(text: string) {
   return splitFencedText(text).map(({ source, code }) => code ?? plainInlineMarkdown(source)).filter(Boolean).join('\n');
 }
 
-type Row = SavedMessage & { note?: string };
+type Row = SavedMessage & SavedRowParts & { note?: string };
 
 const nothing = () => undefined;
 /** Saved messages, drawn as in the live chat. Nothing can be sent, opened or answered from here: a finger only moves code and tables sideways. */
-function SavedChat({ chat, streamId, direct, header }: { chat: Saved; streamId?: string; /** The chat of one agent, whose draft stands under its stream. */ direct: boolean; header: React.ReactNode }) {
+function SavedChat({ chat, streamId, direct, header, lineColor }: { chat: Saved; streamId?: string; /** The chat of one agent, whose draft stands under its stream. */ direct: boolean; header: React.ReactNode;
+  /** The lane colour of a thread, for the marks of its lines. */ lineColor?: string }) {
   const { palette: p, scheme } = useActiveTheme();
   const zone = useChatTimeZone();
   const [field, setField] = useState(EMPTY_COMPOSER_HEIGHT);
@@ -36,8 +39,9 @@ function SavedChat({ chat, streamId, direct, header }: { chat: Saved; streamId?:
   // The live list groups valid timestamps by minute, then displays the newest row first.
   let lastMinute: number | undefined;
   const data = rows.map((row, index) => {
-    const minute = Math.floor(Date.parse(row.at ?? '') / 60000);
-    const label = Number.isFinite(minute) && minute !== lastMinute ? answerClock(row.at) : '';
+    const at = row.at ?? row.row?.timestamp;
+    const minute = Math.floor(Date.parse(at ?? '') / 60000);
+    const label = Number.isFinite(minute) && minute !== lastMinute ? answerClock(at) : '';
     if (Number.isFinite(minute)) lastMinute = minute;
     return { row, label, key: String(index + 1) };
   }).reverse();
@@ -49,6 +53,8 @@ function SavedChat({ chat, streamId, direct, header }: { chat: Saved; streamId?:
     const titles = savedThreads.titles();
     for (const row of rows) {
       if (row.origin && !titles.has(row.origin.threadId)) titles.set(row.origin.threadId, row.origin.title);
+      const from = row.row?.threadOrigin;
+      if (from?.direction === 'from' && from.title && !titles.has(from.threadId)) titles.set(from.threadId, from.title);
       for (const id of row.to ?? []) if (!titles.has(id)) titles.set(id, '');
     }
     const marks = threadMarks([...titles.keys()]);
@@ -56,21 +62,27 @@ function SavedChat({ chat, streamId, direct, header }: { chat: Saved; streamId?:
     return { static: true, labels: labelled, open: nothing, quote: nothing, reply: nothing };
   }, [rows, p.muted]);
   const renderItem = ({ item: { row: item, label, key } }: { item: { row: Row; label: string; key: string } }) => {
-    const origin = item.origin ? { direction: 'from' as const, threadId: item.origin.threadId, title: item.origin.title || undefined, colorKey: item.origin.colorKey }
+    const origin = item.row ? item.row.threadOrigin
+      : item.origin ? { direction: 'from' as const, threadId: item.origin.threadId, title: item.origin.title || undefined, colorKey: item.origin.colorKey }
       : item.to ? { direction: 'for' as const, threadIds: item.to } : undefined;
-    const shown = <MessageTextStill.Provider value>{item.mine
+    // A row that is not a plain message is drawn by the row of the live chat, as a picture.
+    const shown = <MessageTextStill.Provider value>{item.row ? <StillRow item={item.row} chrome={chrome} /> : item.mine
       ? <SavedOwnRow summaryId={item.points && `saved-${key}`}><OwnWords text={item.text} timestamp={item.at} points={item.points} /></SavedOwnRow>
       : <AssistantWords id={`saved-${key}`} text={item.text} timestamp={item.at} chrome={chrome} />}</MessageTextStill.Provider>;
     // A screen reader takes an answer as one text, and finds no button beside the points of a long message.
-    const spoken = item.mine ? item.points : item.text;
+    const spoken = item.row ? undefined : item.mine ? item.points : item.text;
     const words = !spoken ? shown : <View accessible accessibilityLabel={spokenWords(localizeUtcInText(spoken, item.at))}>
       <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={!item.mine && styles.words}>{shown}</View>
     </View>;
-    return <View testID="saved-message" pointerEvents={!item.points && movesSideways(item.text, item.mine) ? 'box-none' : 'none'} style={styles.row}>
+    return <View testID="saved-message" pointerEvents={!item.row && !item.points && movesSideways(item.text, item.mine) ? 'box-none' : 'none'} style={styles.row}>
+      {item.filings?.above ? <StillFilingCards cards={item.filings.above} /> : null}
       <RowTimestamp label={label} />
+      <RowTimestamp label={item.notice ?? ''} />
       <View testID="saved-words">{origin ? <ThreadOriginRow origin={origin}>{words}</ThreadOriginRow> : words}</View>
       {item.sent && <View style={styles.sent}><SentCaption /></View>}
       {item.note ? <Text style={[styles.note, { color: p.muted }]}>{item.note}</Text> : null}
+      {item.lines ? <StillEventLines lines={item.lines} color={lineColor ?? chrome.accent} /> : null}
+      {item.filings?.below ? <StillFilingCards cards={item.filings.below} /> : null}
     </View>;
   };
   return <View testID="saved-chat" style={[StyleSheet.absoluteFill, { backgroundColor: p.ink }]}>
@@ -99,9 +111,10 @@ function useLiveRows(streamId: string | undefined, chat: ThreadLead | null | und
  * Saved messages lie over the live screen while it loads behind them, out of reach, and leave with its first
  * rows. They do not come back in the same visit.
  */
-export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading = false, off = false, header, children }: {
+export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading = false, off = false, header, lineColor, children }: {
   thread: string; /** The agent whose chat this is. */ chat?: ThreadLead | null; streamId?: string; /** The live screen has nothing to show yet. */ loading?: boolean;
-  /** The service has said something else about this thread. */ off?: boolean; header: React.ReactNode; children: (covered: boolean) => React.ReactNode;
+  /** The service has said something else about this thread. */ off?: boolean; header: React.ReactNode; /** The lane colour of the thread. */ lineColor?: string;
+  children: (covered: boolean) => React.ReactNode;
 }) {
   const saved = useSavedChat(thread);
   // A chat whose rows the app still holds is live from its first frame.
@@ -122,7 +135,7 @@ export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading =
   return <View style={styles.fill}>
     <View style={styles.fill} pointerEvents={covered ? 'none' : 'auto'} accessibilityElementsHidden={covered}
       importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>{children(covered)}</View>
-    {covered ? <SavedChat chat={saved} streamId={streamId} direct={thread === 'home'} header={header} /> : null}
+    {covered ? <SavedChat chat={saved} streamId={streamId} direct={thread === 'home'} header={header} lineColor={lineColor} /> : null}
   </View>;
 }
 
