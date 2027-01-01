@@ -248,8 +248,9 @@ function savedQuestion(value: unknown, read: Read): SavedQuestionCard {
     kind: some(of.kind, kind => savedKind(kind, read)), titleOnly });
 }
 function savedBelow(value: unknown, read: Read): SavedBelow {
-  const { question, recap } = fields(value);
-  return filled({ question: some(question, card => savedQuestion(card, read)), recap: some(recap, text => read.text(text, SAVED_TEXT)) });
+  const { question, recap, next } = fields(value);
+  return filled({ question: some(question, card => savedQuestion(card, read)), recap: some(recap, text => read.text(text, SAVED_TEXT)),
+    next: some(recap === undefined ? undefined : next, text => read.text(text, SAVED_TEXT)) });
 }
 const hasBelow = (below?: SavedBelow) => !!below?.question || !!below?.recap;
 /** A message of the file with its parts. What it is without them has been checked. */

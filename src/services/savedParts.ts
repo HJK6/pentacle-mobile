@@ -69,4 +69,5 @@ export type SavedQuestionCard = {
 };
 
 /** The block below the newest message. */
-export type SavedBelow = { readonly question?: SavedQuestionCard; /** The quiet recap of a thread, as words. */ readonly recap?: string };
+export type SavedBelow = { readonly question?: SavedQuestionCard; /** The quiet recap of a thread, as the note words it. */ readonly recap?: string;
+  /** The line under the recap that says what comes next. */ readonly next?: string };

@@ -923,6 +923,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     unconfirmed,
     lifecycle: verified ? show.state : undefined,
     recap: verified && authorized && !waiting && recap.threadId === thread.id ? recap.note : undefined,
+    recapRead: selected?.threadId === thread.id && recap.decided,
     title: selected?.threadId === thread.id && selected.show ? selected.show.title ?? thread.title : thread.title,
     unavailable: selected?.threadId === thread.id && selected.unavailable,
     hideContent: denied,

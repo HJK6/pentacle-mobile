@@ -7,5 +7,7 @@ import type { ThreadLead } from '../../services/threadLedger';
  * `shown` is what the picture of the chat held when it opened. The chat keeps a part of it in its place, as a
  * picture, for as long as the service has not said what that part is now.
  */
-export type SavedPlace = { readonly thread: string; readonly chat?: ThreadLead | null; readonly shown?: SavedChat };
+export type SavedPlace = { readonly thread: string; readonly chat?: ThreadLead | null; readonly shown?: SavedChat;
+  /** A thread has read its open questions, and knows whether this opening has a recap. The front desk reads both from its connection. */
+  readonly questionsRead?: boolean; readonly recapRead?: boolean };
 export const SavedPlace = createContext<SavedPlace | null>(null);

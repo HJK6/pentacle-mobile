@@ -111,9 +111,11 @@ import { voiceDelivery, useVoiceDelivery, voiceTakeRow, voiceTakeRowId, retryVoi
 import { WandCastSendIcon } from '../../../src/components/SendGlyphs';
 import ChatActionSheet from '../../../src/components/ChatActionSheet';
 import { selectQuestionDeck, threadQuestionEntry } from '../questions/questionSelectors';
-import { QuietRecap, ThreadRecapNote } from '../threads/ThreadRecapNote';
+import { QuietRecap, RecapWords, ThreadRecapNote, recapWords } from '../threads/ThreadRecapNote';
+import { StillQuestionCard } from '../questions/QuestionCardStill';
+import { savedQuestionCard } from '../questions/savedQuestionCard';
 import QuestionDeckCard, { CompletedQuestionCard, type CompletedQuestion, type ThreadDeck } from '../questions/QuestionDeckCard';
-import { createQuestionCardStore, questionCardStore } from '../questions/questionCardStore';
+import { createQuestionCardStore, questionCardStore, useQuestionCardVisibility } from '../questions/questionCardStore';
 import { ChatConfirmed } from './ChatConfirmed';
 import { ReviewReturn } from '../questions/designAnswerReturn';
 import { sameThreadQuestion, type OpenThreadQuestion } from '../../services/threadStatusContext';
@@ -5835,7 +5837,18 @@ function ChatViewport({
   const disturbed = !!working || !!threadDeck?.links.length || !!inlineSecretViews?.length;
   useEffect(() => { if (disturbed) recap?.end(); }, [disturbed, recap]);
   const quiet = !disturbed && !inspecting && composer && !emptyStateVisible ? recap : undefined;
-  const cards = ordinaryCards || secretCards || quiet ? (
+  // What the saved picture showed below the newest message stays there, as a picture, until this chat has read its
+  // questions and knows its recap. Then the live part has its place, or it goes.
+  const place = React.useContext(SavedPlace);
+  const atHome = place?.thread === 'home';
+  const homeDeck = usePentacleStreamSelectorWhen(atHome, state => state.hasHydrated && state.connected ? selectQuestionDeck(state) : undefined);
+  const questionsRead = atHome ? !!homeDeck : !!place?.questionsRead;
+  const deck = threadDeck ? threadDeck.entries : homeDeck;
+  const deckShown = useQuestionCardVisibility(threadDeck?.store ?? questionCardStore).shown;
+  const shownBelow = !inspecting && composer && !threadDeck?.links.length ? place?.shown?.below : undefined;
+  const stillQuestion = questionsRead ? undefined : shownBelow?.question;
+  const stillRecap = stillQuestion || quiet || disturbed || atHome || place?.recapRead ? undefined : shownBelow?.recap;
+  const cards = ordinaryCards || secretCards || quiet || stillQuestion || stillRecap ? (
     <View testID="transcript-bottom-item" onLayout={event => history.scroll.cardLayout('height', event.nativeEvent.layout.height)}>
       {ordinaryCards ? <QuestionDeckCard embedded threadDeck={threadDeck ?? undefined}
         onDesignOpen={link => { if (restore) restore.inline = link; }} /> : null}
@@ -5844,6 +5857,9 @@ function ChatViewport({
         sourceMark={<SourceMark isAssistant={streamId === ASSISTANT_STREAM_ID} assistantSigil="djinni"
           machineName={chrome.machineName ?? getChatMachineName('')} accent={Tokens.palette.green} />} /> : null}
       {quiet ? <ThreadRecapNote recap={quiet.recap} /> : null}
+      {stillQuestion ? <View testID="saved-below" pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <StillQuestionCard card={stillQuestion} /></View> : null}
+      {stillRecap ? <RecapWords recap={stillRecap} next={shownBelow?.next} /> : null}
     </View>
   ) : null;
   const { scroll, timeZone, viewerGallery, setViewerGallery, copyFromChat, copiedTargetId, isDragging, setIsDragging,
@@ -5970,7 +5986,6 @@ function ChatViewport({
   const isOverdue = useOverdueRows(transcriptData, promises);
   // What the saved picture showed at a row keeps its place until the service has answered about it: the lines and
   // cards of a thread until its status is read, a note above a message until the overdue ones are.
-  const place = React.useContext(SavedPlace);
   const shownRows = useMemo(() => new Map((place?.shown?.rows ?? []).flatMap(row => {
     const id = row.id ?? row.row?.id;
     return id && (row.lines || row.filings || row.notice) ? [[id, row] as const] : [];
@@ -5994,8 +6009,11 @@ function ChatViewport({
       const notice = isOverdue(row) ? OVERDUE : row.notice;
       if (notice) notices.set(row.id, notice);
     }
-    savedThreads.holdParts(place.thread, { ...(statusRead && { lines, filings: cards }), ...(isOverdue.read && { notices }), added: transcriptData }, place.chat);
-  }, [place, inspecting, ready, transcriptData, sourceAdapter.markers, rowFilings, isOverdue, statusRead]);
+    // A card the person closed is not on the screen, and is not kept.
+    const question = ordinaryCards && deckShown && deck?.length ? savedQuestionCard(deck) : undefined;
+    const below = questionsRead && (atHome || place.recapRead) ? { ...(question && { question }), ...(quiet && recapWords(quiet.recap)) } : undefined;
+    savedThreads.holdParts(place.thread, { ...(statusRead && { lines, filings: cards }), ...(isOverdue.read && { notices }), added: transcriptData, ...(below && { below }) }, place.chat);
+  }, [place, inspecting, ready, transcriptData, sourceAdapter.markers, rowFilings, isOverdue, statusRead, ordinaryCards, deckShown, deck, questionsRead, atHome, quiet]);
   const readOnly = inspecting || composer === null;
   // A registered thread shares Chat's outbox. Only an undispatched local
   // message is waiting offline. A lost connection cannot undo a send.

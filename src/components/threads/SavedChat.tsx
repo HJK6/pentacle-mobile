@@ -11,6 +11,8 @@ import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
 import Starfield from '../Starfield';
 import { answerClock, AssistantWords, EMPTY_COMPOSER_HEIGHT, hostChrome, movesSideways, SavedOwnRow, OwnWords, RowTimestamp, SentCaption, StillComposer, StillEventLines, StillRow, transcriptSpacing } from '../chat/Chat';
 import { StillFilingCards } from './ThreadFilingCards';
+import { RecapWords } from './ThreadRecapNote';
+import { StillQuestionCard } from '../questions/QuestionCardStill';
 import { OriginContext, ThreadOriginRow, type ThreadLabel } from '../chat/ThreadOriginRow';
 import { SavedPlace } from '../chat/SavedPlace';
 import { MessageTextStill } from '../MessageSelectableText';
@@ -85,11 +87,15 @@ function SavedChat({ chat, streamId, direct, header, lineColor }: { chat: Saved;
       {item.filings?.below ? <StillFilingCards cards={item.filings.below} /> : null}
     </View>;
   };
+  // The block below the newest message: the open question as its card, or the recap of a quiet thread.
+  const below = chat.below?.question || chat.below?.recap ? <View testID="saved-below" pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+    {chat.below.question ? <StillQuestionCard card={chat.below.question} /> : <RecapWords recap={chat.below.recap!} next={chat.below.next} />}
+  </View> : null;
   return <View testID="saved-chat" style={[StyleSheet.absoluteFill, { backgroundColor: p.ink }]}>
     <View pointerEvents="none" style={StyleSheet.absoluteFill}><Starfield /></View>
     {header}
     <OriginContext.Provider value={links}>
-      <FlatList inverted data={data} extraData={`${zone}:${scheme}`} keyExtractor={entry => entry.key} renderItem={renderItem} contentContainerStyle={[styles.list, { paddingTop: styles.list.paddingTop + field }]} />
+      <FlatList inverted data={data} extraData={`${zone}:${scheme}`} keyExtractor={entry => entry.key} renderItem={renderItem} ListHeaderComponent={below} contentContainerStyle={[styles.list, { paddingTop: styles.list.paddingTop + field }]} />
     </OriginContext.Provider>
     {/* The text field of the live chat, so it is there with the first message and the live one takes its place without a change. */}
     <StillComposer streamId={direct ? streamId : undefined} chrome={chrome} onHeight={setField} />
@@ -111,9 +117,10 @@ function useLiveRows(streamId: string | undefined, chat: ThreadLead | null | und
  * Saved messages lie over the live screen while it loads behind them, out of reach, and leave with its first
  * rows. They do not come back in the same visit.
  */
-export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading = false, off = false, header, lineColor, children }: {
+export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading = false, off = false, header, lineColor, questionsRead, recapRead, children }: {
   thread: string; /** The agent whose chat this is. */ chat?: ThreadLead | null; streamId?: string; /** The live screen has nothing to show yet. */ loading?: boolean;
   /** The service has said something else about this thread. */ off?: boolean; header: React.ReactNode; /** The lane colour of the thread. */ lineColor?: string;
+  /** What a thread has read of the block below its newest message. */ questionsRead?: boolean; recapRead?: boolean;
   children: (covered: boolean) => React.ReactNode;
 }) {
   const saved = useSavedChat(thread);
@@ -130,7 +137,7 @@ export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading =
   if (off || (ready && !saved)) passed.current = true;
   const covered = !!saved && !passed.current;
   if (covered) shown.current ??= saved;
-  const place = useMemo(() => ({ thread, chat, shown: shown.current }), [thread, chat?.stream_id, chat?.generation, shown.current]);
+  const place = useMemo(() => ({ thread, chat, shown: shown.current, questionsRead, recapRead }), [thread, chat?.stream_id, chat?.generation, shown.current, questionsRead, recapRead]);
   useEffect(() => {
     if (!covered || !ready) return;
     const timer = setTimeout(() => { passed.current = true; pass(); }, OPEN_WAIT_MS);
