@@ -42,11 +42,12 @@ export function useThreadListRead({ focused, showing }: {
 }) {
   const { palette } = useActiveTheme();
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
-  const accountScope = transport.ready && transport.credentialId && transport.serverIdentity
+  // Whose drafts and attachments these are. A lost connection or a refused sign-in changes nothing about that.
+  const draftScope = transport.credentialId && transport.serverIdentity
     ? voiceScopeHash({serverIdentity: transport.serverIdentity, credentialId: transport.credentialId}) : undefined;
+  const accountScope = transport.ready ? draftScope : undefined;
   // The last confirmed list for this account on this server paints at once, also before the connection is ready.
-  const savedScope = !transport.authNeeded && transport.credentialId && transport.serverIdentity
-    ? voiceScopeHash({serverIdentity: transport.serverIdentity, credentialId: transport.credentialId}) : undefined;
+  const savedScope = transport.authNeeded ? undefined : draftScope;
   const list = useSyncExternalStore(threadListCache.subscribe, threadListCache.snapshot, threadListCache.snapshot);
   const saved = threadListCache.peek(savedScope);
   // Also read behind another surface: it is part of the connection they share.
@@ -154,6 +155,6 @@ export function useThreadListRead({ focused, showing }: {
     const ids = new Set<string>(JSON.parse(working));
     return rows.map(row => ids.has(row.id) ? { ...row, working: true } : row);
   }, [rows, working]);
-  return { transport, accountScope, authScope, viewScope, stamp, currentStamp, readBoundary, currentReadBoundary, inventory, inventoryCurrent, filingReads,
+  return { transport, accountScope, draftScope, authScope, viewScope, stamp, currentStamp, readBoundary, currentReadBoundary, inventory, inventoryCurrent, filingReads,
     savedRows, overviews, threads, filtered, listCurrent, listFailed, listInterrupted: listFailed && !list.refused, opening: listCurrent ? live.opening : null, refresh, reload, retireThread };
 }

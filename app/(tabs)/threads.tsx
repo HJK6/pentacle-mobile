@@ -51,7 +51,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const focused = useIsFocused();
   const { palette } = useActiveTheme();
   const [selected, setSelected] = useState<string | null>(null);
-  const { transport, accountScope, authScope, viewScope, stamp, currentStamp, readBoundary, currentReadBoundary, inventory, inventoryCurrent, filingReads,
+  const { transport, accountScope, draftScope, authScope, viewScope, stamp, currentStamp, readBoundary, currentReadBoundary, inventory, inventoryCurrent, filingReads,
     savedRows, overviews, threads, filtered, listCurrent, listFailed: failed, listInterrupted, opening, refresh: refreshOverview, reload, retireThread,
   } = useThreadListRead({ focused, showing: !selected });
   const returnToReview = useMemo(() => ({}), [viewScope]);
@@ -451,8 +451,6 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       if (selection.current === generation && selectedRef.current === id && showRef.current === target) setLocalProjectionPending(false);
     });
   }, [select, reconcile, launch, accountScope]);
-  // What is attached belongs to the account and the thread. A lost connection changes neither.
-  const draftScope = outboxStore.scopeHash() ?? undefined;
   const stagingKey = (id: string) => draftScope && JSON.stringify(['thread-reply', draftScope, id]);
   const returning = useRef<(() => void) | null>(null);
   useEffect(() => () => returning.current?.(), []);
