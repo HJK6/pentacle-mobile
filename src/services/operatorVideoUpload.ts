@@ -5,7 +5,7 @@ export type VideoTarget =
   | { kind: 'agent'; id: string; host: string; session: string; generation: string }
   | { kind: 'home'; id: string; threadHome: boolean; protectedHome: boolean }
   | { kind: 'thread'; id: string; assignment: string };
-export type VideoOffer = { target: VideoTarget; scope: string; socket: number; epoch: number; maxBytes: number };
+export type VideoOffer = { target: VideoTarget; scope: string; maxBytes: number };
 export type PickedVideo = { uri: string; file: VideoFile; offer: VideoOffer };
 export type VideoRpc = (verb: 'begin'|'append'|'finish'|'get'|'cancel'|'limits',
   fields: Record<string, unknown>) => Promise<Record<string, unknown>>;

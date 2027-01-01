@@ -156,10 +156,10 @@ export default function defineConfig(context: ConfigContext): ExpoConfig {
         ITSAppUsesNonExemptEncryption: false,
         NSAlarmKitUsageDescription: 'Allow Pentacle to sound wake-up and nap alarms you set, even in Silent mode or Focus.',
         NSFaceIDUsageDescription: 'Pentacle uses Face ID to secure access to live machine sessions.',
-        NSCameraUsageDescription: 'Pentacle uses the camera so you can take a photo to attach to a chat message.',
-        NSPhotoLibraryUsageDescription: 'Pentacle uses your photo library so you can attach photos to a chat message.',
-        NSPhotoLibraryAddUsageDescription: 'Save images to your photo library.',
-        NSMicrophoneUsageDescription: 'Pentacle uses the microphone so you can dictate a chat message; the recording is transcribed on your configured backend.',
+        NSCameraUsageDescription: 'Pentacle uses the camera so you can take a photo or video to attach to a chat message.',
+        NSPhotoLibraryUsageDescription: 'Pentacle uses your photo library so you can attach photos and videos to a chat message.',
+        NSPhotoLibraryAddUsageDescription: 'Save images and recorded videos to your photo library.',
+        NSMicrophoneUsageDescription: 'Pentacle uses the microphone so you can record a video or dictate a chat message; the recording is transcribed on your configured backend.',
         NSAppTransportSecurity: {
           NSAllowsArbitraryLoads: true,
           NSAllowsLocalNetworking: true,
@@ -186,8 +186,8 @@ export default function defineConfig(context: ConfigContext): ExpoConfig {
       ['expo-local-authentication', { faceIDPermission: 'Pentacle uses Face ID to secure access to live machine sessions.' }],
       ['expo-notifications', { icon: './assets/images/icon.png', color: '#2d7a61' }],
       ['expo-image-picker', {
-        photosPermission: 'Pentacle uses your photo library so you can attach photos to a chat message.',
-        cameraPermission: 'Pentacle uses the camera so you can take a photo to attach photos to a chat message.',
+        photosPermission: 'Pentacle uses your photo library so you can attach photos and videos to a chat message.',
+        cameraPermission: 'Pentacle uses the camera so you can take a photo or video to attach photos and videos to a chat message.',
       }],
     ],
     extra: buildExpoExtra(config, effectiveWsUrl, releaseStamp),
@@ -198,6 +198,8 @@ export default function defineConfig(context: ConfigContext): ExpoConfig {
         'android.permission.USE_BIOMETRIC',
         'android.permission.USE_FINGERPRINT',
       ],
+      // expo-media-library asks to read media. Recordings are only added.
+      blockedPermissions: ['android.permission.READ_MEDIA_VISUAL_USER_SELECTED'],
       package: config.apple.androidPackage,
       adaptiveIcon: {
         foregroundImage: './assets/images/adaptive-icon.png',

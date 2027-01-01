@@ -1,6 +1,5 @@
 'use strict';
 
-const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -15,8 +14,8 @@ fs.statfsSync = (target) => {
   return { bavail: blocks, bsize: 4096n, blocks, bfree: blocks };
 };
 
-const scenario = process.argv[2];
-if (!['scratch', 'evidence'].includes(scenario)) throw new Error('LEGACY_RETIREMENT_ARGUMENT');
+const [, , scenario, variant] = process.argv;
+if (!['scratch', 'evidence'].includes(scenario) || !['legacy', 'mismatch'].includes(variant)) throw new Error('LEGACY_RETIREMENT_ARGUMENT');
 const run = state.listRecords('runs')[0];
 if (!run || state.listRecords('runs').length !== 1) throw new Error('LEGACY_RETIREMENT_RUN');
 const roots = {
@@ -58,20 +57,30 @@ fs.writeFileSync(summaryPath, `${JSON.stringify(summary)}\n`);
 const legacy = { ...run };
 delete legacy.gate_code_sha;
 delete legacy.gate_code_tree_clean;
-if (scenario === 'scratch') {
-  legacy.preliminary_evidence_digest = gate.preliminaryEvidenceDigest(evidenceRoot, run.id, run.gate_status);
-} else {
+if (variant === 'legacy') {
+  delete legacy.quiet_start;
+  fs.rmSync(path.join(evidenceRoot, 'quiet-start'), { recursive: true });
+}
+// Reconstruct the old digest without asking today's gate to approve the fixture.
+const files = gate.enumerateEvidence(evidenceRoot).filter((entry) => !['cleanup.json', 'manifest-v1.json'].includes(entry.relative));
+legacy.preliminary_evidence_digest = crypto.createHash('sha256').update(JSON.stringify({ schema: 1, run_id: run.id, files })).digest('hex');
+if (scenario === 'evidence') {
   const manifestPath = path.join(evidenceRoot, 'manifest-v1.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   manifest.files = gate.enumerateEvidence(evidenceRoot).filter((entry) => entry.relative !== 'manifest-v1.json');
   fs.writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
   legacy.evidence_digest = crypto.createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
 }
-fs.writeFileSync(path.join(fixedLayout().state, 'runs', `${run.id}.json`), `${JSON.stringify(legacy)}\n`);
+const record = path.join(fixedLayout().state, 'runs', `${run.id}.json`);
+fs.writeFileSync(record, `${JSON.stringify(legacy)}\n`);
+const before = fs.readFileSync(record, 'utf8');
+const inputs = fs.existsSync(path.join(evidenceRoot, 'quiet-start'));
 
-let retired;
-if (scenario === 'scratch') retired = gate.bind(mutationCapability).discardPublishedScratch(run.id, Date.parse(run.published_at) + 1);
-else retired = require('./storage-janitor.cjs').bind(mutationCapability).discardEvidence(run.id, Date.parse(run.published_at) + 8 * 86400000);
-assert.equal(retired.gate_code_sha, undefined);
-assert.equal(retired.gate_code_tree_clean, undefined);
-process.stdout.write(`${JSON.stringify({ state: retired.state, scratch: fs.existsSync(roots.scratch.image), evidence: fs.existsSync(roots.evidence.image) })}\n`);
+let error = null;
+try {
+  if (scenario === 'scratch') gate.bind(mutationCapability).discardPublishedScratch(run.id, Date.parse(run.published_at) + 1);
+  else require('./storage-janitor.cjs').bind(mutationCapability).discardEvidence(run.id, Date.parse(run.published_at) + 8 * 86400000);
+} catch (failure) {
+  error = failure.message;
+}
+process.stdout.write(JSON.stringify({ before, inputs, error }));

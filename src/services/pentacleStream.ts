@@ -5779,6 +5779,7 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
       }
       for (const listener of [...assistantOriginNotices]) listener();
     }
+    for (const listener of [...threadListNotices]) listener();
     return;
   }
 
@@ -7764,10 +7765,15 @@ type ThreadAccess = {threadId: string; sameScope: () => boolean; current: () => 
 const threadAccessById = new Map<string, ThreadAccess>();
 const chatDenials = new Set<(threadId: string) => void>();
 const assistantOriginNotices = new Set<() => void>();
-/** The front desk's thread origins changed notice: the thread labels read their list again. */
-export function subscribeAssistantOriginsChanged(listener: () => void) {
-  assistantOriginNotices.add(listener);
-  return () => { assistantOriginNotices.delete(listener); };
+const threadListNotices = new Set<() => void>();
+/**
+ * The front desk's thread origins changed notice: the thread labels read their list again. The open list listens to
+ * it from any front desk, also before this phone has one: the threads are the same, and the read proves itself.
+ */
+export function subscribeAssistantOriginsChanged(listener: () => void, anyFrontDesk = false) {
+  const notices = anyFrontDesk ? threadListNotices : assistantOriginNotices;
+  notices.add(listener);
+  return () => { notices.delete(listener); };
 }
 export function subscribeChatDenial(listener: (threadId: string) => void) {
   chatDenials.add(listener);

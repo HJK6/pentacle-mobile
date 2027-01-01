@@ -1,3 +1,5 @@
+import { hasChatVideo } from './chatVideo';
+import { receiptDoubtsLanding } from './optimisticMatch';
 import { acceptedOrigin, threadOriginSequence, type OriginEvent, type ThreadOrigin } from './threadOrigins';
 import { resolveMessageDuty } from './messageDuty';
 import { resolveMessageSummary } from './messageSummary';
@@ -421,6 +423,9 @@ export function isApprovalPromptWaiting(
 }
 
 function receiptCaptionForLatestUserEvent(event: PentacleEvent): PentacleReceiptCaption | undefined {
+  // A video waits in its own outbox row, so only the service's copy enters the chat.
+  // That row keeps the error and Retry while a receipt says anything but landed.
+  if (!event.client_origin && event.optimistic_id && hasChatVideo(event.attachments)) return receiptDoubtsLanding(event) ? undefined : 'sent';
   if (!event.client_origin || !event.optimistic_id) return undefined;
   if (!Number.isFinite(Number(event.correlatedDaemonSeq))) return 'sending';
   if (!isDirectMatchedUserEcho(event)) return undefined;

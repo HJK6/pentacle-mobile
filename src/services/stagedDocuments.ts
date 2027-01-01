@@ -40,6 +40,22 @@ export async function keepDocument(uri: string, fileName: string, mimeType: stri
   return { uri: target, fileName: name, mimeType, width: null, height: null, bytes: size, document: true };
 }
 
+/** Never rejects: what stays behind goes when iOS clears the cache. */
+export async function removeRecordingFile(uri: string): Promise<void> {
+  try { await FileSystem.deleteAsync(uri, { idempotent: true }); } catch { /* still in use or already gone */ }
+}
+/**
+ * A recording brings files of its own: the camera's raw one and our conversion. They go when nobody needs them any more, but
+ * the last copy only when its owner discards it or a saved message holds it. `kept` says that Photos has the recording. When
+ * it does not, `raw` is the original that stays beside our conversion.
+ */
+export type Recording = { kept: boolean; raw?: string };
+export async function releaseRecording({ uri, recording }: Pick<ProcessedAsset, 'uri' | 'recording'>, done = false): Promise<void> {
+  if (!recording || !(done || recording.kept || recording.raw)) return;
+  await removeRecordingFile(uri);
+  if (recording.raw && done) await removeRecordingFile(recording.raw);
+}
+
 /**
  * Deletes a staged document's own file. Only a file this module issued in this app
  * session, directly inside {@link STAGED_DOCUMENTS_FOLDER} in the app cache, is

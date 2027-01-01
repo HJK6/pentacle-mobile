@@ -231,7 +231,50 @@ test('only a canonical echo with the prepared ID, hash and target generation set
   } finally {j.cleanup();}
 });
 
-test.each(['agent', 'home', 'thread'])('picker requires a current receiver for %s and checks again on return', async kind => {
+test.each([[agent.stream_id,'same'],[origin.stream_id,'same'],[origin.stream_id,'']])('a landed video in %s with text "%s" reads as sent once its row has left the outbox',async (id,text)=>{
+  const j=await connect(sessions);
+  try {
+    const {worker,frames,row}=setup(j);
+    const offer=await worker.videoOffer({streamId:id});
+    await worker.sendVideo({uri,file,offer:offer!},text,jest.fn());
+    expect(row()).toBeUndefined();
+    const home=id===origin.stream_id, message=frames('send')[0];
+    const optimistic_id=String(home ? message.msg_id : message.optimistic_id);
+    j.socket.message({type:'chat.event',event:{...(home ? origin : agent),session_id:id,kind:'USER',text,attachments:[movie],
+      optimistic_id,...(home && {message_id:optimistic_id}),daemon_seq:1,timestamp:new Date(Date.now()).toISOString()}});
+    jest.advanceTimersByTime(200);
+    await flush();
+    const core=require('pentacle-chat-core') as typeof import('pentacle-chat-core');
+    const items=core.selectSessionDetail(j.stream.getPentacleStreamState(),id,{visibleCount:'all'})?.transcriptItems;
+    expect(items?.filter(item=>item.isUser)).toEqual([expect.objectContaining({text,receiptCaption:'sent'})]);
+  } finally {j.cleanup();}
+});
+
+test.each(['landed','accepted','not_landed','proof_unavailable'].flatMap(receipt=>[[receipt,'wire'],[receipt,'raw']]))('a video copy with the receipt %s (%s) reads as sent unless it was refused or is unproven',async (receipt,shape)=>{
+  const j=await connect(sessions);
+  try {
+    // The service stamps its copy as it arrives. An agent's copy still says accepted then, and is itself the proof.
+    const {worker,frames,row,control}=setup(j), landed=receipt==='landed' || receipt==='accepted';
+    const offer=await worker.videoOffer({streamId:agent.stream_id});
+    control.refuse=!landed;
+    await worker.sendVideo({uri,file,offer:offer!},'same',jest.fn());
+    const message=frames('send')[0], stamp={receipt_state:receipt,receipt_delivery:receipt};
+    j.socket.message({type:'chat.event',event:{...agent,session_id:agent.stream_id,kind:'USER',text:'same',attachments:[movie],
+      optimistic_id:message.optimistic_id,request_id:message.request_id,...(shape==='raw' ? {raw:stamp} : stamp),
+      daemon_seq:1,timestamp:new Date(Date.now()).toISOString()}});
+    jest.advanceTimersByTime(200);
+    await flush();
+    const core=require('pentacle-chat-core') as typeof import('pentacle-chat-core');
+    const mine=core.selectSessionDetail(j.stream.getPentacleStreamState(),agent.stream_id,{visibleCount:'all'})?.transcriptItems.filter(item=>item.isUser);
+    expect(mine?.map(item=>item.receiptCaption)).toEqual([landed ? 'sent' : undefined]);
+    // The refused or uncertain video keeps its own row with the error and Retry, and the copy does not stand in for it.
+    if (landed) return expect(row()).toBeUndefined();
+    expect(row()).toMatchObject({error:expect.any(String)});
+    expect(j.stream.videoEcho(row() as import('../src/services/outboxStore').OutboxVideo)).toBe(false);
+  } finally {j.cleanup();}
+});
+
+test.each(['agent', 'home', 'thread'])('a video is offered for %s only while its receiver is ready, and stays when that ends meanwhile', async kind => {
   const j=await connect(sessions);
   try {
     const {worker,frames,control}=setup(j);
@@ -242,14 +285,65 @@ test.each(['agent', 'home', 'thread'])('picker requires a current receiver for %
     const offer=await worker.videoOffer(where);
     expect(offer).toBeDefined();
     control.ready=false;
-    expect(await worker.videoSelectionCurrent(offer!, where)).toBe(false);
+    expect(await worker.recordingOffer(offer!)).toBe(offer);
     const recipient=kind==='thread' ? {kind,id:'t1',assignment:control.assignment}
       : kind==='home' ? {kind,id:origin.stream_id} : {kind,id:agent.stream_id,generation:agent.session_generation};
-    expect(frames('chat_video.limits').map(f=>f.recipient)).toEqual([recipient,recipient,recipient]);
+    expect(frames('chat_video.limits').map(f=>f.recipient)).toEqual([recipient,recipient]);
     expect(frames('chat_video.begin')).toHaveLength(0);
   } finally {j.cleanup();}
 });
 
+
+test.each([agent.stream_id,origin.stream_id])('a video for %s belongs to its account and recipient, whatever the connection does',async id=>{
+  const j=await connect(sessions);
+  try {
+    const {worker,frames}=setup(j);
+    const offer=(await worker.videoOffer({streamId:id}))!;
+    expect(await worker.recordingOffer(offer)).toBe(offer);
+    snapshot(j,{});
+    expect(await worker.recordingOffer(offer)).toBe(offer);
+    snapshot(j);
+    expect(await worker.recordingOffer(offer)).toBe(offer);
+    expect(await worker.recordingOffer({...offer,scope:'another account'})).toBeUndefined();
+    // Gone from the list proves nothing.
+    snapshot(j,active,[]);
+    expect(await worker.recordingOffer(offer)).toBe(offer);
+    expect(frames('chat_video.begin')).toHaveLength(0);
+  } finally {j.cleanup();}
+});
+
+test.each(['one','two'].flatMap(generation=>['online','offline','starting'].map(state=>[generation,state])))('who an agent is does not depend on whether it is ready: generation %s, %s',async(generation,state)=>{
+  const j=await connect(sessions);
+  try {
+    const {worker}=setup(j);
+    const offer=(await worker.videoOffer({streamId:agent.stream_id}))!;
+    snapshot(j,active,[origin,{...agent,session_generation:generation,online:state!=='offline',...(state==='starting' && {bootstrap_state:'starting'})}]);
+    expect(await worker.recordingOffer(offer)).toBe(generation==='one' ? offer : undefined);
+  } finally {j.cleanup();}
+});
+
+test.each([
+  ['the same',{operator_video_target:'target-A'},true], ['another',{operator_video_target:'target-B'},false],
+  ['none named',{},true], ['an agent of its own',{chat:{stream_id:agent.stream_id,generation:'one'}},false],
+  ['no answer',undefined,true],
+] as const)('one look at the thread decides whose video it is: %s',async (_name,answer,stays)=>{
+  const j=await connect(sessions);
+  try {
+    const {worker,frames}=setup(j);
+    const offer=(await worker.videoOffer({threadId:'t1'}))!;
+    const before=frames('thread_ledger.thread.show').length, send=j.socket.send.bind(j.socket);
+    j.socket.send=raw=>{
+      const f=JSON.parse(raw);
+      if (f.type!=='thread_ledger.thread.show') return send(raw);
+      j.socket.sent.push(f);
+      void Promise.resolve().then(()=>j.socket.message(answer ? {type:f.type+'.ok',request_id:f.request_id,thread_id:'t1',canonical_thread_id:'t1',title:'Example',
+        merged_into:null,state:'open',append_protocol:'composite_v2',media_protocol:'thread_media_v1',...answer}
+        : {type:f.type+'.error',request_id:f.request_id,error_code:'service_unavailable'}));
+    };
+    expect(await worker.recordingOffer(offer)).toBe(stays ? offer : undefined);
+    expect(frames('thread_ledger.thread.show').length-before).toBe(1);
+  } finally {j.cleanup();}
+});
 
 test.each([agent.stream_id,origin.stream_id])('local copy failure in %s leaves the draft and picker in charge',async id=>{
   const j=await connect(sessions);
@@ -285,7 +379,7 @@ test.each([agent.stream_id,origin.stream_id])('receiver lost after selection in 
     const draft=require('../src/services/composerDrafts');
     const offer=await worker.videoOffer({streamId:id});
     draft.setDraft(id,caption); await flush();
-    expect(await worker.videoSelectionCurrent(offer!,{streamId:id})).toBe(true);
+    expect(await worker.recordingOffer(offer!)).toBe(offer);
     control.ready=false;
     await worker.sendVideo({uri,file,offer:offer!},caption,()=>{
       expect(store.get(row()!.id)).toMatchObject({caption});

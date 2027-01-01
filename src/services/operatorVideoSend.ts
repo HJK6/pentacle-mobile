@@ -12,15 +12,22 @@ export type VideoDestination = {streamId:string} | {threadId:string};
 const denied = 'operator_video_sender_unverified';
 const disabled = 'operator_videos_disabled';
 
+const sessionOf = (id:string) => stream.getPentacleStreamState().sessions.find(s => s.stream_id === id);
 function directTarget(id:string): VideoTarget | undefined {
-  const session = stream.getPentacleStreamState().sessions.find(s => s.stream_id === id);
-  if (!session || !isPentacleSessionSendEligible(session) || session.online === false) return;
+  const session = sessionOf(id);
+  return isPentacleSessionSendEligible(session) && session?.online !== false ? identity(id) : undefined;
+}
+/** Who it is, also while it is offline or still starting. */
+function identity(id:string): VideoTarget | undefined {
+  const session = sessionOf(id);
+  if (!session) return;
   if (isPentacleAssistantCompositeSession(session)) return {kind:'home',id,
     threadHome:session.capabilities?.thread_home_v2 === true,protectedHome:session.capabilities?.protected_home_v1 === true};
   if (session.host && session.session_name && session.session_generation)
     return {kind:'agent',id,host:session.host,session:session.session_name,generation:session.session_generation};
 }
-function current(offer: Omit<VideoOffer,'target'|'maxBytes'>) {
+type Session = NonNullable<ReturnType<typeof stream.operatorVideoSession>>;
+function current(offer: Session) {
   const now = stream.operatorVideoSession();
   if (!now || now.scope !== offer.scope) throw videoError(stream.voiceTransportSnapshot().authNeeded ? denied : disabled);
   if (now.socket !== offer.socket || now.epoch !== offer.epoch) throw videoError(disabled);
@@ -46,16 +53,6 @@ async function recipientLimits(target:VideoTarget) {
   return stream.videoRpc('limits',{recipient});
 }
 
-export async function videoSelectionCurrent(offer:VideoOffer, where?:VideoDestination) {
-  if (!matchesVideoDestination(offer, where)) return false;
-  try {
-    current(offer);
-    await recheck(offer.scope, offer.target);
-    current(offer);
-    return true;
-  } catch { return false; }
-}
-
 async function freshThread(id:string) {
   const show = decodeThreadShow(await stream.readThreadLedger(threadShowRequest(id),'thread-'+uuid.v4()),id);
   const assignment = threadVideoTarget(show,id);
@@ -75,7 +72,33 @@ export async function videoOffer(where:VideoDestination): Promise<VideoOffer | u
   current(session);
   guardTarget(target);
   if (limits.receiver_ready === true && limits.upload === true && typeof limits.max_bytes === 'number' && Number.isSafeInteger(limits.max_bytes) && limits.max_bytes > 0)
-    return {...session,target,maxBytes:limits.max_bytes};
+    return {scope:session.scope,target,maxBytes:limits.max_bytes};
+}
+
+/** Whether another recipient has provably taken the place of this one. No answer, or one that names nobody, proves nothing. */
+async function replaced(target:VideoTarget) {
+  if (target.kind === 'home') return false;
+  if (target.kind === 'agent') {
+    const now = identity(target.id);
+    return !!now && JSON.stringify(now) !== JSON.stringify(target);
+  }
+  const show = await stream.readThreadLedger(threadShowRequest(target.id),'thread-'+uuid.v4())
+    .then(answer => decodeThreadShow(answer,target.id)).catch(() => null);
+  const assignment = show && threadVideoTarget(show,target.id);
+  return !!show?.chat || !!assignment && assignment !== target.assignment;
+}
+/**
+ * A video takes a while: the camera, Photos, the conversion, the library's own export. It belongs to the account and the
+ * recipient it was made for, whatever the connection does. This asks once, and sending checks everything again.
+ */
+export async function recordingOffer(offer:VideoOffer): Promise<VideoOffer | undefined> {
+  return outboxStore.scopeHash() !== offer.scope || await replaced(offer.target) || outboxStore.scopeHash() !== offer.scope
+    ? undefined : offer;
+}
+/** The known words for a video whose account or recipient is another one now. */
+export function recordingRefusal(offer:VideoOffer) {
+  return outboxStore.scopeHash() === offer.scope ? stream.chatRegistrationError('chat_agent_changed')!
+    : 'Account or connection changed. Start recording again.';
 }
 
 async function recheck(scopeHash:string, target:VideoTarget, bytes?:number) {
@@ -113,7 +136,7 @@ export async function sendVideo(pick:PickedVideo, caption:string, admitted:()=>v
   const row = await outboxStore.putVideo(scope,target,pick.file,caption,pick.uri,revision);
   admitted();
   // Only the durable row crosses a network or recipient check.
-  await drive(row,pick.offer);
+  await drive(row);
 }
 
 export async function cancelVideo(entry:OutboxVideo) {
@@ -149,7 +172,7 @@ async function append(entry:OutboxVideo, guard:()=>void) {
   await binding.coordinator.send(intent,undefined,() => { void outboxStore.remove(entry.id).catch(() => undefined); });
 }
 
-async function drive(entry:OutboxVideo, original?:VideoOffer) {
+async function drive(entry:OutboxVideo) {
   const {id,scopeHash,target,file} = entry;
   if (active.has(id)) return;
   const work: Work = {controller:new AbortController(),percent:0,sending:false};
@@ -172,9 +195,7 @@ async function drive(entry:OutboxVideo, original?:VideoOffer) {
       }
       if (proof !== 'retry') throw videoError('video_unconfirmed');
     }
-    if (original) current(original);
     const session = await recheck(scopeHash,target,file.bytes);
-    if (original) current(original);
     const guard = () => {
       if (work.controller.signal.aborted || !owned()) throw videoError('cancelled');
       current(session);

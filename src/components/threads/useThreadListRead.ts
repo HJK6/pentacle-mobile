@@ -1,5 +1,6 @@
 import { uuid } from 'expo-modules-core';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { AppState } from 'react-native';
 import { useActiveTheme } from '../../../constants/themes';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import { useChatTimeZone } from '../../services/chatTimeZone';
@@ -12,6 +13,7 @@ import { threadListCache, withoutAttention } from '../../services/threadListCach
 import { savedLaneDecoration, threadOverviewViews } from '../../services/threadViewModels';
 import { voiceScopeHash } from '../../services/voiceTakeStore';
 
+const CHECK_EVERY = 60_000;
 const newId = () => `thread-${uuid.v4()}`;
 const leadKey = (stream: string, generation: string) => JSON.stringify([stream, generation]);
 const NO_OVERVIEWS: readonly ThreadOverview[] = [];
@@ -30,8 +32,8 @@ export function heldThreadTitle(transport: ReturnType<typeof voiceTransportSnaps
 /**
  * The open threads for every surface that lists them. `threadListCache` owns the list, its reads and what was
  * refused; a surface keeps only what is its own: whether it is in front, since when, and in which theme.
- * It asks for a read on focus, on a new connection and when the service says that thread origins changed.
- * It never polls.
+ * It asks for a read on focus, on a new connection and when the service says that threads changed. A notice can be
+ * missed, so rows on screen are also read once a minute, as the service asks for.
  */
 export function useThreadListRead({ focused, showing }: {
   focused: boolean;
@@ -40,11 +42,12 @@ export function useThreadListRead({ focused, showing }: {
 }) {
   const { palette } = useActiveTheme();
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
-  const accountScope = transport.ready && transport.credentialId && transport.serverIdentity
+  // Whose drafts and attachments these are. A lost connection or a refused sign-in changes nothing about that.
+  const draftScope = transport.credentialId && transport.serverIdentity
     ? voiceScopeHash({serverIdentity: transport.serverIdentity, credentialId: transport.credentialId}) : undefined;
+  const accountScope = transport.ready ? draftScope : undefined;
   // The last confirmed list for this account on this server paints at once, also before the connection is ready.
-  const savedScope = !transport.authNeeded && transport.credentialId && transport.serverIdentity
-    ? voiceScopeHash({serverIdentity: transport.serverIdentity, credentialId: transport.credentialId}) : undefined;
+  const savedScope = transport.authNeeded ? undefined : draftScope;
   const list = useSyncExternalStore(threadListCache.subscribe, threadListCache.snapshot, threadListCache.snapshot);
   const saved = threadListCache.peek(savedScope);
   // Also read behind another surface: it is part of the connection they share.
@@ -118,8 +121,13 @@ export function useThreadListRead({ focused, showing }: {
     if (reading) await threadListCache.read(connection, accountScope, request);
   }, [reading, connection, accountScope, readBoundary, listVersion]);
   useEffect(() => { void refresh(); }, [refresh]);
-  useEffect(() => reading ? subscribeAssistantOriginsChanged(() => threadListCache.notice(connection, accountScope, request)) : undefined,
-    [reading, connection, accountScope]);
+  useEffect(() => {
+    if (!reading) return;
+    const again = () => threadListCache.notice(connection, accountScope, request);
+    const stop = subscribeAssistantOriginsChanged(again, true);
+    const timer = showing ? setInterval(() => { if (AppState.currentState !== 'background') again(); }, CHECK_EVERY) : undefined;
+    return () => { stop(); clearInterval(timer); };
+  }, [reading, showing, connection, accountScope]);
 
   // A missed refresh behind a confirmed list is not a failure of that list.
   const listFailed = list.failed > wanted && !listCurrent;
@@ -147,6 +155,6 @@ export function useThreadListRead({ focused, showing }: {
     const ids = new Set<string>(JSON.parse(working));
     return rows.map(row => ids.has(row.id) ? { ...row, working: true } : row);
   }, [rows, working]);
-  return { transport, accountScope, authScope, viewScope, stamp, currentStamp, readBoundary, currentReadBoundary, inventory, inventoryCurrent, filingReads,
+  return { transport, accountScope, draftScope, authScope, viewScope, stamp, currentStamp, readBoundary, currentReadBoundary, inventory, inventoryCurrent, filingReads,
     savedRows, overviews, threads, filtered, listCurrent, listFailed, listInterrupted: listFailed && !list.refused, opening: listCurrent ? live.opening : null, refresh, reload, retireThread };
 }

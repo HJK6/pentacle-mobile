@@ -1,6 +1,6 @@
 import { outboxStore } from '../../services/outboxStore';
 import { VideoSendRows, videoDetails } from '../VideoSendRows';
-import { matchesVideoDestination, sendVideo, videoOffer, videoSelectionCurrent, type VideoDestination } from '../../services/operatorVideoSend';
+import { matchesVideoDestination, recordingOffer, recordingRefusal, sendVideo, videoOffer, type VideoDestination } from '../../services/operatorVideoSend';
 import { ONE_VIDEO, VIDEO_FORMAT } from '../../services/operatorVideoUpload';
 import { hasChatVideo, sameChatVideo } from 'pentacle-chat-core';
 import { openExistingThread } from '../../services/threadNavigation';
@@ -27,7 +27,7 @@ import { selectSessionDetail, decodeThreadTimelineKey, QUESTION_SKIP_TEXT, worki
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
 import { useChatTimeZone } from '../../../src/services/chatTimeZone';
 import { useComposerDraft, draftText, draftRevision, savedDraftRevision, takeTypedDraft, submitSelection, unclaimedDraft, assetLeaving, restoreDraft, submitDraft, settleDraft } from '../../../src/services/composerDrafts';
-import { consumeStagedAttachments, stagingGeneration, useStagedAttachments } from '../../../src/services/composerAttachments';
+import { consumeStagedAttachments, stagingGeneration, useMakingAttachment, useStagedAttachments } from '../../../src/services/composerAttachments';
 import { countWaitingRows, getPentacleStreamState, holdPentacleChatRows, olderReadRoomIn, requestStatusLog, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
 import { presentEarlierLocalMessages } from '../../../src/services/coldOutboxPresentation';
 import { selectSendNowVersion } from '../../../src/services/sendNowVersion';
@@ -145,7 +145,7 @@ import {
   FILE_TYPE_REFUSED, formatFileSize, isDocumentAsset, MESSAGE_MAX_BYTES, messageBytes, messageLimitRefusal, operatorDocumentsEpoch, operatorDocumentsOffered,
   pendingDocumentAttachment, THREAD_DOCUMENT_REFUSED,
 } from '../../../src/services/documentAttachments';
-import { releaseStagedDocument } from '../../../src/services/stagedDocuments';
+import { releaseRecording, releaseStagedDocument, removeRecordingFile } from '../../../src/services/stagedDocuments';
 import {
   beginStagedUpload,
   settleUploadLeg,
@@ -4449,7 +4449,7 @@ export const TranscriptRow = memo(function TranscriptRow({
               onLongPress={!short && Platform.OS === 'ios' ? undefined : copyWords}
               delayLongPress={350}
             >
-              <OwnBubble summary={!!summary} failed={item.pending === false}>{content}</OwnBubble>
+              <OwnBubble summary={!!summary} failed={isFailedAffordance || isApprovalWaitingAffordance || canceled}>{content}</OwnBubble>
             </Body>;
           };
           const words = (
@@ -6536,6 +6536,8 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
             admitted();
           }
           if (epoch === stagingGeneration()) setSelected(now => now.filter(asset => !assets.includes(asset)));
+          // The saved message has its own copy.
+          for (const asset of assets) void releaseRecording(asset, true);
         }, typeof media?.revision === 'string' ? media.revision || undefined : undefined);
       } finally { if (key) claimedRecords.delete(key); claim?.release(); }
       return;
@@ -6677,7 +6679,7 @@ export function ComposerBar({
   const mediaEpoch = useRef(0);
   useLayoutEffect(() => () => { mediaEpoch.current++; }, [mediaEnabled, mediaDraft?.target, mediaDraft?.revision, setStagedAttachments]);
   const [moreExpanded, setMoreExpanded] = useState(false);
-  const [picking, setPicking] = useState(false);
+  const [picking, beginPick] = useMakingAttachment(mediaDraft?.stagingKey ?? inputKey);
   const mediaSending = useRef(false);
   // Shared by the composer mic, the header mic and the action itself: a voice message cannot carry a document.
   const captureBlocked = stagedVideo || !mediaEnabled || !voiceDestinationId || picking || uploading ||
@@ -6787,7 +6789,7 @@ export function ComposerBar({
     const remaining = MAX_CHAT_ATTACHMENTS - stagedAttachments.length - savedCount;
     if (remaining <= 0) return onError(`You can attach up to ${MAX_CHAT_ATTACHMENTS} photos.`);
     const epoch = mediaEpoch.current, scope = stagingGeneration();
-    setPicking(true);
+    const endPick = beginPick();
     // A Files image is the picker's copy; it is released once compressed.
     let release: (() => Promise<void>) | undefined;
     // Documents only in a direct chat whose connection shows the ability now; a record, a registration or a reply is a thread.
@@ -6801,19 +6803,23 @@ export function ComposerBar({
           ? await pickImageFromFiles(documents, MESSAGE_MAX_BYTES - messageBytes(stagedAttachments)) : await pickImageFromFiles(documents);
         release = file?.release;
         picked = [file?.asset ?? null];
-      } else if (source === 'camera') picked = [await captureImageFromCamera()];
-      else {
+      } else {
         const offer = videoDestination && !stagedAttachments.length && !savedCount && !mediaDraft?.saved?.voice
           ? await videoOffer(videoDestination).catch(() => undefined) : undefined;
         if (scope !== stagingGeneration() || epoch !== mediaEpoch.current) return;
-        picked = offer ? await pickImagesFromLibrary(remaining,offer) : await pickImagesFromLibrary(remaining);
+        picked = source === 'camera' ? [offer ? await captureImageFromCamera(offer) : await captureImageFromCamera()]
+          : offer ? await pickImagesFromLibrary(remaining,offer) : await pickImagesFromLibrary(remaining);
         const asset = picked.find(item => item?.video);
         if (asset?.video) {
-          if (!offer || picked.length !== 1 || staging[2]().length) return;
-          if (!await videoSelectionCurrent(asset.video.offer,videoDestination)
-              || scope !== stagingGeneration() || epoch !== mediaEpoch.current)
-            return;
-          setStagedAttachments([asset]);
+          // Words typed, a tab left or a connection renewed meanwhile do not touch it: it goes to the draft it was made for.
+          const ours = await recordingOffer(asset.video.offer) && scope === stagingGeneration();
+          if (!ours || staging[2]().length) {
+            void releaseRecording(asset);
+            return onError(ours ? ONE_VIDEO : recordingRefusal(asset.video.offer));
+          }
+          const raw = asset.recording?.raw;
+          setStagedAttachments([raw ? {...asset, recording:{kept:false}} : asset]);
+          if (raw) void removeRecordingFile(raw);
           setMoreExpanded(false);
           return;
         }
@@ -6838,7 +6844,7 @@ export function ComposerBar({
       // Photos after compression plus documents: one message is at most 20 MiB, refused before staging.
       const tooLarge = photos.length ? messageLimitRefusal(stagedAttachments, photos) : undefined;
       if (tooLarge) onError(tooLarge);
-      if (!tooLarge && photos.length && scope === stagingGeneration() && (!record || epoch === mediaEpoch.current))
+      if (!tooLarge && photos.length && scope === stagingGeneration())
         setStagedAttachments(prev => prev.some(a => a.video) ? prev : [...prev, ...photos].slice(0, MAX_CHAT_ATTACHMENTS));
       // A document copy that is not staged is not kept.
       else await Promise.all(photos.map(releaseStagedDocument));
@@ -6847,14 +6853,14 @@ export function ComposerBar({
       onError(error instanceof ImageFileRefusedError ? error.message
         : source === 'camera' ? 'Could not open the camera.'
         : source === 'files' ? 'Could not open Files.' : 'Could not open the photo library.');
-    } finally { await release?.(); setPicking(false); }
+    } finally { await release?.(); endPick(); }
   };
 
   const removeStagedAttachment = useCallback((index: number) => {
     setStagedAttachments((prev) => {
       const removed = prev[index];
       if (inputKey && removed && assetLeaving(inputKey, removed)) return prev;
-      if (removed) void releaseStagedDocument(removed);
+      if (removed) { void releaseStagedDocument(removed); void releaseRecording(removed, true); }
       return prev.filter((_, i) => i !== index);
     });
   }, [inputKey, setStagedAttachments]);
