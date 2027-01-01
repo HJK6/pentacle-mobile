@@ -41,7 +41,17 @@ export type SavedQuestionCard = {
   readonly source: string;
   readonly title?: string;
   readonly words?: string;
-  readonly options?: readonly string[];
+  /** The choices as the card lists them. Which one a tap would send is not kept. */
+  readonly options?: readonly { readonly label: string; readonly description?: string }[];
+  /** The question is answered in words: an empty field and a notes field stand under it. */
+  readonly field?: true;
+  /** The buttons of the footer that this question has. They are drawn and do nothing. */
+  readonly later?: true;
+  readonly skip?: true;
+  /** The icon key of the lane mark in the heading. */
+  readonly lane?: string;
+  /** A typed card names its kind in the heading in place of its number. */
+  readonly kind?: { readonly kind: string; readonly subkind?: string };
   /** The body is not kept: only the title stands in its place. */
   readonly titleOnly?: true;
 };
