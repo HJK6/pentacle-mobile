@@ -171,16 +171,23 @@ function DesignEmbed({ answer, thread, goBack, answerBack, showSwitch, ...target
     <DesignAnswerBar thread={thread} reviewKey={answer.key} target={answer.target} goBack={goBack} backTapped={answerBack} {...bar} />
   ) : null;
 
+  // A review's Design also offers Comment while its answer bar shows (docs/dashboard-gallery.md § Comments on a design review).
+  // It stays when the page fails, also when iOS ends the page's process: a comment being written is not the page's.
+  const reload = () => setSource(resolve());
+  const surface = (shown: React.ReactNode) => answer ? (
+    <DesignReviewSurface reviewKey={answer.key} target={answer.target} thread={thread} enabled={!reason} pageView={pageView}
+      reloadPage={source ? undefined : reload} showSwitch={showSwitch} page={shown} answerBar={answerBar} />
+  ) : <>{shown}</>;
+
   if (!source) {
-    return <>
+    return surface(
       <View style={styles.status}>
         <Text accessibilityLiveRegion="polite" style={styles.message}>Design did not load</Text>
-        <Pressable accessibilityRole="button" onPress={() => setSource(resolve())} style={styles.retry}>
+        <Pressable accessibilityRole="button" onPress={reload} style={styles.retry}>
           <Text style={styles.retryLabel}>Try again</Text>
         </Pressable>
       </View>
-      {answerBar()}
-    </>;
+    );
   }
 
   const { origin, uri } = source;
@@ -199,7 +206,7 @@ function DesignEmbed({ answer, thread, goBack, answerBack, showSwitch, ...target
     // followed by navigationStateChange. The latter can invalidate a load but cannot certify one.
     onNavigationStateChange: navigation => updatePage(navigation.url, navigation.loading ? false : undefined),
   } : {};
-  const viewer = (
+  return surface(
     <WebView
       testID="design-webview"
       {...pageEvents}
@@ -236,11 +243,6 @@ function DesignEmbed({ answer, thread, goBack, answerBack, showSwitch, ...target
       onContentProcessDidTerminate={fail}
     />
   );
-  // A review's Design also offers Comment while its answer bar shows (docs/dashboard-gallery.md § Comments on a design review).
-  return answer ? (
-    <DesignReviewSurface reviewKey={answer.key} target={answer.target} thread={thread} enabled={!reason} pageView={pageView}
-      showSwitch={showSwitch} page={viewer} answerBar={answerBar} />
-  ) : viewer;
 }
 
 type CatalogState =

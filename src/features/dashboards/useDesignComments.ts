@@ -35,7 +35,7 @@ export function designReviewRef(entry: QuestionDeckEntry | null): DesignReviewRe
 
 // `pageView`: the screen the verified page shows; Comment opens on it. `legacyOpen`: the bar's text box is open,
 // and Comment is not offered until it closes.
-export function useDesignComments(entry: QuestionDeckEntry | null, enabled: boolean, pageView?: string, legacyOpen = false) {
+export function useDesignComments(entry: QuestionDeckEntry | null, enabled: boolean, pageView?: string, legacyOpen = false, reloadPage?: () => void) {
   const live = useMemo(() => designReviewRef(entry), [entry]);
   const key = live && enabled ? JSON.stringify([live.assetId, live.questionId, live.revisionId]) : '';
   // The ref as of this key; a new deck entry object for the same review keeps it.
@@ -70,7 +70,10 @@ export function useDesignComments(entry: QuestionDeckEntry | null, enabled: bool
       if (!mine()) return;
       // A read cut by a lost connection is not a refusal: the loaded comments stay until the reconnect re-reads.
       if (isTransportLoss(cause)) setStore(old => old?.key === key ? { ...old, synced: false } : old);
-      else { setStore(off); setReconciling(false); }
+      else {
+        setStore(off); setReconciling(false);
+        if (!(cause as { errorCode?: unknown })?.errorCode) setUnread(n => n + 1);
+      }
     }
   };
   const refresh = () => {
@@ -78,6 +81,14 @@ export function useDesignComments(entry: QuestionDeckEntry | null, enabled: bool
     latest.current = read;
     return read;
   };
+
+  // A read that got no answer, and no refusal, is tried again on its own.
+  const [unread, setUnread] = useState(0);
+  useEffect(() => {
+    if (!unread || !key || !connected) return;
+    const timer = setTimeout(() => { void refresh(); }, 3000);
+    return () => clearTimeout(timer);
+  }, [unread, key, connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Read on open and on every reconnect; the update frame from another client re-reads too.
   useEffect(() => {
@@ -138,7 +149,7 @@ export function useDesignComments(entry: QuestionDeckEntry | null, enabled: bool
   const editGone = !!editing && !(current?.comments ?? []).some(comment => comment.comment_id === editing.comment_id);
   const pinGone = !!selection && selection.key !== 'new' && selection.key !== 'whole' && !selected && (!!draft.trim() || !!editing);
   const orphan = pinGone && lastSelected.current?.key === selection!.key ? { ...lastSelected.current, comments: [] } : null;
-  const gone = stranded ? ref ? COMMENTS_FAILED : REVIEW_CLOSED : editGone ? GONE : pinGone ? PIN_DELETED : '';
+  const gone = stranded ? live ? COMMENTS_FAILED : REVIEW_CLOSED : editGone ? GONE : pinGone ? PIN_DELETED : '';
 
   // A selected group that lost its last comment on another client is let go of.
   useEffect(() => {
@@ -262,6 +273,7 @@ export function useDesignComments(entry: QuestionDeckEntry | null, enabled: bool
   };
   // Try again beside a line it can help: the same save, the same Delete, or the comments read once more.
   const retry = stranded && ref ? () => { void refresh(); }
+    : stranded && live && reloadPage ? reloadPage
     : error !== NOT_SAVED || gone ? undefined
     : draft.trim() ? () => { void save(); }
     : undeleted.current ? () => { void remove(undeleted.current!); } : undefined;
@@ -282,8 +294,8 @@ export type DesignComments = ReturnType<typeof useDesignComments>;
 // Design's wiring: the route's open review, its comments while the answer bar shows, the header's switch and
 // what the bar needs. The switch leaves the header when the mode is no longer offered or Design unmounts.
 export function useDesignCommentMode(entry: QuestionDeckEntry | null, enabled: boolean, pageView: string | undefined,
-  showSwitch: (props: DesignModeSwitchProps | null) => void, legacyOpen = false) {
-  const comments = useDesignComments(entry, enabled, pageView, legacyOpen);
+  showSwitch: (props: DesignModeSwitchProps | null) => void, legacyOpen = false, reloadPage?: () => void) {
+  const comments = useDesignComments(entry, enabled, pageView, legacyOpen, reloadPage);
   const change = useRef(comments.setMode);
   change.current = comments.setMode;
   const offered = comments.available || comments.stranded;

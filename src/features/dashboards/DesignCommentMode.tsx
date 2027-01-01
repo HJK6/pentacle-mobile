@@ -45,7 +45,7 @@ export function DesignModeSwitch({ mode, onChange }: DesignModeSwitchProps) {
 
 // A review's Design: the page in Preview, the native layer in Comment, and the answer bar told about comments.
 // Comment covers the page without unloading it, so Preview returns to the same page.
-export function DesignReviewSurface({ reviewKey, target, thread, enabled, pageView, showSwitch, page, answerBar }: {
+export function DesignReviewSurface({ reviewKey, target, thread, enabled, pageView, reloadPage, showSwitch, page, answerBar }: {
   reviewKey: string;
   target: DesignAnswerTarget;
   thread?: ThreadQuestionBinding;
@@ -53,13 +53,15 @@ export function DesignReviewSurface({ reviewKey, target, thread, enabled, pageVi
   enabled: boolean;
   // The screen of the set the verified page shows.
   pageView?: string;
+  // Set while the page did not load: Try again beside a held draft loads it once more.
+  reloadPage?: () => void;
   showSwitch: (props: DesignModeSwitchProps | null) => void;
   page: React.ReactNode;
   answerBar: (bar?: DesignBarProps) => React.ReactNode;
 }) {
   const live = useLiveDesignReview(reviewKey, target, thread);
   const [legacyOpen, setLegacyOpen] = useState(false);
-  const { comments, bar, held, hidden } = useDesignCommentMode(live, enabled, pageView, showSwitch, legacyOpen);
+  const { comments, bar, held, hidden } = useDesignCommentMode(live, enabled, pageView, showSwitch, legacyOpen, reloadPage);
   // Back, the edge swipe and any other way off the screen go through the same draft guard as the panel.
   usePreventRemove(comments.commenting && comments.holds, () => comments.refocus());
   return <>
