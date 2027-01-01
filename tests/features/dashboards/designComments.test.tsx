@@ -920,6 +920,21 @@ describe('phone review findings', () => {
     expect(screen.getByTestId('design-comment-error')).toHaveTextContent('No more pins.');
     expect(screen.queryByTestId('design-comment-retry')).toBeNull();
   });
+  it('(4) a comment being written stays readable when its review is answered on another device, until Cancel', async () => {
+    await openDesign();
+    await comment();
+    await press('design-comment-pin-pin-2');
+    type('Half a thought');
+    await act(async () => { seed([]); await flush(); });
+    expect(field().props.value).toBe('Half a thought');
+    expect(screen.getByTestId('design-comment-gone')).toHaveTextContent('Not saved. Review closed.');
+    expect(screen.queryByTestId('design-comment-retry')).toBeNull();
+    expect(screen.getByTestId('design-comment-save').props.accessibilityState.disabled).toBe(true);
+    expect(mockPreventRemove.prevent).toBe(true);
+    await press('design-comment-cancel');
+    expect(screen.queryByTestId('design-comment-mode')).toBeNull();
+    expect(mockPreventRemove.prevent).toBe(false);
+  });
   it('(4) a failed save followed by a refused re-read keeps the draft and the guard', async () => {
     await openDesign();
     await comment();

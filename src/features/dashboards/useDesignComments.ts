@@ -125,7 +125,8 @@ export function useDesignComments(entry: QuestionDeckEntry | null, enabled: bool
   // Writes need the store, a live connection and a proof read since the last reconnect.
   const writable = available && connected && !!current?.synced;
 
-  const screens = ref?.screens ?? [];
+  // A review answered on another device under a draft is gone from the deck: its screens stay while the text does.
+  const screens = (ref ?? (stranded ? refs.current?.ref : null))?.screens ?? [];
   const screen = screens[Math.min(screenIndex, Math.max(0, screens.length - 1))];
   const selected: DesignGroup | null = selection && selection.key !== 'new' ? groups.find(group => group.key === selection.key) ?? null : null;
   const pending = selection?.key === 'new' ? (selection as { anchor: DesignAnchor }).anchor : null;
