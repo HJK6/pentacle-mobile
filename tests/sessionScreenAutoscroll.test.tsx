@@ -1928,7 +1928,7 @@ describe('reading back in a long chat of a working agent', () => {
     for (let pulls = 0; pulls < 12 && loadedBack() > cardTime; pulls++) await pull(socket);
     expect(loadedBack()).toBeLessThanOrEqual(cardTime);
     expect(screen.getByText('Orchard on TV')).toBeTruthy();
-    }, 120_000);
+  }, 120_000);
 
   test('a card from before the first row of a chat is drawn once all of the chat is there', async () => {
     rows = chat(60).map((row) => ({ ...row, timestamp: new Date(Date.parse(row.timestamp) + 69 * 60_000 + 1).toISOString() }));
@@ -1944,5 +1944,17 @@ describe('reading back in a long chat of a working agent', () => {
     await pull(socket);
     expect(olderReads(socket)).toBeLessThanOrEqual(6);
     expect(drawn() - before).toBeGreaterThanOrEqual(12);
-    }, 120_000);
+  }, 120_000);
+
+  test.each(['another screen comes in front', 'the chat is closed'])('a pull reads no further page once %s', async (leaving) => {
+    const socket = await open();
+    await act(async () => { lastFlatListProps.onScrollBeginDrag({ nativeEvent: { contentOffset: { y: 1100 } } }); });
+    await act(async () => { lastFlatListProps.onScroll(geometry(1400)); });
+    await act(async () => { lastFlatListProps.onScroll(geometry(1700)); });
+    expect(olderReads(socket)).toBe(1);
+    mockIsFocused = false;
+    await act(async () => { if (leaving === 'the chat is closed') screen.unmount(); else screen.rerender(<SessionScreen />); });
+    await turn(socket);
+    expect(olderReads(socket)).toBe(1);
+  }, 120_000);
 });
