@@ -11,6 +11,8 @@ const LEVEL_FILE = 'config/pentacle-chat-core-level.json';
 const CORE = 'pentacle-chat-core/src';
 // The source, and the icon table its lane rules read. It lies beside `src`, so its name in the lists starts with `../`.
 const COMPARED = [CORE, 'pentacle-chat-core/lane_icons.json'];
+// Tests and sample data are compared only where a list names them. Most are one side's own.
+const compared = (level) => [...COMPARED, ...[...level.shared, ...level.watched].map((file) => path.posix.join(CORE, file))];
 const listName = (file) => path.posix.relative(CORE, file);
 
 function git(cwd, ...args) {
@@ -21,15 +23,15 @@ function git(cwd, ...args) {
 }
 
 // Blob id of each core source file as it would be compiled now, committed or not.
-function phoneFiles(root) {
-  const names = git(root, 'ls-files', '-z', '-co', '--exclude-standard', '--', ...COMPARED).split('\0')
+function phoneFiles(root, paths) {
+  const names = git(root, 'ls-files', '-z', '-co', '--exclude-standard', '--', ...paths).split('\0')
     .filter((name) => name && fs.existsSync(path.join(root, name)));
   const ids = git(root, 'hash-object', '--', ...names).split('\n');
   return new Map(names.map((name, index) => [listName(name), ids[index]]));
 }
 
-function webFiles(repo, commit) {
-  return new Map(git(repo, 'ls-tree', '-r', '-z', commit, '--', ...COMPARED).split('\0').filter(Boolean)
+function webFiles(repo, commit, paths) {
+  return new Map(git(repo, 'ls-tree', '-r', '-z', commit, '--', ...paths).split('\0').filter(Boolean)
     .map((entry) => [listName(entry.split('\t')[1]), entry.split(/\s/)[2]]));
 }
 
@@ -39,7 +41,7 @@ function checkCoreLevel(root = ROOT) {
   const recorded = level.web_commit;
   if (!/^[0-9a-f]{40}$/.test(recorded)) throw new Error(`[core-level] ${LEVEL_FILE}: web_commit must be a full commit id`);
   const result = { recorded_commit: recorded, web_main: null, changed_files: [], problems: [], shared: [], failed: false };
-  const phone = phoneFiles(root);
+  const phone = phoneFiles(root, compared(level));
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'core-level-'));
   const fetch = (ref) => git(repo, 'fetch', '--quiet', '--no-tags', '--filter=blob:none', 'web', ref);
   try {
@@ -61,8 +63,8 @@ function checkCoreLevel(root = ROOT) {
       result.failed = true;
       return result;
     }
-    const before = webFiles(repo, recorded);
-    const now = webFiles(repo, main);
+    const before = webFiles(repo, recorded, compared(level));
+    const now = webFiles(repo, main, compared(level));
     const short = (commit) => commit.slice(0, 8);
     result.shared = level.shared.filter((file) => !phone.has(file) || phone.get(file) !== before.get(file))
       .map((file) => `${file} is listed as shared but differs from Web ${short(recorded)}`);

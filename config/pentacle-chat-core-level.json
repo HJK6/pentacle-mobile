@@ -3,6 +3,9 @@
   "web_commit": "6993b25c2673b717721724f2dfccb5b48824d765",
   "shared": [
     "../lane_icons.json",
+    "../tests/fixtures/acceptance-cases.json",
+    "../tests/fixtures/item-check-cases.json",
+    "../tests/fixtures/item-status-cases.json",
     "services/chatVideo.ts",
     "services/dashboardLinks.ts",
     "services/laneProjects.ts",
@@ -27,6 +30,11 @@
     "types/laneViewTypes.ts"
   ],
   "watched": [
+    "../tests/laneProjects.test.ts",
+    "../tests/laneSlices.test.ts",
+    "../tests/lanesMap.test.ts",
+    "../tests/readableLanes.test.ts",
+    "../tests/support/lanesMapExhaustive.ts",
     "services/markdown.ts",
     "services/optimisticMatch.ts",
     "services/pentacleChatModel.ts",

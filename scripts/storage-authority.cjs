@@ -75,7 +75,7 @@ const CONTRACT = Object.freeze({
 const CERTIFIED_COMPONENTS = Object.freeze({
   'pentacle.config.example.ts': '48b0452847c75cb17cec3af0f5ec1810c48ac93f981cb02ac4741da2553733f6',
   'plugins/withHarnessLaunchUrl.js': '17e0d96c38e95555815f1fad8ef3ab311564b02f6a7d6a833fe31851fca75a08',
-  'scripts/check-core-level.cjs': '206857719c6986eed81543819a323ab5e27094fade2e6c7035b75846f23a9f7c',
+  'scripts/check-core-level.cjs': '1c1e10999d0cca1d8199067564874acabbda37167a06baf7178b081558a4dbc6',
   'scripts/full-gate.cjs': '1530f7959652a4cf7f8391eb989a406620b3050f3ab723eb3fe4b48f81168a49',
   'scripts/full-gate.test.cjs': '8c9c5a1ec785851986784808929c954f5a4466beb360d9da78f99e57352e6367',
   'scripts/gate-app-ready.cjs': 'afc5efd39fd8993581bf74b7e1b5ee79619c0a6d50c804105e08023d3ac90878',

@@ -149,6 +149,32 @@ describe('chat core level with the Web', () => {
     expect(publicChecks(phone).stderr).toContain(`../lane_icons.json is listed as shared but differs from Web ${short(recorded)}`);
   });
 
+  test('a test or sample file is compared where a list names it, also one the Web does not have yet', () => {
+    const { web, phone, record } = pair();
+    const [sample, rules, other] = ['tests/fixtures/cases.json', 'tests/rules.test.ts', 'tests/other.test.ts'];
+    write(web, `pentacle-chat-core/${sample}`, '{}\n');
+    for (const [name, text] of [[sample, '{}\n'], [rules, 'phone rules\n'], [other, 'phone only\n']]) write(phone, `pentacle-chat-core/${name}`, text);
+    const recorded = commit(web, {});
+    record({ web_commit: recorded, shared: ['shared.ts', `../${sample}`], watched: ['utcProse.ts', `../${rules}`] });
+    expect(releaseCoreLevel(phone).problems).toEqual([]);
+    write(phone, `pentacle-chat-core/${sample}`, '{"phone":1}\n');
+    expect(publicChecks(phone).stderr).toContain(`../${sample} is listed as shared but differs from Web ${short(recorded)}`);
+    write(phone, `pentacle-chat-core/${sample}`, '{}\n');
+    write(web, `pentacle-chat-core/${sample}`, '{"web":1}\n');
+    write(web, `pentacle-chat-core/${rules}`, 'web rules\n');
+    write(web, `pentacle-chat-core/${other}`, 'web rules\n');
+    const main = commit(web, {});
+    expect(releaseCoreLevel(phone, 'read the findings').changed_files).toEqual([`../${sample}`, `../${rules}`]);
+    expect(message(() => releaseCoreLevel(phone))).toContain(`../${sample} (shared) changed on Web main in ${short(main)}`);
+  });
+
+  test('the eight test and sample files of the lane rules are in the lists of this repository', () => {
+    const { shared, watched } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'config/pentacle-chat-core-level.json'), 'utf8')) as Level;
+    const named = [...shared, ...watched].filter((name) => name.startsWith('../tests/'));
+    expect(named).toHaveLength(8);
+    for (const name of named) expect(fs.existsSync(path.join(REPO_ROOT, 'pentacle-chat-core/src', name))).toBe(true);
+  });
+
   test('a change to a file of the Web\'s own stops nothing', () => {
     const { web, phone } = pair();
     const main = commit(web, { 'web.ts': 'web feature\n' });

@@ -207,6 +207,10 @@ levelled with and puts every source file of both copies, and the icon table
 - `watched`: its own form on the phone, but a Web repair there can matter.
 - `own`: a separate feature, never compared.
 
+Every source file is in one list. Tests and sample data are compared only if a
+list names them: those of the lane rules are. A watched file that only the phone
+has stops a release as soon as the Web gets one of that name.
+
 `scripts/check-core-level.cjs` compares with the public Web repository:
 
 1. Every `shared` file equals the Web file at the recorded commit. This fails
