@@ -16,6 +16,13 @@ Dragging toward older messages within half a screen of the oldest edge
 requests one page. A fling continues the same gesture. A new drag can
 request another page. Loading uses the same cursor and access checks as
 the Load earlier button. The list keeps the current reading anchor.
+A page is 48 rows, and in a working agent's chat few of them are messages.
+One pull therefore reads on, page after page, until 12 more messages are
+drawn, a page comes short or six pages were read.
+An answered question card stands at the time of its answer. While older rows
+can still be shown or loaded, a card from before the oldest row in the list
+is not drawn: above that row it would look like the start of the chat. It
+comes with the rows of its time, or when all of the chat is there.
 An arrival, resize or return to a saved position alone cannot start paging.
 
 Chat shows Load earlier only for confirmed older rows. The phone can have
@@ -656,10 +663,11 @@ it started on. If the message is still not loaded the chat stays where it is and
 takes the not-found path. A reconnect does not restart the walk; opening the
 link again does.
 
-The service answers at most six older reads per stream and connection a minute.
-An answer marked `history_limited`, or an empty one once the phone's own count
-reached that limit, is a pause: the cursor and the older-history mark stay, the
-walk stops and a later pull may continue. A linked-message walk's own further
+A service can answer at most six older reads per stream and connection a minute.
+An answer marked `history_limited` is a pause: the cursor and the older-history
+mark stay, the walk stops and a later pull may continue. An empty answer to the
+reader's own paging without that mark is the start of the chat, however many
+reads the phone has sent. A linked-message walk's own further
 pages (pages 2 and 3) wait for room under the phone's own count of older reads
 on that connection. A blur ends that wait: the walk pauses and goes on within
 its three pages when the same chat comes back on the same connection. Leaving the
