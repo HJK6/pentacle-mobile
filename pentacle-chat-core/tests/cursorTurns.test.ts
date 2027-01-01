@@ -85,6 +85,18 @@ test('the turn time shows with tool actions off when the phone asks for it', () 
   assert.deepEqual(rows(transcript, { ...phone, showToolActions: true }), rows(transcript, { showToolActions: true }));
 });
 
+test('the turn time of a Claude turn without a message count shows too', () => {
+  const claude = { source: 'claude-jsonl', transport: 'claude-jsonl', subtype: 'turn-summary', duration_ms: 65000 };
+  const turns = [
+    event(1, 'ASSIST_TEXT', 'answer'),
+    event(2, 'SYSTEM', 'Worked for 1m 5s · 3 msgs', { ...claude, message_count: 3 }),
+    event(3, 'SYSTEM', 'Worked for 1m 5s', { ...claude, message_count: 0 }),
+    event(4, 'ASSIST', '────── Worked for 72s ──────'),
+  ];
+  assert.deepEqual(rows(turns, { showToolActions: false, includeTurnTimes: true }),
+    ['answer', 'Worked for 1m 5s · 3 msgs', 'Worked for 1m 5s']);
+});
+
 for (const subtype of ENDS) {
   const turn = [
     event(1, 'USER', 'ask'),

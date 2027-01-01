@@ -1,16 +1,17 @@
 # pentacle-chat-core
 
-The shared, **platform-neutral** chat-stream event core for Pentacle. It is the
-single source of truth for how chat-stream frames are interpreted, folded into
-state, and projected into a render-ready view model — consumed verbatim by both
-**pentacle-mobile** (React Native / Metro) and **pentacle desktop**
-(Electron / esbuild). One implementation drives both surfaces, so display rules,
-the optimistic-send state machine, dedup, and selectors cannot drift between
-platforms.
+The **platform-neutral** chat-stream event core of Pentacle Mobile: how
+chat-stream frames are interpreted, folded into state, and projected into a
+render-ready view model.
+
+This folder is the phone's own copy, committed in this repository. The Web app
+(`HJK6/pentacle-web`) keeps its own copy, and the two differ in places. A change on
+one side reaches the other only when somebody takes it over; see
+[Levelling with the Web](#levelling-with-the-web).
 
 The package contains **zero** React Native, Expo, Electron, or DOM imports. It
-is consumed as TypeScript source via a `file:` dependency that points at a git
-submodule checkout (see [Consumption](#consumption)).
+is consumed as TypeScript source via a `file:` dependency on this folder (see
+[Consumption](#consumption)).
 
 ## What it owns
 
@@ -168,32 +169,15 @@ its own sink with `setTelemetrySink`, or layers an additional listener with
 harness captures lifecycle + display-rule telemetry without changing production
 behavior.
 
-## Platform-neutrality guarantee + drift guard
+## Platform neutrality
 
-The package must never import a platform module or touch a DOM/RN global. This
-is enforced from the **desktop** repo by the drift guard
-(`pentacle/test/chat_core_drift_guard.test.js`, run via `npm run
-test:drift-guard`). It asserts two things:
-
-1. **No platform imports** in the package — no `expo*`, `react`, `react-native`,
-   or `react-dom`, and no banned DOM globals (`document`, `window`, `navigator`,
-   `localStorage`, `HTMLElement`).
-2. **No reimplementation outside the package** — the canonical symbols
-   (`interpretPentacleEvent`, `coalesceInterpretedEvents`,
-   `optimisticMatchesServerUser`, `applyPentacleEvent`, `selectSessionDetail`)
-   must not be *defined* anywhere under the desktop `renderer/` or `main/` trees
-   (the allowlist is empty). Imports and delegating calls are fine; a second
-   definition is a drift failure.
-
-A display-rule parity test (`npm run test:parity` in the desktop repo) asserts
-the interpreter's display rules match the expected mapping.
+The package must never import a platform module (`expo*`, `react`,
+`react-native`, `react-dom`) or touch a DOM or React Native global.
 
 ## Consumption
 
-Both consumers depend on the package by **bare specifier** and resolve it from a
-`file:`-linked submodule checkout. The package ships **TypeScript source** (no
-build step — `package.json` `main`/`types` point at `src/index.ts`); each
-consumer's bundler compiles it.
+The app depends on the package by bare specifier. It ships TypeScript source
+(no build step: `package.json` `main`/`types` point at `src/index.ts`).
 
 ```ts
 import {
@@ -203,62 +187,47 @@ import {
 } from 'pentacle-chat-core';
 ```
 
-### pentacle-mobile (React Native / Metro)
-
-- `package.json`: `"pentacle-chat-core": "file:./pentacle-chat-core"`.
-- `metro.config.js` adds the submodule to `watchFolders` and maps the bare
-  specifier to the submodule root so Metro compiles the TS source.
-- Jest maps `^pentacle-chat-core$` → `pentacle-chat-core/src/index.ts` and
+- `package.json`: `"pentacle-chat-core": "file:./pentacle-chat-core"`. Metro
+  resolves it through its normal package resolver.
+- Jest maps `^pentacle-chat-core$` to `pentacle-chat-core/src/index.ts` and
   un-ignores the package in `transformIgnorePatterns`.
-- Seams wired at `app/_layout.tsx` (`setHostConfigProvider` from
-  `src/config/local`) and `test/setup.ts` (same provider, lazy-required).
+- The host-config seam is wired at `app/_layout.tsx` and `test/setup.ts`.
 
-### pentacle desktop (Electron / esbuild)
+After a committed change here, record the folder's new tree in
+`config/pentacle-chat-core-pin.json` (`git rev-parse HEAD:pentacle-chat-core`);
+`scripts/check-provision-pin.cjs` checks it.
 
-- `package.json`: `"pentacle-chat-core": "file:./pentacle-chat-core"`.
-- The renderer entry `renderer/src/chat_core_entry.ts` imports the package and
-  esbuild bundles it (resolving the bare specifier + compiling the package TS)
-  into `renderer/dist/chat_core.bundle.js` via the `build:renderer` script (run
-  at `prestart` and in `scripts/build-mac.js` before packaging).
-- The host-config seam is installed in the renderer; the telemetry sink is left
-  at its default in production and only teed by the dev/CI harness.
+## Levelling with the Web
 
-See the desktop architecture doc (`pentacle/docs/desktop_chat_ui_shared_core.md`)
-for the full desktop wiring, and `pentacle/docs/chat_protocol.md` for the
-daemon wire contract that produces these frames.
+`config/pentacle-chat-core-level.json` records the Web commit the phone was last
+levelled with and puts every source file of both copies, and the icon table
+`lane_icons.json`, in exactly one list:
 
-## Git submodule + updating the pin
+- `shared`: the same bytes on both sides.
+- `watched`: its own form on the phone, but a Web repair there can matter.
+- `own`: a separate feature, never compared.
 
-This repo (`github.com/HJK6/pentacle-chat-core`, branch `main`) is consumed as a
-git **submodule** inside both `pentacle` (desktop) and `pentacle-mobile`. The
-superproject records a commit **pin**, not a branch. To roll a change:
+Every source file is in one list. Tests and sample data are compared only if a
+list names them: those of the lane rules are. A watched file that only the phone
+has stops a release as soon as the Web gets one of that name.
 
-1. Land the change here and push `main`:
-   ```sh
-   cd pentacle-chat-core
-   git checkout main && git pull
-   # …edit…
-   git commit -am "…" && git push origin main
-   ```
-2. In each superproject, advance the submodule and commit the new pin:
-   ```sh
-   cd <superproject>/pentacle-chat-core
-   git fetch && git checkout <new-sha>     # or: git pull origin main
-   cd ..
-   git add pentacle-chat-core               # stages the submodule pointer
-   git commit -m "chore: bump pentacle-chat-core pin to <new-sha>"
-   ```
-3. Rebuild: mobile re-bundles through Metro automatically; desktop must
-   re-run `npm run build:renderer` (or `prestart`) to refresh
-   `renderer/dist/chat_core.bundle.js`.
+`scripts/check-core-level.cjs` compares with the public Web repository:
 
-`git submodule status` in either superproject shows the currently pinned SHA.
+1. Every `shared` file equals the Web file at the recorded commit. This fails
+   the public checks.
+2. No `shared` or `watched` file has changed on Web main since that commit, and
+   every file is in exactly one list. The public checks only print this. A
+   release (`prod-build.cjs install-release-config`, `run-ios-release`,
+   `run-ios-device`) stops, unless `--core-level-reason "text"` says why it may
+   go on. An unreachable Web counts too.
+
+To level, take the Web change over or decide against it, then move
+`web_commit`. A file that has become equal moves to `shared`.
 
 ## Markdown rendering (`parseMarkdown` / `parseInline`)
 
-`src/services/markdown.ts` is the **single source of truth** for how chat
-assistant prose is interpreted as markdown, shared by the desktop renderer
-(HTML strings) and the mobile renderer (React-Native `<Text>`). The parser is
+`src/services/markdown.ts` decides how chat assistant prose is interpreted as
+markdown (the Web copy has its own form). The parser is
 platform-agnostic — it emits an `MdBlock[]` / `MdInline[]` token tree and never
 touches the DOM or RN, so it stays drift-guard clean.
 
@@ -279,8 +248,7 @@ target may hold balanced parentheses, escaped characters (`\ `, `\(`, `\)`), or
 stand in angle brackets with spaces; spaces reach the renderer as `%20`.
 Blockquotes, nested lists, images, and HTML passthrough are intentionally
 unsupported (rendered literally). A future swap to a full CommonMark library
-would replace this file behind the same `parseMarkdown` boundary. Tests live
-desktop-side: `npm run test:markdown`.
+would replace this file behind the same `parseMarkdown` boundary.
 
 ## Daemon child contracts
 

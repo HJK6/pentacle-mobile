@@ -34,6 +34,8 @@ jobs:
       - run: git fetch origin main
       - name: Validate vendored chat core pin
         run: node scripts/check-provision-pin.cjs
+      - name: Chat core level with the Web
+        run: node scripts/check-core-level.cjs
       - name: Public content boundary
         run: scripts/check-public-boundary.sh origin/main
       - name: Private-terms pre-push check (synthetic dictionaries)

@@ -12,6 +12,7 @@ const EXPECTED_PINS = {
   // Independently derived from public caller edges and file bytes; never import the authority table.
   'pentacle.config.example.ts': '48b0452847c75cb17cec3af0f5ec1810c48ac93f981cb02ac4741da2553733f6',
   'plugins/withHarnessLaunchUrl.js': '17e0d96c38e95555815f1fad8ef3ab311564b02f6a7d6a833fe31851fca75a08',
+  'scripts/check-core-level.cjs': '1c1e10999d0cca1d8199067564874acabbda37167a06baf7178b081558a4dbc6',
   'scripts/full-gate.cjs': '1530f7959652a4cf7f8391eb989a406620b3050f3ab723eb3fe4b48f81168a49',
   'scripts/full-gate.test.cjs': '8c9c5a1ec785851986784808929c954f5a4466beb360d9da78f99e57352e6367',
   'scripts/gate-app-ready.cjs': 'afc5efd39fd8993581bf74b7e1b5ee79619c0a6d50c804105e08023d3ac90878',
@@ -22,7 +23,7 @@ const EXPECTED_PINS = {
   'scripts/gate-host-health.cjs': '2d5df45d82606c26a67b8330c5c49018336041a4428459c42c5f67862a1837b0',
   'scripts/gate-process-cpu.py': '6028f1ee162a0b881fe046caa5c06960aa23384807772b7f5b7c1f89d658d1cf',
   'scripts/owned-process.cjs': '9f0a45f47395af5b6de954e9b787f339b3067be6a5ebffd634075a03690818db',
-  'scripts/prod-build.cjs': 'a035e9a41756213de9b284191f713bfd99db4841ac7f616c6da665f0e002464f',
+  'scripts/prod-build.cjs': '9ecd44aa68b0b233ce2fd40a2577677f4ddc6e9b0087982acbca8301b76f910d',
   'scripts/report-viewer-sim-e2e.cjs': '39173856affcd35fcadb20ac10d240456506cd11c732e88970f5f2b43efc5fdd',
   'scripts/report-viewer-sim-e2e.test.cjs': '1a64cd821062084bdc8519fe29160191de3785a440e7fed410c9a5414e05871b',
   'scripts/reset-simulator-app.cjs': '9b41a6acaba3fe27f319a89f4d7824a4e221c764efd657fa77e33bcb089284f5',

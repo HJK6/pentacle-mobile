@@ -135,7 +135,7 @@ release. A helper result with `release_gate.manifest_present: false` fails an op
 
 **Settings source.** The production settings are the retained file named by the manifest,
 never a `pentacle.config.local.ts` found in a checkout. `node scripts/prod-build.cjs
-install-release-config` copies it into the build tree and prints only its sha256. Adopting a
+install-release-config` copies it into the build tree and prints its sha256 and the result of the core level check, never a value of the settings. Adopting a
 changed settings file means recording its new sha256 in the manifest, recording the key-name
 diff (names only) in the release record, and naming the person or role that approved it.
 
@@ -172,6 +172,8 @@ xcodebuild -workspace ios/Pentacle.xcworkspace -scheme Pentacle -configuration R
   -destination 'generic/platform=iOS Simulator' build   # the proof app, same commit and settings
 node scripts/prod-build.cjs verify-endpoint <App>.app
 ```
+
+`install-release-config` writes nothing while the Web's chat core has moved past the phone's recorded level (`scripts/check-core-level.cjs`); `--core-level-reason "text"` goes on and prints the reason.
 
 **First-screen proof.** Write the record header from the simulator app; its `source_sha` and
 `config_sha256` come from the stamp and are never typed:

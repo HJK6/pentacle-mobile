@@ -25,7 +25,11 @@ type ProductionRunOptions = {
   exportDir?: string;
   readConfig?: () => { backend?: { wsUrl?: string } };
   runCommand?: (argv: string[], options: Record<string, unknown>) => number;
+  checkCoreLevel?: () => undefined;
 };
+
+// The chat core level check reads the Web repository; coreLevelCheck.test.ts covers it.
+const NO_CORE_LEVEL_CHECK = () => undefined;
 
 // No release manifest: these cases cover the guardrails that apply on every host.
 const NO_RELEASE_HOME = path.join(os.tmpdir(), `no-release-manifest-${process.pid}`, 'mobile-release');
@@ -208,6 +212,7 @@ describe('production build guardrails', () => {
       expect(
         prodBuild.runIosDevice({
           releaseHome: NO_RELEASE_HOME,
+          checkCoreLevel: NO_CORE_LEVEL_CHECK,
           env: {},
           exportDir: tmp,
           readConfig: () => ({ backend: { wsUrl: endpoint }, hosts: { fixture: { sigil: 'mage', privateMarker: configOnlyCanary } } }),
@@ -254,6 +259,7 @@ describe('production build guardrails', () => {
       expect(() =>
         prodBuild.runIosDevice({
           releaseHome: NO_RELEASE_HOME,
+          checkCoreLevel: NO_CORE_LEVEL_CHECK,
           env: {},
           exportDir: tmp,
           readConfig: () => ({ backend: { wsUrl: sourceEndpoint }, hosts: { fixture: { sigil: 'mage' } } }),
@@ -286,6 +292,7 @@ describe('production build guardrails', () => {
         expect(
           prodBuild[runner]({
             releaseHome: NO_RELEASE_HOME,
+            checkCoreLevel: NO_CORE_LEVEL_CHECK,
             env: {},
             exportDir: tmp,
             readConfig: () => ({ backend: { wsUrl: endpoint }, hosts: { fixture: { sigil: 'mage' } } }),

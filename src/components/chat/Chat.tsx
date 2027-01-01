@@ -2887,14 +2887,16 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
 
   // FEAT-LOAD-RECONNECTING-HINT: arm the long-load timer whenever the loading
   // state is up; a load that outlives it surfaces the "Reconnecting…" hint.
+  // So does a first start that has no session yet.
+  const loadingShown = detailIsHydrating || !session;
   useEffect(() => {
-    if (!detailIsHydrating || !isFocused) {
+    if (!loadingShown || !isFocused) {
       setLoadingRunningLong(false);
       return;
     }
     const timer = setTimeout(() => setLoadingRunningLong(true), 6000);
     return () => clearTimeout(timer);
-  }, [detailIsHydrating, isFocused, streamId]);
+  }, [loadingShown, isFocused, streamId]);
 
   useEffect(() => {
     setQuestionSubmitting(false);
@@ -3535,13 +3537,17 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   }
 
   if (!session) {
+    // An embedded chat stays where it is and waits.
+    const leaving = !embedded && hasHydrated && !connecting;
     return (
       <View style={[styles.center, styles.container]}>
         <Starfield />
-        {hasHydrated && !connecting ? <ActivityIndicator color={P.accent} /> : <Spinner size={34} color={P.accent} />}
+        {leaving ? <ActivityIndicator color={P.accent} /> : <Spinner size={34} color={P.accent} />}
         <Text {...NON_SELECTABLE_TEXT} style={styles.centerText}>
-          {hasHydrated && !connecting ? 'Returning to chats...' : 'LOADING CHAT…'}
+          {leaving ? 'Returning to chats...' : 'LOADING CHAT…'}
         </Text>
+        {!leaving && loadingRunningLong && !connectionSlice.connected
+          ? <Text {...NON_SELECTABLE_TEXT} style={styles.centerText} testID="transcript-reconnecting-hint">Reconnecting…</Text> : null}
       </View>
     );
   }
@@ -4724,8 +4730,11 @@ export function OwnBubble({ children, failed = false, summary = false }: { child
   </Bevel>;
 }
 
-export function SavedOwnRow({ children }: { children: React.ReactNode }) {
-  return <View style={styles.userRow} testID="own-bubble"><OwnBubble>{children}</OwnBubble></View>;
+/** The person's own saved message. `summaryId` names the row when it shows the short points of a long message. */
+export function SavedOwnRow({ children, summaryId }: { children: React.ReactNode; summaryId?: string }) {
+  return <View style={styles.userRow} testID="own-bubble">{summaryId
+    ? <SummarizedMessage rowId={summaryId} summaryBubble={<OwnBubble summary>{children}</OwnBubble>} wordsBubble={null} />
+    : <OwnBubble>{children}</OwnBubble>}</View>;
 }
 
 /** The clock over a row whose minute differs from the row before, in the live chat and in the saved one. */
@@ -8203,7 +8212,9 @@ function formatElapsedSeconds(totalSeconds: number) {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
-const transcriptSpacing = { paddingHorizontal: SCREEN_PAD, paddingTop: 14, gap: 16 };
+/** The text field without a word in it, with its edge and the room around it. */
+export const EMPTY_COMPOSER_HEIGHT = 10 + 9 + 28 + 36 + 2 + COMPOSER_CLOSED_BOTTOM_INSET;
+export const transcriptSpacing = { paddingHorizontal: SCREEN_PAD, paddingTop: 14, gap: 16 };
 const styles = themedStyles(() => ({
   nexusStatusAgents: { gap: 10, marginTop: 6 },
   nexusStatusHeading: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10, letterSpacing: 1.4 },

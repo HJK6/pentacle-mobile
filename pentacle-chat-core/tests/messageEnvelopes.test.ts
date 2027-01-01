@@ -68,6 +68,21 @@ test('valid registry tag is the policy authority over retained daemon raw metada
   assert.equal(interpreted.hidden, false);
 });
 
+test('an answer with line breaks is shown whole', () => {
+  const answer = 'First line\n  Second line';
+  for (const choice of ['', 'choice=True\n']) {
+    const interpreted = interpretPentacleEvent(event({
+      text: `[pentacle-notice:notification-answer-n1]\n[notification.answer]\nnotification_id=notification-n1\nanswer_json=${JSON.stringify(answer)}\n${choice}by=operator`,
+      message_envelope: {
+        kind: 'notification_answer', id: 'notification-answer-n1', schema_version: 1, notification_id: 'notification-n1',
+        answer, ...(choice ? { choice: 'True' } : {}), by: 'operator',
+      } as any,
+    }));
+    assert.equal(interpreted.text, `Operator answered: ${answer}`);
+    assert.equal(interpreted.notificationId, 'notification-n1');
+  }
+});
+
 test('tagged child-session close renders as the existing daemon activity row', () => {
   const item = fixture.cases.find((candidate: any) => candidate.key === 'child-session-closed');
   const interpreted = interpretPentacleEvent(event({

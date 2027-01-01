@@ -142,6 +142,8 @@ function captureThrow(fn: () => unknown): string {
 }
 
 const INTENT = { PENTACLE_RELEASE_BUILD: '1' };
+// The chat core level check reads the Web repository; coreLevelCheck.test.ts covers it.
+const NO_CORE_LEVEL_CHECK = () => undefined;
 
 // In-process cases read the fixture settings directly; the real loader runs in the CLI and Expo cases.
 function fixtureReadConfig(projectRoot: string): unknown {
@@ -330,6 +332,7 @@ describe('release subcommands on a manifest host', () => {
     const tree = buildTree(PRODUCTION_SETTINGS);
     expect(prodBuild.runIosRelease({
       env: INTENT, cwd: tree, releaseHome: releaseHome(), exportDir,
+      checkCoreLevel: NO_CORE_LEVEL_CHECK,
       readConfig: () => settingsObject(),
       runCommand: exportingRunner(exportDir, calls),
     })).toBe(0);
@@ -351,6 +354,7 @@ describe('release subcommands on a manifest host', () => {
     const calls: string[][] = [];
     expect(prodBuild.runIosDevice({
       env: {}, cwd: buildTree(STALE_SETTINGS), releaseHome: noManifestHome(), exportDir,
+      checkCoreLevel: NO_CORE_LEVEL_CHECK,
       readConfig: () => settingsObject(),
       runCommand: exportingRunner(exportDir, calls),
     })).toBe(0);
@@ -397,6 +401,19 @@ describe('release settings CLI routes', () => {
     return dir;
   }
 
+  // A made-up Web repository level with the tree stands in for the public one.
+  function levelledTree(settings: string): string {
+    const core = { 'pentacle-chat-core/src/index.ts': 'core\n' };
+    const web = buildTree(settings, core);
+    git(web, ['branch', '-M', 'main']);
+    return buildTree(settings, {
+      ...core,
+      'config/pentacle-chat-core-level.json': JSON.stringify({
+        web_repository: web, web_commit: git(web, ['rev-parse', 'HEAD']).trim(), shared: ['index.ts'], watched: [], own: [],
+      }),
+    });
+  }
+
   const routes: Array<[string, () => string[]]> = [
     ['verify-endpoint', () => ['verify-endpoint', artifact()]],
     ['guard-host-sigils', () => ['guard-host-sigils']],
@@ -426,8 +443,8 @@ describe('release settings CLI routes', () => {
     expect(result.status).toBe(0);
   });
 
-  test('install-release-config copies the retained file into the build tree and prints only its hash', () => {
-    const tree = buildTree(STALE_SETTINGS);
+  test('install-release-config copies the retained file into the build tree and prints its hash, but none of its values', () => {
+    const tree = levelledTree(STALE_SETTINGS);
     const result = cli(tree, hostHome(), ['install-release-config']);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain(sha256(PRODUCTION_SETTINGS));

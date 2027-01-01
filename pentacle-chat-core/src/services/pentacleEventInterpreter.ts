@@ -555,14 +555,9 @@ function interpretTaggedMessageEnvelope(
     case 'notification_answer': {
       const choice = typeof envelope.choice === 'boolean' ? (envelope.choice ? 'Yes' : 'No') : '';
       const display: AgentQuestionAnswerDisplay = {
-        answer: messageEnvelopeField(text, 'answer') ||
-          messageEnvelopeField(text, 'text') ||
-          messageEnvelopeField(text, 'custom_text') ||
-          messageEnvelopeField(text, 'choice') ||
-          stringValue(envelope.answer) ||
-          stringValue(envelope.text) ||
-          stringValue(envelope.custom_text) ||
-          choice,
+        answer: ['answer', 'text', 'custom_text', 'choice']
+          .map((key) => typeof envelope[key] === 'string' ? envelope[key] as string : messageEnvelopeField(text, key))
+          .find((value) => value.length > 0) || choice,
         notificationId: stringValue(envelope.notification_id) || messageEnvelopeField(text, 'notification_id'),
       };
       const answerRow = interpreted(event, 'agent-question-answer', 'activity:question', 'system', 'Question', formatNotificationAnswer(display), false, 'Daemon message-envelope tag selects the compact notification-answer row.');
@@ -1082,9 +1077,12 @@ function interpretStructuredEvent(
     return interpreted(event, 'transient-noise', 'hidden:noise', 'system', '', trimmed, true, 'Daemon notifications belong outside conversation.');
   }
 
-  // Cursor gives no message count, so its turn time alone reads like a terminal divider.
-  const isCursorTurnTime = raw.transport === 'cursor-stream-json' && raw.subtype === 'turn-summary';
-  if (trimmed && kind !== 'TOOL_RESULT' && !isCursorTurnTime && isTerminalFurnitureText(trimmed, kind)) {
+  // Without a message count the summary text looks like a terminal divider.
+  if (kind === 'SYSTEM' && raw.subtype === 'turn-summary') {
+    return interpreted(event, 'turn-summary', 'activity:turn-summary', 'system', 'Summary', trimmed, false, 'Structured turn summary divider.');
+  }
+
+  if (trimmed && kind !== 'TOOL_RESULT' && isTerminalFurnitureText(trimmed, kind)) {
     return interpreted(event, 'transient-noise', 'hidden:noise', 'system', '', trimmed, true, 'Structured terminal UI furniture is not durable conversation.');
   }
 
@@ -1138,9 +1136,6 @@ function interpretStructuredEvent(
 
   if (kind === 'SYSTEM') {
     const subtype = String(raw.subtype || '');
-    if (subtype === 'turn-summary') {
-      return interpreted(event, 'turn-summary', 'activity:turn-summary', 'system', 'Summary', trimmed, false, 'Structured Claude turn summary divider.');
-    }
     if (subtype === 'synthetic-user') {
       // Task notifications, system reminders, piped command output from the
       // Claude Code session — render as a low-key system row, not a user

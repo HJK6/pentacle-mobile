@@ -1376,6 +1376,16 @@ function safeSummaryPreviewVersion(summary: PentacleSessionSummary) {
   return `${summary.last_event_at || '0'}-${(hash >>> 0).toString(36)}`;
 }
 
+// The service's staged first instruction to a new lead. A row of the chat says so itself (private_thread_start), but the
+// session summary repeats only its text, so here the exact machine wording decides.
+const STAGED_START = /^(?:\[[^\]\n]*\]\s*)*Read \/[^\n]*\/pentacle-initial-prompt-[0-9a-f]{64}\.txt and follow the complete prompt exactly\.$/;
+
+/** The latest text of a session as every view may show it: a row after the chat, the first paint and the list. */
+function shownSummaryText(session: PentacleSessionSummary, answerText?: string) {
+  const text = answerText ?? session.last_text ?? '';
+  return STAGED_START.test(text.trim()) ? '' : text;
+}
+
 /**
  * The shell calls this before transcript selection. Its parser and rejection
  * checks mirror the transcript fallback so first paint cannot leak a working,
@@ -1389,7 +1399,7 @@ export function selectSafeSessionSummaryPreview(
   if (!session) return null;
 
   const fallbackSegments = splitProvenancedNotificationAnswerSummaryText(session);
-  const summary = fallbackSegments?.answerText ?? session.last_text ?? '';
+  const summary = shownSummaryText(session, fallbackSegments?.answerText);
   const fallbackText = summary.includes('```') ? summary : normalizedEventText(summary);
   // The summary's kind can be the structured ASSIST_TEXT, but this synthetic
   // event carries no structured source, so the interpreter would label the
@@ -1976,7 +1986,7 @@ function buildSessionTranscriptRows(
   const remainingInWindow = Math.max(0, dedupedEvents.length - visibleEvents.length);
   const remainingCount = remainingInWindow;
   const fallbackSegments = splitProvenancedNotificationAnswerSummaryText(session);
-  const fallbackText = fallbackSegments?.answerText ?? session.last_text ?? '';
+  const fallbackText = shownSummaryText(session, fallbackSegments?.answerText);
   const fallbackKind = session.last_kind || 'ASSIST';
   const fallbackEvent = {
     daemon_seq: -1,

@@ -283,7 +283,7 @@ describe('rendered rows', () => {
     const platform = jest.replaceProperty(Platform, 'OS', os);
     const open = jest.spyOn(require('react-native').Linking, 'openURL').mockResolvedValue(undefined);
     // The thread is not finished. That question has its own tests.
-    jest.spyOn(finishedThreads, 'openUnlessFinished').mockImplementation((_id, go) => go());
+    const asked = jest.spyOn(finishedThreads, 'openUnlessFinished').mockImplementation((_id, go) => go());
     try {
       const view = render(<TranscriptRow item={item(`Planner [Open thread](${threadLink})`)} chrome={chrome} />);
       if (os === 'ios') {
@@ -301,6 +301,7 @@ describe('rendered rows', () => {
       expect(open).not.toHaveBeenCalled();
     } finally {
       platform.restore();
+      asked.mockRestore();
       open.mockRestore();
     }
   });

@@ -7,7 +7,7 @@ import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { SessionScreen, hostChrome, type SessionScreenProps } from '../pentacle/session/[streamId]';
 import { decodeAssistantHomeHistory, type ThreadTimelineKey, type ThreadTimelinePage } from 'pentacle-chat-core';
-import { selectAssistantIdentity, ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
+import { useAssistantIdentity, ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
 import AssistantHeader from '../../src/components/assistant/AssistantHeader';
 import { SavedCover } from '../../src/components/threads/SavedChat';
 import { LatestThreads } from '../../src/components/assistant/LatestThreads';
@@ -33,10 +33,11 @@ function AssistantScreen() {
   const assistantSession = state.sessions.find((session) => session.stream_id === ASSISTANT_STREAM_ID);
   const sharedHistory = assistantSession?.capabilities?.shared_home_history_v1 === true;
   useEffect(() => { if (!sharedHistory) setEarlier(null); }, [sharedHistory]);
+  const identity = useAssistantIdentity();
   const header = {
-    identity: selectAssistantIdentity(state),
+    identity,
     pending: selectPendingQuestionCount(state),
-    lanes: selectOpenLaneCount(state), blocked: selectWorkLaneCounts(state).blocked,
+    lanes: state.workLanes ? selectOpenLaneCount(state) : undefined, blocked: selectWorkLaneCounts(state).blocked,
     working: assistantSession?.working === true,
   };
   useEffect(() => {

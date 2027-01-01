@@ -156,6 +156,7 @@ beforeEach(() => {
     notifications: [],
     workingStates: {},
     workingByStream: {},
+    workLanes: { lanes: [], truncated: false, generated_at: '', counts: { open: 0, active: 0, paused: 0, blocked: 0 } },
   };
   (usePentacleToken as jest.Mock).mockReturnValue({ isReady: true, token: 'test' });
   (usePentacleStreamActions as jest.Mock).mockReturnValue(mockActions);

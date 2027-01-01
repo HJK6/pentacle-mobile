@@ -311,6 +311,13 @@ afterEach(() => {
   jest.clearAllTimers();
 });
 
+test('a block stands below the newest message even when it is empty, and the saved chat keeps its room', async () => {
+  await mountAtBottom([event(1, 'row 1', 'USER'), event(2, 'row 2', 'ASSIST')]);
+  const { transcriptSpacing } = require('../src/components/chat/Chat') as typeof import('../src/components/chat/Chat');
+  expect(lastFlatListProps.ListHeaderComponent).toBeTruthy();
+  expect(StyleSheet.flatten(lastFlatListProps.contentContainerStyle)).toMatchObject(transcriptSpacing);
+});
+
 test('older pages keep their reading anchor and only expose a reachable paging button', async () => {
   await mountAtBottom(Array.from({ length: 80 }, (_, i) => event(i + 1, `row ${i + 1}`, i % 2 ? 'USER' : 'ASSIST')));
   const page = () => screen.queryByLabelText(/^Load (?:[0-9]+ )?earlier messages$/);

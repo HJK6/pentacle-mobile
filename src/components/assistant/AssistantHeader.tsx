@@ -11,7 +11,7 @@ import { spokenAssistantName, type AssistantIdentity } from '../../services/assi
 import StatusTag from '../StatusTag';
 
 type Props = {
-  identity: AssistantIdentity; pending: number; lanes: number; blocked?: number; working: boolean;
+  identity: AssistantIdentity; pending: number; /** Not known before the service has told it. */ lanes: number | undefined; blocked?: number; working: boolean;
   onStatus(): void; onQuestions(): void;
 };
 
@@ -27,9 +27,10 @@ function QuestionsButton({ count, onPress }: { count: number; onPress(): void })
 }
 
 export default function AssistantHeader({ identity, pending, lanes, blocked = 0, working, onStatus, onQuestions }: Props) {
+  const counted = lanes === undefined ? 'open lanes' : `${lanes} open lanes${blocked > 0 ? `, ${blocked} blocked` : ''}`;
   return <View testID="assistant-header" style={styles.header}>
     <View style={styles.identity}>
-      <Pressable accessibilityRole="button" accessibilityLabel={`${spokenAssistantName(identity.name)} status, ${lanes} open lanes${blocked > 0 ? `, ${blocked} blocked` : ''}`}
+      <Pressable accessibilityRole="button" accessibilityLabel={`${spokenAssistantName(identity.name)} status, ${counted}`}
       onPress={onStatus} style={styles.identityMark}>
       <ArcaneRingFrame size={38} color={assistantAccent(identity)} identity>
         <AssistantIcon identity={identity} size={38 * 0.64} />
@@ -39,9 +40,9 @@ export default function AssistantHeader({ identity, pending, lanes, blocked = 0,
         <Pressable onPress={onStatus} accessibilityRole="button" accessibilityLabel={`${spokenAssistantName(identity.name)} status`} style={{ flexShrink: 1 }}>
           <Text style={styles.name} numberOfLines={1}>{identity.name}</Text>
         </Pressable>
-        <Pressable onPress={onStatus} accessibilityRole="button" accessibilityLabel={`${lanes} open lanes${blocked > 0 ? `, ${blocked} blocked` : ''}`} style={styles.meta}>
+        <Pressable onPress={onStatus} accessibilityRole="button" accessibilityLabel={counted} style={styles.meta}>
           <StatusTag status={working ? 'working' : 'idle'} />
-          <Text style={styles.lanes}>{lanes} LANES</Text>
+          {lanes === undefined ? null : <Text style={styles.lanes}>{lanes} LANES</Text>}
           {blocked > 0 ? <Text testID="assistant-lanes-blocked" style={styles.blocked}>{blocked} BLOCKED</Text> : null}
           {/* Extends the ~13pt row to a 44pt target; unlike hitSlop, the overflowing child is hit-tested outside the parent. */}
           <View testID="assistant-meta-hit-area" style={styles.metaHitArea} />
