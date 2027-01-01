@@ -16,7 +16,7 @@ jest.mock('expo-router', () => ({
   useRouter: () => require('../../questions/typedHarness').harness.router,
   useLocalSearchParams: () => mockParams,
 }));
-jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused }));
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused, usePreventRemove: () => undefined }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 jest.mock('react-native-webview', () => ({ WebView: require('react-native').View }));
 jest.mock('../../../src/services/chatOpenNavigation', () => ({ performChatOpenNavigation: jest.fn() }));
