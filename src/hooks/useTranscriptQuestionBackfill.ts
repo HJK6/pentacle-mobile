@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { listNotifications } from '../services/pentacleStream';
 
 type AskRow = { eventCase?: string; notificationId?: string };
@@ -14,9 +14,16 @@ export default function useTranscriptQuestionBackfill(
   const idsKey = JSON.stringify([...new Set((rows ?? [])
     .filter((row) => (row.eventCase === 'agent-question-ask' || row.eventCase === 'agent-question-answer') && row.notificationId)
     .map((row) => row.notificationId as string))].sort());
+  // Whether everything asked for so far has been answered or has failed. Nothing asked yet is not read.
+  const [read, setRead] = useState(false);
+  const out = useRef(0);
+  const counted = (ask: Promise<unknown>) => {
+    out.current += 1;
+    void ask.then(() => undefined, () => undefined).then(() => { out.current -= 1; if (!out.current) setRead(true); });
+  };
   useEffect(() => {
     if (includeRecent && enabled && streamId) {
-      void listNotifications({ recentAnswers: true }).catch(() => undefined);
+      counted(listNotifications({ recentAnswers: true }));
     }
   }, [enabled, includeRecent, streamId]);
   const requested = useRef({ streamId, ids: new Set<string>() });
@@ -30,9 +37,10 @@ export default function useTranscriptQuestionBackfill(
     for (let offset = 0; offset < ids.length; offset += 100) {
       const batch = ids.slice(offset, offset + 100);
       batch.forEach((id) => scope.ids.add(id));
-      void listNotifications({ notificationIds: batch }).catch(() => {
+      counted(listNotifications({ notificationIds: batch }).catch(() => {
         batch.forEach((id) => scope.ids.delete(id));
-      });
+      }));
     }
   }, [enabled, idsKey, streamId]);
+  return read;
 }

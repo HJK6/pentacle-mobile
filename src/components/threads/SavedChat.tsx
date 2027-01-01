@@ -4,7 +4,7 @@ import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import { useChatTimeZone } from '../../services/chatTimeZone';
-import { localizeUtcInText, peekEventsForStream, selectSessionDetail, splitFencedText, threadMarks, type PentacleStreamState } from 'pentacle-chat-core';
+import { localizeUtcInText, peekEventsForStream, selectSessionDetail, splitFencedText, type PentacleStreamState } from 'pentacle-chat-core';
 import { selectStreamEventsLoadState, usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
 import { confirmedRow, savedThreads, useSavedChat, type SavedChat as Saved, type SavedMessage } from '../../services/savedThreads';
 import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
@@ -14,7 +14,7 @@ import { StillFilingCards } from './ThreadFilingCards';
 import { RecapWords } from './ThreadRecapNote';
 import { StillQuestionCard } from '../questions/QuestionCardStill';
 import { StillAnsweredCard } from '../questions/QuestionDeckCard';
-import { OriginContext, ThreadOriginRow, type ThreadLabel } from '../chat/ThreadOriginRow';
+import { OriginContext, savedLabels, ThreadOriginRow } from '../chat/ThreadOriginRow';
 import { SavedPlace } from '../chat/SavedPlace';
 import { MessageTextStill } from '../MessageSelectableText';
 import { plainInlineMarkdown } from '../../utils/plainInlineMarkdown';
@@ -53,19 +53,7 @@ function SavedChat({ chat, streamId, direct, header, lineColor }: { chat: Saved;
   // The colours of the live chat, whose session is not known yet.
   const chrome = hostChrome((streamId ?? '').split(':')[0], streamId === ASSISTANT_STREAM_ID ? 'assistant_composite' : undefined);
   // The thread labels of the live chat, from the saved titles and the saved origins. Nothing opens from them.
-  const links = useMemo(() => {
-    const labelled = new Map<string, ThreadLabel>();
-    const titles = savedThreads.titles();
-    for (const row of rows) {
-      if (row.origin && !titles.has(row.origin.threadId)) titles.set(row.origin.threadId, row.origin.title);
-      const from = row.row?.threadOrigin;
-      if (from?.direction === 'from' && from.title && !titles.has(from.threadId)) titles.set(from.threadId, from.title);
-      for (const id of row.to ?? []) if (!titles.has(id)) titles.set(id, '');
-    }
-    const marks = threadMarks([...titles.keys()]);
-    for (const [id, title] of titles) if (title) labelled.set(id, { id, title, mark: marks.get(id)!, color: p.muted, writable: false });
-    return { static: true, labels: labelled, open: nothing, quote: nothing, reply: nothing };
-  }, [rows, p.muted]);
+  const links = useMemo(() => ({ static: true, labels: savedLabels(rows, p.muted, scheme === 'light'), open: nothing, quote: nothing, reply: nothing }), [rows, p.muted, scheme]);
   const renderItem = ({ item: { row: item, label, key } }: { item: { row: Row; label: string; key: string } }) => {
     const origin = item.row ? item.row.threadOrigin
       : item.origin ? { direction: 'from' as const, threadId: item.origin.threadId, title: item.origin.title || undefined, colorKey: item.origin.colorKey }

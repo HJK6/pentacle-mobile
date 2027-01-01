@@ -431,6 +431,9 @@ function addedMessage(state: StreamState, row: PentacleTranscriptItem): SavedMes
   if (!confirmedRow(row)) return undefined;
   const sent = row.isUser && row.receiptCaption === 'sent' ? { sent: true as const } : {};
   if (row.source === 'question-answer' || row.eventCase === 'agent-question-answer' || completedOf(row)) {
+    // The closed card of the copy itself, which the chat still shows because the service has not named the answer yet.
+    const kept = (row as { answered?: unknown }).answered;
+    if (kept) { const message = itemMessage(row), card = attempt(() => savedAnswered(kept, fromScreen)); return message && card ? { ...message, answered: card } : undefined; }
     const notification = questionOf(state, row) as PentacleNotification & { client_resolution_pending?: boolean; client_resolution_error?: string } | undefined;
     const answered = !!notification && ['answered', 'resolved'].includes(notification.state) && !notification.client_resolution_pending && !notification.client_resolution_error;
     const message = answered && !isPrivate(notification) && !looksSecret(row.text) ? itemMessage(row) : undefined;
@@ -956,6 +959,8 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
     home: () => (saved?.home && inTime(saved.home.at) ? saved.home : undefined),
     /** The titles of the saved list, for the labels of saved messages. */
     titles: () => new Map((saved?.list && inTime(saved.list.at) ? saved.list.rows : []).map(row => [row.id, row.title] as const)),
+    /** The lane colours of the saved list, for the labels of saved messages. */
+    swatches: () => new Map((saved?.list && inTime(saved.list.at) ? saved.list.rows : []).flatMap(row => row.color ? [[row.id, row.color] as const] : [])),
     /** The lane names of the saved list, for its rows before the live list answers. */
     lanes: () => new Map((saved?.list && inTime(saved.list.at) ? saved.list.rows : []).flatMap(row => row.lane !== undefined ? [[row.id, row.lane] as const] : [])),
     protectedHome: () => saved?.protectedHome,

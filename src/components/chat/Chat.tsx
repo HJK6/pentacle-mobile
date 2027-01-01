@@ -20,7 +20,7 @@ import type { VoiceTake } from '../../services/voiceDelivery';
 import { sourceIdentity, EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNavigation, type ChatMarker, type QuoteTarget, type ThreadSourceNavigation } from '../../../src/components/threads/threadSourceNavigation';
 import { compareTimelineKeys, timelineEntryKey, mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry, type ThreadLead } from '../../../src/services/threadLedger';
 import { markerKey, useFirstStatusWait, useThreadFactDisplay } from '../threads/useThreadFactDisplay';
-import type { SavedItem, SavedLine, SavedRowParts } from '../../services/savedParts';
+import type { SavedAnswered, SavedItem, SavedLine, SavedRowParts } from '../../services/savedParts';
 import { SavedPlace } from './SavedPlace';
 import { savedThreads } from '../../services/savedThreads';
 import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
@@ -114,7 +114,7 @@ import { selectQuestionDeck, threadQuestionEntry } from '../questions/questionSe
 import { QuietRecap, RecapWords, ThreadRecapNote, recapWords } from '../threads/ThreadRecapNote';
 import { StillQuestionCard } from '../questions/QuestionCardStill';
 import { savedQuestionCard } from '../questions/savedQuestionCard';
-import QuestionDeckCard, { CompletedQuestionCard, type CompletedQuestion, type ThreadDeck } from '../questions/QuestionDeckCard';
+import QuestionDeckCard, { CompletedQuestionCard, StillAnsweredCard, type CompletedQuestion, type ThreadDeck } from '../questions/QuestionDeckCard';
 import { createQuestionCardStore, questionCardStore, useQuestionCardVisibility } from '../questions/questionCardStore';
 import { ChatConfirmed } from './ChatConfirmed';
 import { ReviewReturn } from '../questions/designAnswerReturn';
@@ -953,7 +953,8 @@ export function resolvedDurableQuestionProjections(notification: PentacleNotific
   });
 }
 
-type QuestionTimelineItem = PentacleTranscriptItem & { answerTimestamp?: string; completed?: CompletedQuestion };
+type QuestionTimelineItem = PentacleTranscriptItem & { answerTimestamp?: string; completed?: CompletedQuestion;
+  /** The closed card of the saved picture, which stands for the answer until the service has named it. */ answered?: SavedAnswered };
 
 export function answerClock(timestamp?: string) {
   const date = timestamp ? new Date(timestamp) : null;
@@ -1071,6 +1072,8 @@ type ChatFeed = {
   authoritative?: ReturnType<typeof resolvedDurableQuestionProjections>;
   projections?: Record<string, SessionQuestionAnswerProjection>;
   timestamps?: ReadonlyMap<string, string>;
+  /** The answered questions of the saved picture. Each keeps its place until the chat has its own. */
+  shownAnswers?: readonly QuestionTimelineItem[];
 };
 
 const receiptKey = (row: ThreadRow) => row.isUser ? row.threadRequestId ?? row.optimisticId : undefined;
@@ -1188,6 +1191,8 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
       || (item.source === 'pane' && inputs.has(item.text))) continue;
     answers.push(sessionQuestionProjectionItem(item));
   }
+  const named = new Set(answers.map(item => item.id));
+  for (const shown of source.shownAnswers ?? []) if (!named.has(shown.id)) answers.push(shown);
   return orderChatRows(visible, answers, entries, timestamps, !!ledger, source.linkedEntries, ledger ? undefined : voiceKeys);
 }
 
@@ -1537,7 +1542,12 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     earlierLocalScope,
     earlierLocalRows,
   } = streamSlice;
-  useTranscriptQuestionBackfill(streamId, isFocused && connectionSlice.connected, detail?.transcriptItems, true);
+  // Answered questions are read after the connection. Until then their closed cards are those of the saved picture.
+  const answersPlace = React.useContext(SavedPlace);
+  if (useTranscriptQuestionBackfill(streamId, isFocused && connectionSlice.connected, detail?.transcriptItems, true)) answersPlace?.spent.add('answers');
+  const answersWait = !!answersPlace?.shown && !answersPlace.spent.has('answers');
+  const shownAnswers = useMemo(() => answersWait ? answersPlace.shown!.rows.flatMap((row): QuestionTimelineItem[] =>
+    row.answered && row.row?.timestamp ? [{ ...row.row as PentacleTranscriptItem, answerTimestamp: row.row.timestamp, answered: row.answered }] : []) : undefined, [answersWait, answersPlace?.shown]);
   const historyFetchInFlight = historyLoadState.requestStatus === 'loading' ||
     historyLoadState.requestStatus === 'prefetching';
   const session = selectedSession ?? shellSlice.session;
@@ -2212,8 +2222,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       earlierLocalMessageIds, earlierLocalRows),
     hiddenAnswers: new Set(questionNotifications.filter(privateHistoryAnswer).map(record => record.notification_id)),
     authoritative: authoritativeQuestionAnswerProjections, projections: questionAnswerProjections,
-    timestamps: questionEventTimestamps, takes: voiceState.takes.filter(t => t.streamId === streamId),
-  }), [questionNotifications, authoritativeQuestionAnswerProjections, !!chatBehind, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
+    timestamps: questionEventTimestamps, takes: voiceState.takes.filter(t => t.streamId === streamId), shownAnswers,
+  }), [shownAnswers, questionNotifications, authoritativeQuestionAnswerProjections, !!chatBehind, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
     questionAnswerProjections, questionEventTimestamps, voiceState, streamId, timeZone]);
   // Only the displayed list gets these authorized rows. Native history, receipts,
   // unread counts and saved positions still use the original session transcript.
@@ -4397,8 +4407,9 @@ export const TranscriptRow = memo(function TranscriptRow({
     transform: [{ translateY: lift }],
   };
 
-  const { completed } = item as ThreadRow;
+  const { completed, answered } = item as ThreadRow & { answered?: SavedAnswered };
   if (completed) return <CompletedQuestionCard key={item.id} {...completed} />;
+  if (answered) return <StillAnsweredCard key={item.id} answered={answered} />;
 
   if (hidesTurnDuration) {
     return null;
@@ -5845,12 +5856,15 @@ function ChatViewport({
   const place = React.useContext(SavedPlace);
   const atHome = place?.thread === 'home';
   const homeDeck = usePentacleStreamSelectorWhen(atHome, state => atHome && state.hasHydrated && state.connected ? selectQuestionDeck(state) : undefined);
-  const questionsRead = atHome ? !!homeDeck : !!place?.questionsRead;
+  // A thread places its questions with its status, so its card is known only when both are read.
+  const questionsRead = atHome ? !!homeDeck : !!place?.questionsRead && !sourceNavigation?.pending;
   const deck = threadDeck ? threadDeck.entries : homeDeck;
   const deckShown = useQuestionCardVisibility(threadDeck?.store ?? questionCardStore).shown;
   if (questionsRead) place?.spent.add('questions');
   if (atHome || place?.recapRead || quiet || disturbed) place?.spent.add('recap');
-  const shownBelow = !inspecting && composer && !threadDeck?.links.length ? place?.shown?.below : undefined;
+  // A thread knows its questions before it can draw their card, and the live card draws itself one step after it
+  // has its questions. The picture's card stands until the live one does.
+  const shownBelow = !inspecting && composer && !(threadDeck?.entries.length && deckShown) ? place?.shown?.below : undefined;
   const stillQuestion = place?.spent.has('questions') ? undefined : shownBelow?.question;
   const stillRecap = stillQuestion || place?.spent.has('recap') ? undefined : shownBelow?.recap;
   const cards = ordinaryCards || secretCards || quiet || stillQuestion || stillRecap ? (

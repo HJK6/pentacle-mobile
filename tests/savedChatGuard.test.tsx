@@ -77,8 +77,14 @@ function change(before: readonly string[], after: readonly string[]) {
   return came.length || went.length ? { came, went } : before.join('\n') === after.join('\n') ? undefined : { moved: true };
 }
 
-/** Opens the chat cold and gives the service's answers one by one. Every change of the screen on the way is returned. */
-async function opening(world: World, part: Part, also: readonly AnswerName[] = []) {
+/** What the picture waits for before it leaves: the connection, the sessions, and the first rows of the chat with what leads to them. */
+const FIRST: Record<Part, readonly AnswerName[]> = { home: ['greeting', 'sessions', 'rows'], a: ['greeting', 'sessions', 'list', 'show', 'rows'], b: ['greeting', 'sessions', 'list', 'show', 'rows'] };
+
+/**
+ * Opens the chat cold and gives the service's answers one by one. Every change of the screen on the way is returned.
+ * With `slow` the picture leaves after the first rows, as on a phone, and the other answers find the live chat on the screen.
+ */
+async function opening(world: World, part: Part, also: readonly AnswerName[] = [], slow = false) {
   // Every drawing from the first one that shows the picture. Before it a thread shows its list.
   const looks: string[][] = [];
   let drawn = 0, begun = false;
@@ -93,23 +99,25 @@ async function opening(world: World, part: Part, also: readonly AnswerName[] = [
     for (const look of [...looks.splice(0), seen()]) { const differs = change(first, look); if (differs && !changes.some(old => JSON.stringify(old.change) === JSON.stringify(differs))) changes.push({ after, change: differs }); }
   };
   check('the first frame');
-  for (const answer of cold.answers) { await answer.give(); check(answer.name); }
+  const later = slow ? cold.answers.filter(answer => !FIRST[part].includes(answer.name)) : [];
+  for (const answer of cold.answers) if (!later.includes(answer)) { await answer.give(); check(answer.name); }
   await settle();
   check('the picture has gone');
   expect(pictureUp()).toBe(false);
+  for (const answer of later) { await answer.give(); await settle(); check(answer.name + ', after the picture'); }
   return { first, last: seen(), changes, app: cold.app };
 }
 
-const PARTS: [Part, Variant][] = [['home', 'question'], ['a', 'question'], ['a', 'recap'], ['b', 'question']];
+const PARTS: [Part, Variant, boolean][] = ([['home', 'question'], ['a', 'question'], ['a', 'recap'], ['b', 'question']] as const).flatMap(([part, variant]) => [[part, variant, false], [part, variant, true]] as [Part, Variant, boolean][]);
 let app: { end(): void } | undefined;
 const original = global.WebSocket;
 beforeEach(() => { jest.useFakeTimers({ now: Date.parse('2026-12-28T14:05:00Z'), doNotFake: ['setImmediate', 'clearImmediate'] }); jest.doMock('react', () => React); });
 afterEach(async () => { await act(async () => { cleanup(); }); app?.end(); app = undefined; jest.restoreAllMocks(); jest.useRealTimers(); global.WebSocket = original; });
 
-test.each(PARTS)('%s opens complete (%s below the newest message): nothing comes, goes or changes until the live chat rests', async (part, variant) => {
+test.each(PARTS)('%s opens complete (%s below the newest message, slow answers after the picture: %s): nothing comes, goes or changes until the live chat rests', async (part, variant, slow) => {
   const world = everyPartWorld(variant);
   await firstRun(world);
-  const opened = await opening(world, part);
+  const opened = await opening(world, part, [], slow);
   app = opened.app;
   expect(opened.changes).toEqual([]);
   // The picture was not empty, so "nothing changed" says something.
@@ -172,7 +180,7 @@ test('a message sent to a thread keeps the name of the thread under it, before a
   const { id, title } = THREADS.a;
   Object.assign(world.events.home[0], { raw: { assistant_composite: true, thread_origin: { direction: 'for', thread_ids: [id], thread_id: id } } });
   await firstRun(world, ['home']);
-  const opened = await opening(world, 'home', ['show']);
+  const opened = await opening(world, 'home', ['show'], true);
   app = opened.app;
   // Once in the strip of threads and once under the message.
   expect(opened.first.filter(words => words === title)).toHaveLength(2);
