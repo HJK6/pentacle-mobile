@@ -82,8 +82,18 @@ jobs:
           python-version: '3.13'
       - run: npm ci
       - run: cp pentacle.config.example.ts pentacle.config.local.ts
+      - name: What the release scripts expect of their host
+        # They refuse an interpreter that can be overwritten, and look at their own storage folder.
+        run: |
+          chmod a-w "$(realpath "$(command -v node)")"
+          mkdir -p "$HOME/Library/PentacleMobileStorage"
       - name: Release script tests
-        run: npm run test:scripts
+        # Two cases run only on the release host: the first needs its sim-queue, the second its macOS release.
+        run: >-
+          node --test --test-concurrency=1
+          --test-skip-pattern='a real controller stays live and blocks handoff while CrashReporter restore keeps failing'
+          --test-skip-pattern='a de-setuid re-signed ps copy runs under the real gate profile where the setuid original cannot'
+          scripts/*.test.cjs test/testtime-jest-reporter.test.cjs test/e2e/native/m1_cfu.test.cjs
 
   daemon-pinned:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
