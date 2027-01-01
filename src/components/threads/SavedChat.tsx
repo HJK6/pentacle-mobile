@@ -13,6 +13,7 @@ import { answerClock, AssistantWords, EMPTY_COMPOSER_HEIGHT, hostChrome, movesSi
 import type { SavedRowParts } from '../../services/savedParts';
 import { StillFilingCards } from './ThreadFilingCards';
 import { OriginContext, ThreadOriginRow, type ThreadLabel } from '../chat/ThreadOriginRow';
+import { SavedPlace } from '../chat/SavedPlace';
 import { MessageTextStill } from '../MessageSelectableText';
 import { plainInlineMarkdown } from '../../utils/plainInlineMarkdown';
 import { OPEN_WAIT_MS } from './useThreadFactDisplay';
@@ -117,6 +118,8 @@ export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading =
   children: (covered: boolean) => React.ReactNode;
 }) {
   const saved = useSavedChat(thread);
+  // What the picture held when it was up. The live chat keeps the parts of it that the service has not answered about.
+  const shown = useRef<Saved | undefined>(undefined);
   // A chat whose rows the app still holds is live from its first frame.
   const passed = useRef<boolean | undefined>(undefined);
   const rows = useLiveRows(streamId, chat, !!saved, !passed.current);
@@ -127,6 +130,8 @@ export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading =
   // behind the saved text, so no loading sign comes between the two.
   if (off || (ready && !saved)) passed.current = true;
   const covered = !!saved && !passed.current;
+  if (covered) shown.current ??= saved;
+  const place = useMemo(() => ({ thread, chat, shown: shown.current }), [thread, chat?.stream_id, chat?.generation, shown.current]);
   useEffect(() => {
     if (!covered || !ready) return;
     const timer = setTimeout(() => { passed.current = true; pass(); }, OPEN_WAIT_MS);
@@ -134,7 +139,7 @@ export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading =
   }, [covered, ready]);
   return <View style={styles.fill}>
     <View style={styles.fill} pointerEvents={covered ? 'none' : 'auto'} accessibilityElementsHidden={covered}
-      importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>{children(covered)}</View>
+      importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}><SavedPlace.Provider value={place}>{children(covered)}</SavedPlace.Provider></View>
     {covered ? <SavedChat chat={saved} streamId={streamId} direct={thread === 'home'} header={header} lineColor={lineColor} /> : null}
   </View>;
 }

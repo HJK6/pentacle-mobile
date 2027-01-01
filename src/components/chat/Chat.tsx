@@ -7,8 +7,8 @@ import { openExistingThread } from '../../services/threadNavigation';
 import { OriginContext, ThreadOriginRow, type Quote } from './ThreadOriginRow';
 import { createRowPlaces } from './rowPlaces';
 import { SummarizedMessage, SummaryPoints, SummaryScrollContext, useHeldTop, useSummaryScroll } from './MessageSummary';
-import { FactLine, RecordRow } from '../threads/ThreadStatusViews';
-import { ThreadFilingCards, filingRows, type FilingTarget, type RowFilings } from '../threads/ThreadFilingCards';
+import { FactLine, RecordRow, factLine } from '../threads/ThreadStatusViews';
+import { StillFilingCards, ThreadFilingCards, filingRows, savedFilings, type FilingTarget, type RowFilings } from '../threads/ThreadFilingCards';
 import { useThreadLabels } from './useThreadLabels';
 import { useThreadReply } from './useThreadReply';
 import { DeliveryControls, PriorChatTexts, type Delivery } from './Delivery';
@@ -20,7 +20,8 @@ import type { VoiceTake } from '../../services/voiceDelivery';
 import { sourceIdentity, EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNavigation, type ChatMarker, type QuoteTarget, type ThreadSourceNavigation } from '../../../src/components/threads/threadSourceNavigation';
 import { compareTimelineKeys, timelineEntryKey, mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry, type ThreadLead } from '../../../src/services/threadLedger';
 import { markerKey, useFirstStatusWait, useThreadFactDisplay } from '../threads/useThreadFactDisplay';
-import type { SavedItem, SavedLine } from '../../services/savedParts';
+import type { SavedItem, SavedLine, SavedRowParts } from '../../services/savedParts';
+import { SavedPlace } from './SavedPlace';
 import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
 import InlineSecretViewCards from './InlineSecretViewCards';
 import { messageLinkNodes, openMessageLink } from '../../../src/services/messageLinks';
@@ -63,7 +64,7 @@ import { Stack } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { useIsFocused } from '@react-navigation/native';
-import { isPromiseReceipt, usePromiseCheckins, withPromiseReceipts, type ThreadPromiseReceipt } from '../../../src/hooks/usePromiseCheckins';
+import { CHECKINS_UNREAD, isPromiseReceipt, usePromiseCheckins, withPromiseReceipts, type ThreadPromiseReceipt } from '../../../src/hooks/usePromiseCheckins';
 import useTranscriptQuestionBackfill from '../../../src/hooks/useTranscriptQuestionBackfill';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScrollView as GestureScrollView } from 'react-native-gesture-handler';
@@ -5322,6 +5323,7 @@ export function useChatScroll() {
 }
 
 const inputKey = threadInputRowId;
+type ShownRow = SavedRowParts & { id?: string };
 const NO_THREAD_TAKES: readonly VoiceTake[] = [];
 const OVERDUE = 'Overdue';
 
@@ -5684,7 +5686,8 @@ function useOverdueRows(rows: ThreadRow[], {kind = 'thread', id}: Partial<Promis
     return !foreign && row.messageId?.startsWith('publication:') ? row.messageId.slice(12) : undefined;
   }, [kind, id]);
   const overdue = usePromiseCheckins(kind, id, useMemo(() => rows.flatMap(row => publication(row) ?? []), [rows, publication]));
-  return useCallback((row: ThreadRow) => overdue.has(publication(row) ?? ''), [overdue, publication]);
+  // `read` says whether the service has answered for these rows.
+  return useMemo(() => Object.assign((row: ThreadRow) => overdue.has(publication(row) ?? ''), { read: overdue !== CHECKINS_UNREAD }), [overdue, publication]);
 }
 
 type ChatListProps = React.ComponentProps<typeof FlatList<PentacleTranscriptItem>>;
@@ -5965,6 +5968,18 @@ function ChatViewport({
   const rowFilings = useMemo(() => filingRows(inspecting || !ready ? undefined : sourceNavigation?.filings, transcriptData, !dragEarlier),
     [inspecting, ready, sourceNavigation?.filings, transcriptData, dragEarlier]);
   const isOverdue = useOverdueRows(transcriptData, promises);
+  // What the saved picture showed at a row keeps its place until the service has answered about it: the lines and
+  // cards of a thread until its status is read, a note above a message until the overdue ones are.
+  const place = React.useContext(SavedPlace);
+  const shownRows = useMemo(() => new Map(((place?.shown?.rows ?? []) as readonly ShownRow[]).flatMap(row => {
+    const id = row.row?.id ?? row.id;
+    return id && (row.lines || row.filings || row.notice) ? [[id, row] as const] : [];
+  })), [place?.shown]);
+  const statusWaits = !!sourceNavigation?.pending, notesWait = !isOverdue.read;
+  const shownAt = useCallback((id: string): SavedRowParts | undefined => {
+    const row = (statusWaits || notesWait) && shownRows.get(id);
+    return row ? { ...(statusWaits && { lines: row.lines, filings: row.filings }), ...(notesWait && { notice: row.notice }) } : undefined;
+  }, [shownRows, statusWaits, notesWait]);
   const readOnly = inspecting || composer === null;
   // A registered thread shares Chat's outbox. Only an undispatched local
   // message is waiting offline. A lost connection cannot undo a send.
@@ -5977,6 +5992,7 @@ function ChatViewport({
       statusMarkers={sourceAdapter.markers.get(item.id)}
       laneColor={sourceAdapter.color}
       filings={rowFilings.get(item.id)}
+      shown={shownAt(item.id)}
       onOpenFiling={openFiling}
       sourceHighlighted={sourceAdapter.highlighted === item.id}
       chrome={chrome}
@@ -6002,7 +6018,7 @@ function ChatViewport({
       selectionRowPosition={transcriptData.length - 1 - index}
       onOpenDirectChildThread={openChild}
     />
-	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, openFiling, isOverdue, readOnly, confirmed, offlineQueue]);
+	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, shownAt, openFiling, isOverdue, readOnly, confirmed, offlineQueue]);
   // The inverted list ends just below the fixed header. Native accessibility
   // can still find a clipped button behind it. Keep its space while it is out
   // of reach so exposing the button cannot itself change the scroll offset.
@@ -6513,7 +6529,8 @@ function ChatViewport({
   );
 }
 
-export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, filings, onOpenFiling, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; statusMarkers?: readonly ChatMarker[]; laneColor?: string; filings?: RowFilings; onOpenFiling?: (target: FilingTarget) => void; sourceHighlighted?: boolean }) {
+export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, filings, onOpenFiling, sourceHighlighted, shown, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; statusMarkers?: readonly ChatMarker[]; laneColor?: string; filings?: RowFilings; onOpenFiling?: (target: FilingTarget) => void; sourceHighlighted?: boolean;
+  /** What the saved picture showed at this row and the service has not answered about yet. It keeps its place, as a picture. */ shown?: SavedRowParts }) {
   // Saved facts read as lines after their source message.
   const lines = statusMarkers?.filter(entry => entry.kind === 'check' || entry.kind === 'held' || threadFactLabel(entry));
   const content = <TranscriptRowWithFetchedAttachments {...props} />;
@@ -6523,7 +6540,9 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, fil
       sourceHighlighted && { borderColor: props.chrome.accent, borderWidth: 1, borderRadius: 5 }]}
       testID={sourceHighlighted ? 'thread-status-source-highlight' : `transcript-row-${props.item.id}`}>
       {!!filings?.above && !!onOpenFiling && <ThreadFilingCards cards={filings.above} onOpen={onOpenFiling} />}
+      {!filings?.above && !!shown?.filings?.above && <StillFilingCards cards={shown.filings.above} />}
       <RowTimestamp label={props.item.timestampLabel ?? ''} />
+      {!notice && <RowTimestamp label={shown?.notice ?? ''} />}
       {notice ? <Text {...NON_SELECTABLE_TEXT} testID={notice === OVERDUE ? `check-in-${props.item.id}` : undefined}
         style={styles.machineTimestamp}>{notice}</Text> : null}
       {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty}>{content}</ThreadOriginRow> : content}
@@ -6531,7 +6550,9 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, fil
         ? <Text {...NON_SELECTABLE_TEXT} style={[styles.machineTimestamp, styles.waitingForAgent]}>Waiting for {waiting.name}</Text> : null}
       {lines?.map(entry => <ThreadEventLine key={markerKey(entry)}
         entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} />)}
+      {!lines?.length && !!shown?.lines && <View pointerEvents="none"><StillEventLines lines={shown.lines} color={laneColor ?? props.chrome.accent} /></View>}
       {!!filings?.below && !!onOpenFiling && <ThreadFilingCards cards={filings.below} onOpen={onOpenFiling} />}
+      {!filings?.below && !!shown?.filings?.below && <StillFilingCards cards={shown.filings.below} />}
     </View>
   );
 }

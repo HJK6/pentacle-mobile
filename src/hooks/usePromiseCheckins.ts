@@ -3,7 +3,10 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { readPromiseCheckins, observePentacleStream, voiceTransportSnapshot } from '../services/pentacleStream';
 
 type Markers = { scope: string; overdue: Set<string> };
-const empty = new Set<string>();
+/** The answer while the service has not said which ones are overdue. */
+export const CHECKINS_UNREAD: ReadonlySet<string> = new Set<string>();
+const empty = CHECKINS_UNREAD;
+const none: ReadonlySet<string> = new Set<string>();
 const disconnected = () => '';
 const idle = () => () => {};
 
@@ -41,7 +44,8 @@ export function usePromiseCheckins(kind: 'thread' | 'home', id: string | undefin
         setMarkers({ scope, overdue });
       } catch (error) {
         if (!active || transport !== connection()) return;
-        if (!(error instanceof Error && error.message === 'Pentacle command timed out')) setMarkers(undefined);
+        // A refusal is an answer, too: none is overdue.
+        if (!(error instanceof Error && error.message === 'Pentacle command timed out')) setMarkers({ scope, overdue: new Set() });
         // This answer stays the same until the connection or the publications change.
         if ((error as { code?: string }).code === 'thread_promise_unavailable') next = Infinity;
       }
@@ -50,8 +54,9 @@ export function usePromiseCheckins(kind: 'thread' | 'home', id: string | undefin
     void refresh();
     return () => { active = false; clearTimeout(timer); };
   }, [scope, kind, id, transport, visible]);
-  return useMemo(() => markers?.scope === scope
-    ? new Set((JSON.parse(visible) as string[]).filter(key => markers.overdue.has(key))) : empty, [markers, scope, visible]);
+  // With nothing to ask about the answer is there already.
+  return useMemo(() => !enabled ? none : markers?.scope === scope
+    ? new Set((JSON.parse(visible) as string[]).filter(key => markers.overdue.has(key))) : empty, [enabled, markers, scope, visible]);
 }
 
 export type ThreadPromiseReceipt = {
