@@ -199,3 +199,18 @@ test('a thread keeps the open question when its status answers before its questi
   expect(screen.queryByTestId('saved-below', { includeHiddenElements: true })).toBeNull();
   expect(opened.changes).toEqual([]);
 });
+
+// Reading 128421, note 14fae7a4. A read that failed has answered nothing, so the card of the picture stays.
+test('the closed card of an answered question stays when the connection ends before the answers are read', async () => {
+  const world = everyPartWorld('question');
+  await firstRun(world, ['home']);
+  const cold = await coldStart(world, 'home');
+  app = cold.app;
+  for (const answer of cold.answers) if (FIRST.home.includes(answer.name)) await answer.give();
+  await settle();
+  expect(pictureUp()).toBe(false);
+  const before = seen();
+  await act(async () => { (cold.app.socket as unknown as { close(): void }).close(); await Promise.resolve(); });
+  await settle();
+  expect(change(before, seen())?.went ?? []).toEqual([]);
+});
