@@ -233,7 +233,9 @@ async function start(begun?: (app: App) => void) {
 }
 async function look(part: Part, wrap: (view: React.ReactElement) => React.ReactElement = view => view) {
   const Screen = (part === 'home' ? require('../../app/(tabs)/assistant') : require('../../app/(tabs)/threads')).default;
-  render(wrap(React.createElement(Screen)));
+  // `screen` is there only after a first render. So whoever watches the commits can look at it in the first one of the chat.
+  render(React.createElement('View'));
+  screen.rerender(React.createElement('View', null, wrap(React.createElement(Screen))));
   await act(flush);
   if (part !== 'home') await step(() => fireEvent.press(screen.getByText(THREADS[part].title)));
 }
