@@ -698,6 +698,42 @@ test.each([
   warn.mockRestore();
 });
 
+test.each(['the chat comes back to the front', 'the app comes back to the front', 'the summary names a new message'])('history-recovery case: the wait is short again once %s', async (event) => {
+  const { AppState } = require('react-native');
+  const before = AppState.addEventListener.mock.calls.length;
+  const SessionScreen = require('../app/pentacle/session/[streamId]').default;
+  const rendered = render(<SessionScreen />);
+  await flushPendingWork();
+  const session = (fields: object) => {
+    mockState = { ...mockState, sessions: [{ ...mockState.sessions[0], ...fields }] };
+    rendered.rerender(<SessionScreen />);
+  };
+  const seconds = async (count: number) => {
+    for (let second = 0; second < count; second += 1) {
+      await act(async () => { jest.advanceTimersByTime(1000); await Promise.resolve(); });
+    }
+  };
+  // An event the phone never gets: the wait has grown to a minute.
+  session({ last_event_at: '2026-05-08T00:05:00Z' });
+  await seconds(70);
+  (requestStreamEvents as jest.Mock).mockClear();
+  await seconds(8);
+  expect(requestStreamEvents).not.toHaveBeenCalled();
+  if (event === 'the chat comes back to the front') {
+    mockIsFocused = false;
+    rendered.rerender(<SessionScreen />);
+    await seconds(1);
+    mockIsFocused = true;
+    rendered.rerender(<SessionScreen />);
+  } else if (event === 'the app comes back to the front') {
+    for (const state of ['background', 'active']) await act(async () => { AppState.addEventListener.mock.calls.slice(before).forEach(([, listener]: [string, (next: string) => void]) => listener(state)); });
+  } else {
+    session({ last_event_at: '2026-05-08T00:06:00Z', last_text: 'The answer.' });
+  }
+  await seconds(5);
+  expect((requestStreamEvents as jest.Mock).mock.calls.map((call) => call[2].purpose)).toContain('freshness-guard');
+});
+
 test('history-recovery case: freshness refetch still runs while mount history is in flight', async () => {
   const SessionScreen = require('../app/pentacle/session/[streamId]').default;
   let resolveMountFetch: ((events: unknown[]) => void) | null = null;

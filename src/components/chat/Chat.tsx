@@ -1361,7 +1361,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recoveryLastDispatchRef = useRef(0);
   const recoveryFetchStreamsRef = useRef<Set<string>>(new Set());
-  // Recovery reads answered since the newest event held last changed. Each next one waits longer.
+  // Recovery reads answered since the newest event held, or the summary's newest message, last changed. Each next one waits longer.
   const recoveryAnsweredRef = useRef({ have: '', count: 0 });
   // B1: latest busy-turn state for the (closure-captured) send handler — a send is
   // queued vs. dispatched based on the turn state at the moment of the tap.
@@ -3092,11 +3092,15 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   // after each attempt so it keeps trying (without storming) until we catch up.
   // The summary also counts events the phone never gets as rows, and no read can
   // catch up with those: every answer without a newer event doubles the wait.
+  // It is short again once the summary names another message, which is one the
+  // phone shows, and when the chat comes back to the front.
   // While the chat is behind, the stream service reads it.
+  const recoveryInFront = isFocused && appState !== 'background';
   useEffect(() => {
+    if (!recoveryInFront) recoveryAnsweredRef.current = { have: '', count: 0 };
     if (!streamId || !isFocused || !connectionSlice.connected || chatBehind) return;
     const RECOVERY_DEBOUNCE_MS = 800;
-    const have = detail?.latestEventAt ?? '';
+    const have = `${detail?.latestEventAt ?? ''}\n${session?.last_text ?? ''}`;
     if (recoveryAnsweredRef.current.have !== have) recoveryAnsweredRef.current = { have, count: 0 };
     const answered = recoveryAnsweredRef.current;
     const RECOVERY_MIN_INTERVAL_MS = Math.min(4000 * 2 ** answered.count, 60_000);
@@ -3157,7 +3161,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         recoveryTimerRef.current = null;
       }
     };
-  }, [streamId, isFocused, connectionSlice.connected, !!chatBehind, session?.last_event_at, detail?.latestEventAt, recoveryTick]);
+  }, [streamId, isFocused, recoveryInFront, connectionSlice.connected, !!chatBehind, session?.last_event_at, session?.last_text, detail?.latestEventAt, recoveryTick]);
 
   useEffect(() => () => {
     if (historyRetryTimerRef.current) {
