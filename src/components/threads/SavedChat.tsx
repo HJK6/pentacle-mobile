@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useReducer, useRef } from 'react';
 import { FlatList, StyleSheet, Text, View } from 'react-native';
-import { Fonts, SCREEN_PAD } from '../../../constants/Colors';
+import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import { useChatTimeZone } from '../../services/chatTimeZone';
@@ -9,7 +9,7 @@ import { selectStreamEventsLoadState, usePentacleStreamSelectorWhen } from '../.
 import { confirmedRow, savedThreads, useSavedChat, type SavedChat as Saved, type SavedMessage } from '../../services/savedThreads';
 import { chatSessionReady, type ThreadLead } from '../../services/threadLedger';
 import Starfield from '../Starfield';
-import { answerClock, AssistantWords, hostChrome, movesSideways, SavedOwnRow, OwnWords, RowTimestamp, SentCaption } from '../chat/Chat';
+import { answerClock, AssistantWords, EMPTY_COMPOSER_HEIGHT, hostChrome, movesSideways, SavedOwnRow, OwnWords, RowTimestamp, SentCaption, transcriptSpacing } from '../chat/Chat';
 import { OriginContext, ThreadOriginRow, type ThreadLabel } from '../chat/ThreadOriginRow';
 import { MessageTextStill } from '../MessageSelectableText';
 import { plainInlineMarkdown } from '../../utils/plainInlineMarkdown';
@@ -57,11 +57,14 @@ function SavedChat({ chat, streamId, header }: { chat: Saved; streamId?: string;
   const renderItem = ({ item: { row: item, label, key } }: { item: { row: Row; label: string; key: string } }) => {
     const origin = item.origin ? { direction: 'from' as const, threadId: item.origin.threadId, title: item.origin.title || undefined, colorKey: item.origin.colorKey }
       : item.to ? { direction: 'for' as const, threadIds: item.to } : undefined;
-    const words = item.mine
-      ? <SavedOwnRow><MessageTextStill.Provider value><OwnWords text={item.text} timestamp={item.at} points={item.points} /></MessageTextStill.Provider></SavedOwnRow>
-      : <View accessible accessibilityLabel={spokenWords(localizeUtcInText(item.text, item.at))}>
-        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.words}><MessageTextStill.Provider value><AssistantWords id={`saved-${key}`} text={item.text} timestamp={item.at} chrome={chrome} /></MessageTextStill.Provider></View>
-      </View>;
+    const shown = <MessageTextStill.Provider value>{item.mine
+      ? <SavedOwnRow summaryId={item.points && `saved-${key}`}><OwnWords text={item.text} timestamp={item.at} points={item.points} /></SavedOwnRow>
+      : <AssistantWords id={`saved-${key}`} text={item.text} timestamp={item.at} chrome={chrome} />}</MessageTextStill.Provider>;
+    // A screen reader takes an answer as one text, and finds no button beside the points of a long message.
+    const spoken = item.mine ? item.points : item.text;
+    const words = !spoken ? shown : <View accessible accessibilityLabel={spokenWords(localizeUtcInText(spoken, item.at))}>
+      <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={!item.mine && styles.words}>{shown}</View>
+    </View>;
     return <View testID="saved-message" pointerEvents={!item.points && movesSideways(item.text, item.mine) ? 'box-none' : 'none'} style={styles.row}>
       <RowTimestamp label={label} />
       <View testID="saved-words">{origin ? <ThreadOriginRow origin={origin}>{words}</ThreadOriginRow> : words}</View>
@@ -122,8 +125,8 @@ export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading =
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  // As the live list lays out its rows.
-  list: { paddingHorizontal: SCREEN_PAD, paddingTop: 14, paddingBottom: 10, gap: 16 },
+  // As the live list lays out its rows. The text field comes with the live chat: its place is kept, so the messages stay where they are.
+  list: { ...transcriptSpacing, paddingTop: transcriptSpacing.paddingTop + EMPTY_COMPOSER_HEIGHT, paddingBottom: 10 },
   row: { alignSelf: 'stretch' },
   words: { gap: 6 },
   sent: { alignItems: 'flex-end' },

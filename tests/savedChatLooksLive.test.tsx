@@ -75,8 +75,8 @@ function live(item: Item, chrome = chat().hostChrome('hosta', 'assistant_composi
   expect(body).toHaveLength(1);
   return drawn(body[0]);
 }
-/** The words of the saved rows, oldest first, without the clock over a row or the note below it. */
-const fromFile = () => find(screen.toJSON() as Tree, 'saved-message').reverse().map(row => drawn(find(row, 'saved-words')[0]));
+/** The words of the saved rows, oldest first, without the clock over a row or the line below it. */
+const fromFile = () => find(screen.toJSON() as Tree, 'saved-message').reverse().map(row => drawn(find(row, 'saved-words')[0]).filter(run => !run.startsWith('Summarized | ')));
 const WHERE = ` | `;
 /** The words alone, one line for each row. A time depends on the place of the phone, and the test runs in any. */
 const wordsOf = (rows: string[][]) => rows.map(runs => runs.map(run => run.slice(0, run.lastIndexOf(WHERE))).join('').replace(/\d{1,2}:\d\d\s?[AP]M [\w:+-]+/g, '<time>'));
@@ -244,6 +244,36 @@ test.each(CASES)('%s looks the same from the saved file and live', async (name, 
   for (const button of screen.queryAllByText('Review alarm', { includeHiddenElements: true })) await step(() => fireEvent.press(button));
   expect(screen.queryByText('Alarms', { includeHiddenElements: true })).toBeNull();
   expect(first).toEqual(items.map(item => live(item)));
+});
+
+test('the times, the frames and the line below a summary stand where the live chat has them', async () => {
+  const at = (minute: number, second = 0) => new Date(Date.parse('2026-12-28T13:00:00Z') + (minute * 60 + second) * 1000).toISOString();
+  app = await open([homeSession()], [saidAtHome(1, 'One.', { timestamp: at(0) }), saidAtHome(2, 'Two.', { timestamp: at(0, 30), kind: 'USER' }),
+    saidAtHome(3, LONG, { timestamp: at(1), kind: 'USER', summary: { text: 'Shelf first', revision: 1 } }), saidAtHome(4, 'Three.', { timestamp: at(3) })]);
+  const { ChatMessageRow, hostChrome } = chat();
+  const view = render(<>{assembled(home).map(item => <ChatMessageRow key={item.id} item={item} chrome={hostChrome('hosta', 'assistant_composite')} streamId={home} />)}</>);
+  /** The words, and the shape of all that lies around them. */
+  const placed = (tree: Tree | Tree[] | null) => {
+    const found: string[] = [];
+    const walk = (node: Tree | Tree[] | null, edge = '') => {
+      if (!node) return;
+      if (Array.isArray(node)) { node.forEach(child => walk(child, edge)); return; }
+      if (typeof node === 'string') { found.push(`${edge}${node}`); return; }
+      if (node.props.runs) { found.push(edge + node.props.runs.map((run: { text: string }) => run.text).join('')); return; }
+      const own = StyleSheet.flatten(node.props.style) as Record<string, unknown> | undefined;
+      const next = ['alignSelf', 'alignItems', 'maxWidth', 'paddingHorizontal', 'paddingVertical', 'paddingTop', 'marginTop'].filter(key => own?.[key] && own[key] !== 'stretch').map(key => `${key}=${own![key]} `).join('');
+      walk(node.children, edge + next);
+    };
+    walk(tree);
+    return found;
+  };
+  const shown = placed(view.toJSON() as Tree[]);
+  expect(shown.filter(line => /\d:\d\d\s?[AP]M$/.test(line))).toHaveLength(3);
+  expect(shown.filter(line => line.endsWith('Summarized'))).toHaveLength(1);
+  await openHome();
+  expect(find(screen.toJSON() as Tree, 'saved-message').reverse().flatMap(row => placed(row))).toEqual(shown);
+  expect(reach().answers).toEqual([]);
+  expect(screen.queryAllByRole('button', { name: /Show/ })).toEqual([]);
 });
 
 test.each(KINDS)('a thread entry shown as %s looks the same from the saved file and live', async kind => {

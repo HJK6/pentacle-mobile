@@ -4730,8 +4730,11 @@ export function OwnBubble({ children, failed = false, summary = false }: { child
   </Bevel>;
 }
 
-export function SavedOwnRow({ children }: { children: React.ReactNode }) {
-  return <View style={styles.userRow} testID="own-bubble"><OwnBubble>{children}</OwnBubble></View>;
+/** The person's own saved message. `summaryId` names the row when it shows the short points of a long message. */
+export function SavedOwnRow({ children, summaryId }: { children: React.ReactNode; summaryId?: string }) {
+  return <View style={styles.userRow} testID="own-bubble">{summaryId
+    ? <SummarizedMessage rowId={summaryId} summaryBubble={<OwnBubble summary>{children}</OwnBubble>} wordsBubble={null} />
+    : <OwnBubble>{children}</OwnBubble>}</View>;
 }
 
 /** The clock over a row whose minute differs from the row before, in the live chat and in the saved one. */
@@ -8209,7 +8212,9 @@ function formatElapsedSeconds(totalSeconds: number) {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
-const transcriptSpacing = { paddingHorizontal: SCREEN_PAD, paddingTop: 14, gap: 16 };
+/** The text field without a word in it, with its edge and the room around it. */
+export const EMPTY_COMPOSER_HEIGHT = 10 + 9 + 28 + 36 + 2 + COMPOSER_CLOSED_BOTTOM_INSET;
+export const transcriptSpacing = { paddingHorizontal: SCREEN_PAD, paddingTop: 14, gap: 16 };
 const styles = themedStyles(() => ({
   nexusStatusAgents: { gap: 10, marginTop: 6 },
   nexusStatusHeading: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10, letterSpacing: 1.4 },
