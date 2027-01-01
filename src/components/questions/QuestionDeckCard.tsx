@@ -16,7 +16,6 @@ import {
 import { useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Path } from 'react-native-svg';
 
 import { Fonts, Tokens } from '../../../constants/Colors';
 import { themedStyles } from '../../../constants/themes';
@@ -38,6 +37,7 @@ import { questionSourceText, selectQuestionDeck, type QuestionDeckEntry } from '
 import { getHostMachineName, getHostTheme } from '../../config/local';
 import { useAssistantIdentity, ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import QuestionSourceMark from './QuestionSourceMark';
+import { Chevron, kindTitle, questionCardStyles, QuestionCardHeading } from './QuestionCardStill';
 import { questionSourceLane } from './questionSourceLane';
 import { questionCardStore, laneQuestionCardStore, useQuestionCardField, useQuestionCardVisibility } from './questionCardStore';
 import { sendableKeys, submitDeckAnswers } from './submitDeckAnswers';
@@ -52,7 +52,7 @@ import { ReportCard, ReportButtons, type ReviewControls } from './typed/ReportRe
 import { useReportReview, type ReportDecision } from './typed/useReportReview';
 import { typedOptions } from './typed/typedAnswer';
 import TypedFooter from './typed/TypedFooter';
-import { KindIcon, CheckIcon, ChevronRightIcon } from './typed/TypedIcons';
+import { CheckIcon, ChevronRightIcon } from './typed/TypedIcons';
 import { isSecretQuestion, typedCardOf } from './typed/typedAnswer';
 import { secretCardOf, secretValues, useAppState, useSecretEntry } from './typed/secretEntry';
 import type { LaterState } from './typed/LaterChips';
@@ -61,12 +61,6 @@ import { sameThreadQuestion, type ThreadQuestionBinding } from '../../services/t
 import { designDashboardHref } from '../../features/dashboards/designEmbed';
 
 const TOAST_MS = 2200;
-const KIND_NAMES: Record<string, string> = { approval: 'Approval', decision: 'Decision', action: 'Action', input: 'Input', check: 'Check', review: 'Review' };
-
-function kindTitle(card: ReturnType<typeof typedCardOf>) {
-  if (!card) return 'QUESTION';
-  return [KIND_NAMES[card.kind], card.kind === 'review' && !card.report ? 'Design' : card.subkind].filter(Boolean).join(' · ').toUpperCase();
-}
 
 function QuestionHeading({ current, assistant, accent, sourceText, counter, voiceAccessory }: {
   current: Pick<QuestionDeckEntry, 'streamId' | 'isAssistant' | 'machineName' | 'question'>;
@@ -75,29 +69,9 @@ function QuestionHeading({ current, assistant, accent, sourceText, counter, voic
 }) {
   const typedCard = typedCardOf(current.question);
   return (
-    <>
-      <QuestionSourceMark streamId={current.streamId} isAssistant={current.isAssistant} assistantSigil={assistant.sigilKind} machineName={current.machineName} accent={accent} size={32} />
-      <View style={styles.headerCopy}>
-        <View style={styles.titleRow}>
-          {typedCard ? (
-            <View testID="questions-kind" style={styles.kindLine}>
-              <KindIcon kind={typedCard.kind} subkind={typedCard.subkind} color={accent} />
-              <Text testID="questions-counter" numberOfLines={voiceAccessory === undefined ? undefined : 1} style={[styles.counter, { color: accent }, { flexShrink: 1 }]}>
-                {kindTitle(typedCard)}
-              </Text>
-            </View>
-          ) : <Text testID="questions-counter" numberOfLines={1} style={[styles.counter, { color: accent }, { flexShrink: 1 }]}>{counter}</Text>}
-          {typedCard || voiceAccessory === undefined ? null : <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View>}
-        </View>
-        <View style={styles.titleRow}>
-          <Text testID="questions-subtitle" numberOfLines={1} style={[styles.subtitle, { flexShrink: 1 }]}>
-            {typedCard?.kind === 'review' && typedCard.design ? `${sourceText} · ${typedCard.design.label}` : sourceText}
-          </Text>
-          {/* A typed card keeps its whole kind line: the mic moves down beside the source. */}
-          {typedCard && voiceAccessory !== undefined ? <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View> : null}
-        </View>
-      </View>
-    </>
+    <QuestionCardHeading accent={accent} kind={typedCard ?? undefined} counter={counter} accessory={voiceAccessory}
+      mark={<QuestionSourceMark streamId={current.streamId} isAssistant={current.isAssistant} assistantSigil={assistant.sigilKind} machineName={current.machineName} accent={accent} size={32} />}
+      source={typedCard?.kind === 'review' && typedCard.design ? `${sourceText} · ${typedCard.design.label}` : sourceText} />
   );
 }
 
@@ -134,14 +108,6 @@ export function CompletedQuestionCard({ streamId, question, answer }: CompletedQ
 type LegacyError = { actionId: string; streamId: string; title: string };
 
 const suffixed = (base: string, index: number) => (index === 0 ? base : `${base}-${index}`);
-
-function Chevron({ color, flip = false }: { color: string; flip?: boolean }) {
-  return (
-    <Svg width={17} height={17} viewBox="0 0 24 24" fill="none" style={flip ? styles.flip : undefined}>
-      <Path d="M9 18l6-6-6-6" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
-    </Svg>
-  );
-}
 
 // The entry param opens on that notification's item when it is still pending, else its first item.
 function initialPageKey(deck: readonly QuestionDeckEntry[], notificationId?: string, item?: number) {
@@ -842,31 +808,16 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
 }
 
 const styles = themedStyles(() => ({
+  ...questionCardStyles(),
   secretMask: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 10, backgroundColor: Tokens.palette.ink },
-  card: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4, overflow: 'hidden' },
   sent: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   sentText: { fontFamily: Fonts.rajdhani.semiBold, fontSize: 14, color: Tokens.palette.text },
   completedBody: { paddingHorizontal: 16, paddingTop: 19, paddingBottom: 17 },
-  cardBody: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
-  cardScroll: { maxHeight: 330 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  kindLine: { flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 1 },
   typedNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   typedNavButton: { width: 40, height: 30, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4 },
   typedPosition: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 11, letterSpacing: 1 },
-  root: { flex: 1, backgroundColor: Tokens.palette.ink },
-  header: { paddingHorizontal: 16, paddingBottom: 13, borderBottomWidth: 1, flexDirection: 'row', alignItems: 'center', gap: 10, zIndex: 1 },
-  headerCopy: { flex: 1, minWidth: 0, gap: 1 },
-  counter: { fontFamily: Fonts.jetBrainsMono.bold, fontSize: 11, letterSpacing: 1.5 },
-  subtitle: { color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 13 },
   seeChat: { flexShrink: 0, borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4, paddingVertical: 6, paddingHorizontal: 8 },
   seeChatText: { color: Tokens.palette.dim, fontFamily: Fonts.rajdhani.bold, fontSize: 13 },
-  accessory: { flexShrink: 0 },
-  closeButton: { width: 34, height: 34, flexShrink: 0, borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
-  closeText: { color: Tokens.palette.dim, fontSize: 24, fontWeight: '200' },
-  bodyWrap: { flex: 1, zIndex: 1 },
-  body: { flex: 1 },
-  bodyContent: { paddingVertical: 20, paddingHorizontal: 16, gap: 14 },
   warning: { color: Tokens.palette.amber, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 10, marginTop: 8 },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', zIndex: 1 },
   emptyText: { color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.semiBold, fontSize: 18 },
@@ -879,13 +830,6 @@ const styles = themedStyles(() => ({
   receiptLine: { flexShrink: 0, paddingVertical: 6, paddingHorizontal: 16 },
   voiceDock: { paddingHorizontal: 16, paddingBottom: 26, zIndex: 1 },
   receiptText: { textAlign: 'center', fontFamily: Fonts.rajdhani.medium, fontSize: 14, color: Tokens.palette.muted },
-  footer: { borderTopWidth: 1, paddingTop: 12, paddingHorizontal: 16, gap: 13, backgroundColor: Tokens.palette.ink, zIndex: 1 },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  navButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, borderWidth: 1, borderRadius: 4, paddingVertical: 12, paddingHorizontal: 14 },
   backButton: { backgroundColor: 'transparent', paddingHorizontal: 12 },
-  grow: { flex: 1 },
-  navText: { fontFamily: Fonts.rajdhani.bold, fontSize: 15.5 },
-  unanswered: { backgroundColor: 'transparent', borderColor: Tokens.palette.line },
   sending: { opacity: 0.6 },
-  flip: { transform: [{ scaleX: -1 }] },
 }));
