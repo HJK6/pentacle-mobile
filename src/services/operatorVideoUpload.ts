@@ -5,7 +5,9 @@ export type VideoTarget =
   /** `thread` is the thread whose own chat this agent has. */
   | { kind: 'agent'; id: string; host: string; session: string; generation: string; thread?: string }
   | { kind: 'home'; id: string; threadHome: boolean; protectedHome: boolean }
-  | { kind: 'thread'; id: string; assignment: string };
+  | { kind: 'thread'; id: string; assignment: string; lead?: { stream_id: string; generation: string } };
+/** A composer that takes videos. `thread` names the thread whose own chat the agent has. */
+export type VideoDestination = { streamId: string; thread?: string } | { threadId: string };
 export type VideoOffer = { target: VideoTarget; scope: string; maxBytes: number };
 export type PickedVideo = { uri: string; file: VideoFile; offer: VideoOffer };
 export type VideoRpc = (verb: 'begin'|'append'|'finish'|'get'|'cancel'|'limits',

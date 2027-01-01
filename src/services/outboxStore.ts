@@ -1,5 +1,5 @@
-import { registeredDraftKey, isRecordRefusal, sameThreadIntent, videoDraftKey, videoThreadIntent, type RecordRefusal } from './threadSendProtocol';
-import type { VideoTarget, VideoFile } from './operatorVideoUpload';
+import { registeredDraftKey, isRecordRefusal, sameThreadIntent, videoComposer, videoDraftKey, videoThreadIntent, type RecordRefusal } from './threadSendProtocol';
+import type { VideoDestination, VideoTarget, VideoFile } from './operatorVideoUpload';
 import { chatVideoAttachment, type ChatVideo, threadMedia, type ThreadMedia, logTelemetry, validThreadOpening, validDecision, type ClosedDecision, type ThreadOpening, type OpeningChange } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from './mobileTelemetryEvents';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -46,6 +46,7 @@ export type OutboxVideo = Base & {
   file: VideoFile;
   caption: string;
   logicalId: string;
+  composer?: VideoDestination;
   draftRevision?: string;
   video?: ChatVideo;
   dispatched?: boolean;
@@ -57,6 +58,8 @@ function validVideoEntry(e: OutboxVideo): boolean {
   const text = (v: unknown) => typeof v === 'string' && !!v.trim();
   return videoRequest.test(e.id) && e.logicalId === 'video-' + e.id.slice(11)
     && (e.draftRevision === undefined || text(e.draftRevision))
+    && (e.composer === undefined || !!e.composer && ('threadId' in e.composer ? text(e.composer.threadId)
+      : text(e.composer.streamId) && (e.composer.thread === undefined || text(e.composer.thread))))
     && typeof e.caption === 'string' && text(t.id) && text(f.name) && /\.(mov|mp4)$/i.test(f.name)
     && Number.isSafeInteger(f.bytes) && f.bytes > 0 && Number.isSafeInteger(f.durationMs) && f.durationMs >= 0
     && (e.video === undefined || !!chatVideoAttachment(e.video)) && (!e.dispatched || !!e.video)
@@ -315,12 +318,12 @@ export class OutboxStore {
     );
     // Only committed video rows own a draft revision during cleanup.
     const leaving = new Map(visible.flatMap(row => row.kind === 'video' && row.draftRevision
-      ? [[row.draftRevision, row.target] as const] : []));
+      ? [[row.draftRevision, videoComposer(row)] as const] : []));
     const words = (draft: DraftEntry) => {
-      const target = draft.revision ? leaving.get(draft.revision) : undefined;
-      if (!target) return draft.text;
-      const taken = draft.kind === 'thread_draft' ? target.kind === 'thread' && target.id === draft.threadId
-        : target.kind !== 'thread' && videoDraftKey(target) === draft.streamId;
+      const from = draft.revision ? leaving.get(draft.revision) : undefined;
+      if (!from) return draft.text;
+      const taken = draft.kind === 'thread_draft' ? 'threadId' in from && from.threadId === draft.threadId
+        : !('threadId' in from) && videoDraftKey(from) === draft.streamId;
       return taken ? '' : draft.text;
     };
     const held = [...this.records.values()].filter(e => !e.removed && e.scopeHash !== this.scope &&
@@ -516,8 +519,9 @@ export class OutboxStore {
         await this.cleanup(await this.commit({...entry, removed:true}));
         continue;
       }
-      if (entry.kind === 'video' && entry.draftRevision && entry.target.kind !== 'thread') {
-        const draft = this.records.get(this.key(entry.scopeHash,this.draftId(videoDraftKey(entry.target))));
+      const from = entry.kind === 'video' ? videoComposer(entry) : undefined;
+      if (entry.kind === 'video' && entry.draftRevision && from && !('threadId' in from)) {
+        const draft = this.records.get(this.key(entry.scopeHash,this.draftId(videoDraftKey(from))));
         if (draft?.kind === 'draft' && draft.text === entry.caption && draft.revision === entry.draftRevision)
           await this.commit({...draft,text:'',revision:this.io.uuid()});
         continue;
@@ -547,9 +551,10 @@ export class OutboxStore {
       if ((value.kind === 'text' || value.kind === 'photo' || value.kind === 'video') && value.draftRevision) {
         const draftKey = this.findSubmitted(scopeHash, value.draftRevision);
         if (!draftKey && value.kind !== 'photo') {
+          const from = value.kind === 'video' ? videoComposer(value) : undefined;
           const composer = value.kind === 'text'
             ? this.draftId(value.registration ? registeredDraftKey(value.registration) : value.streamId)
-            : value.target.kind === 'thread' ? this.threadDraftId(value.target.id) : this.draftId(videoDraftKey(value.target));
+            : 'threadId' in from! ? this.threadDraftId(from.threadId) : this.draftId(videoDraftKey(from!));
           await this.finishDraftWrite(this.key(scopeHash, composer), scopeHash);
         }
         if (draftKey) {
@@ -581,11 +586,12 @@ export class OutboxStore {
   private dropOutgoingDraft(saved: OutboxEntry) {
     if (!('draftRevision' in saved) || !saved.draftRevision) return;
     const {scopeHash, draftRevision} = saved;
-    if (saved.kind === 'video' && saved.target.kind === 'thread') {
-      if (scopeHash === this.scope) return this.clearThreadDraftIfRevision(saved.target.id, draftRevision).then(() => undefined);
+    const from = saved.kind === 'video' ? videoComposer(saved) : undefined;
+    if (from && 'threadId' in from) {
+      if (scopeHash === this.scope) return this.clearThreadDraftIfRevision(from.threadId, draftRevision).then(() => undefined);
       return;
     }
-    const owner = saved.kind === 'video' ? videoDraftKey(saved.target)
+    const owner = from ? videoDraftKey(from)
       : saved.kind === 'text' && (saved.registration ? registeredDraftKey(saved.registration) : saved.streamId);
     return this.dropSubmitted(scopeHash, draftRevision) ??
       (owner && scopeHash === this.scope && this.draftRevision(owner) === draftRevision ? this.setDraft(owner, '') : undefined);
@@ -632,10 +638,10 @@ export class OutboxStore {
     return work;
   }
   putVideo(scopeHash: string, target: VideoTarget, file: VideoFile, caption: string,
-           uri: string, draftRevision?: string) {
+           uri: string, draftRevision?: string, composer?: VideoDestination) {
     const key = this.io.uuid();
     const entry: OutboxVideo = { kind: 'video', scopeHash, target: clone(target), file: clone(file), caption,
-      draftRevision, id: 'send-video-' + key, logicalId: 'video-' + key, createdAt: this.io.now() };
+      composer, draftRevision, id: 'send-video-' + key, logicalId: 'video-' + key, createdAt: this.io.now() };
     return this.admitMedia(async () => {
       await this.restore();
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');

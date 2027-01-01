@@ -2142,7 +2142,7 @@ describe('thread media on the shared composer', () => {
     swap(require('expo-file-system/legacy'),'getInfoAsync',async()=>({exists:true,isDirectory:false,size:123}));
     swap(require('expo-file-system/legacy'),'deleteAsync',(async (s)=>{calls.push('delete '+s);}));
     const tracks=jest.spyOn(require('../src/services/videoTracks'),'checkVideoTracks').mockResolvedValue(undefined);
-    const validation=jest.spyOn(require('../src/services/operatorVideoSend'),'recordingOffer');
+    const validation=jest.spyOn(require('../src/services/operatorVideoSend'),'recordingStays');
     try {
       show={...capable,media_protocol:'thread_media_v1',operator_video_target:'assigned'};
       await act(async()=>socket.message({type:'snapshot',sessions:[assistantVoiceOrigin()],events:[],capabilities:{operator_videos_v1:true}}));
@@ -2185,21 +2185,19 @@ describe('thread media on the shared composer', () => {
       }
       await act(async()=>{done();await pending;});
       await waitFor(()=>expect(validation).toHaveBeenCalled());
-      const offer=await validation.mock.results[0].value;
-      if(action==='unchanged') expect(frames('thread_ledger.thread.show').length-looks).toBe(1);
-      if(replaced) expect(offer).toBeUndefined();
-      else if(action!=='other account') expect(offer?.target?.assignment).toBe('assigned');
+      expect(validation.mock.results[0].value).toBe(action!=='other account');
+      // Nobody is asked now. Who leads the thread matters when the video is sent.
+      if(action==='unchanged') expect(frames('thread_ledger.thread.show')).toHaveLength(looks);
       await act(async()=> {await jest.advanceTimersByTimeAsync(100);});
       if(typed) expect(screen.getByTestId('composer-input').props.value).toBe(words);
       expect(alert.mock.calls.map(call=>call[0])).toEqual([...(denied ? ['Recording not saved'] : []),
-        ...(replaced ? ['The thread’s agent changed.'] : []), ...(action==='other account' ? ['Account or connection changed. Start recording again.'] : [])]);
+        ...(action==='other account' ? ['Account or connection changed. Start recording again.'] : [])]);
       const gone=calls.filter(call=>call.startsWith('delete'));
-      // Photos has the recording: both files go when it is refused. Without Photos the original stays and our export goes.
+      // Photos has the recording: both files go when another account came. What is attached keeps the one file it needs.
       if(library) expect(gone).toEqual([]);
-      else if(action==='denied new agent') expect(gone).toEqual(['delete '+uri]);
-      else expect(gone).toEqual(['delete '+source, ...(replaced || action==='other account' ? ['delete '+uri] : [])]);
+      else expect(gone).toEqual(['delete '+source, ...(action==='other account' ? ['delete '+uri] : [])]);
       expect(frames('chat_video.begin')).toHaveLength(0);
-      expect(!!screen.queryByTestId('composer-attachment-remove-0')).toBe(!replaced && action!=='other account');
+      expect(!!screen.queryByTestId('composer-attachment-remove-0')).toBe(action!=='other account');
       if(action==='discard'){
         fireEvent.press(screen.getByTestId('composer-attachment-remove-0'));
         await act(async()=>{await jest.advanceTimersByTimeAsync(50);});
@@ -11831,15 +11829,20 @@ describe('reopening a thread started on this phone', () => {
       await waitFor(() => expect(saved()).toEqual([expect.objectContaining({ caption: words })]));
     });
 
-    test.each(['camera', 'library'])('is refused with the known words once another agent leads the thread (%s)', async from => {
+    test.each(['camera', 'library'])('another agent gets it only after the known words, by a tap on Retry (%s)', async from => {
       await choose(from);
       show = ledBy(next, { chat: next });
       await videos(first, next);
       await finish();
-      expect(alert.mock.calls.map(call => call[1] ?? call[0])).toEqual(['The thread’s agent changed.']);
-      expect(chip()).toBe(false);
-      expect(composer().props.value).toBe(words);
-      expect([...saved(), ...frames('send')]).toEqual([]);
+      // Nothing is thrown away. Without Photos this can be the only copy.
+      expect({ chip: chip(), words: composer().props.value, alerts: alert.mock.calls }).toEqual({ chip: true, words, alerts: [] });
+      fireEvent.press(sendButton());
+      await waitFor(() => expect(screen.getByText('The thread’s agent changed.')).toBeTruthy());
+      expect(saved()).toEqual([expect.objectContaining({ caption: words, error: 'chat_agent_changed', target: expect.objectContaining({ id: first.stream_id, thread: thread_id }) })]);
+      expect([...frames('chat_video.begin'), ...frames('send')]).toEqual([]);
+      fireEvent.press(screen.getByLabelText('Retry sending'));
+      await waitFor(() => expect(frames('chat_video.limits').at(-1)).toMatchObject({ recipient: { kind: 'agent', id: next.stream_id, generation: next.generation } }));
+      expect(saved()).toEqual([expect.objectContaining({ caption: words, target: expect.objectContaining({ id: next.stream_id, thread: thread_id }) })]);
     });
 
     test.each(['ready', 'being made ready'])('shows the same in both composers of the thread (%s)', async state => {

@@ -1,6 +1,6 @@
 import { outboxStore } from '../../services/outboxStore';
 import { VideoSendRows, videoDetails } from '../VideoSendRows';
-import { offerFor, recordingOffer, recordingRefusal, sendVideo, videoOffer, type VideoDestination } from '../../services/operatorVideoSend';
+import { recordingRefusal, recordingStays, sendVideo, videoOffer, type VideoDestination } from '../../services/operatorVideoSend';
 import { ONE_VIDEO, VIDEO_FORMAT } from '../../services/operatorVideoUpload';
 import { hasChatVideo, sameChatVideo } from 'pentacle-chat-core';
 import { openExistingThread } from '../../services/threadNavigation';
@@ -6501,7 +6501,6 @@ type DraftCheck = (purpose?: 'destination') => boolean;
 type Send = (text: string, attachments?: ChatAttachment[], thumbs?: RenderAttachment[], upload?: StagedUpload,
   onAdmitted?: () => void, current?: DraftCheck, submitted?: string) => Promise<void>;
 const claimedRecords = new Set<string>();
-class AgentChangedError extends Error {}
 
 // The outboxes have different admission boundaries. Stream photos are durable
 // before upload. Record photos claim their original draft after upload.
@@ -6527,10 +6526,8 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
         const video = assets[0]?.video;
         if (assets.length !== 1 || !video || media?.saved?.attachments?.length || media?.saved?.voice) return;
         if (cancelled() || !destination) return;
-        const offer = offerFor(video.offer, destination);
-        if (!offer) throw new AgentChangedError(recordingRefusal(video.offer));
         const caption = claim?.ownsWords === false ? '' : record?.value ?? value;
-        await sendVideo({...video, offer}, caption, () => {
+        await sendVideo(video, caption, () => {
           claim?.release();
           saved?.();
           if (current() && claim?.ownsWords !== false) {
@@ -6541,7 +6538,7 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
           if (epoch === stagingGeneration()) setSelected(now => now.filter(asset => !assets.includes(asset)));
           // The saved message has its own copy.
           for (const asset of assets) void releaseRecording(asset, true);
-        }, typeof media?.revision === 'string' ? media.revision || undefined : undefined);
+        }, typeof media?.revision === 'string' ? media.revision || undefined : undefined, destination);
       } finally { if (key) claimedRecords.delete(key); claim?.release(); }
       return;
     }
@@ -6675,11 +6672,12 @@ export function ComposerBar({
   const [stagedAttachments, setStagedAttachments] = staging;
   const stagedVideo = stagedAttachments.some(asset => !!asset.video);
   const [retrySelection, setRetrySelection] = useState<typeof stagedAttachments>();
-  const videoDestination: VideoDestination | undefined = registration?.addressed || replyTo || !offerDocuments ? undefined
+  // Waiting videos stay listed while their thread takes no new ones.
+  const videoComposer: VideoDestination | undefined = registration?.addressed || replyTo || !offerDocuments ? undefined
     : registration ? {streamId:registration.streamId, thread:registration.threadId}
-    : record ? threadVoiceDestination && !threadVoiceDestination.closedDecision && mediaDraft?.enabled
-      ? {threadId:threadVoiceDestination.threadId} : undefined
+    : record ? threadVoiceDestination && {threadId:threadVoiceDestination.threadId}
     : streamId ? {streamId} : undefined;
+  const videoDestination = record && (threadVoiceDestination?.closedDecision || !mediaDraft?.enabled) ? undefined : videoComposer;
   const mediaEpoch = useRef(0);
   useLayoutEffect(() => () => { mediaEpoch.current++; }, [mediaEnabled, mediaDraft?.target, mediaDraft?.revision, setStagedAttachments]);
   const [moreExpanded, setMoreExpanded] = useState(false);
@@ -6816,7 +6814,7 @@ export function ComposerBar({
         const asset = picked.find(item => item?.video);
         if (asset?.video) {
           // Words typed, a tab left or a connection renewed meanwhile do not touch it: it goes to the draft it was made for.
-          const ours = await recordingOffer(asset.video.offer) && scope === stagingGeneration();
+          const ours = recordingStays(asset.video.offer) && scope === stagingGeneration();
           if (!ours || making.staged().length) {
             void releaseRecording(asset);
             return onError(ours ? ONE_VIDEO : recordingRefusal(asset.video.offer));
@@ -6911,7 +6909,7 @@ export function ComposerBar({
     } catch (error) {
       // A local save failed. Keep this selection and the editable caption together.
       if (!stagedVideo) onError(error instanceof Error ? error.message : `Failed to send message to ${host}`);
-      else if (error instanceof Error && (error instanceof AgentChangedError || error.message === VIDEO_FORMAT || error.message.startsWith('This video is ')))
+      else if (error instanceof Error && (error.message === VIDEO_FORMAT || error.message.startsWith('This video is ')))
         onError(error.message);
       else if (!released && epoch === mediaEpoch.current) setRetrySelection(stagedAttachments);
     }
@@ -6934,7 +6932,7 @@ export function ComposerBar({
         accessibilityElementsHidden={voiceHidesComposer} importantForAccessibility={voiceHidesComposer ? 'no-hide-descendants' : 'auto'}
         style={voiceHidesComposer ? { opacity: 0 } : undefined}
         onLayout={(event) => { const height = event.nativeEvent.layout.height; if (height > 0) setComposerSlotHeight(height); }}>
-      {videoDestination && <VideoSendRows destination={videoDestination} accent={chrome.accent} />}
+      {videoComposer && <VideoSendRows destination={videoComposer} accent={chrome.accent} />}
       {savedImages?.length ? <View style={styles.attachmentStrip}>
         {savedImages.map((image, index) => <View key={image.key + index} style={styles.attachmentThumbWrap}>
           <RestoredPhoto image={image} index={index} />

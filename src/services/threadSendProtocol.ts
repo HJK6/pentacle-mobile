@@ -1,5 +1,6 @@
 import { acceptsThreadMedia, threadMedia, type ThreadMedia, matchesRecordTarget, hasThreadAppendTarget, threadRecordAppend, type ThreadShow } from 'pentacle-chat-core';
 import type { ThreadOutboxIntent, OutboxVideo } from './outboxStore';
+import type { VideoDestination } from './operatorVideoUpload';
 export type PhotoClaim = { requestId: string; onPersisted: () => void };
 export type RecordSend = (text: string, onConsumed?: () => void, media?: ThreadMedia, claim?: PhotoClaim) => void | Promise<void>;
 
@@ -11,14 +12,16 @@ export type RecordRefusal = typeof recordRefusals[number];
 export function isRecordRefusal(code: unknown): code is RecordRefusal {
   return recordRefusals.some((value) => value === code);
 }
-/** The draft a video's words come from. */
-export const videoDraftKey = (target: OutboxVideo['target']) =>
-  target.kind === 'agent' && target.thread ? threadChatDraftKey(target.thread) : target.id;
+/** The composer a waiting video was written in. Where it goes can change, its words still come from there. */
+export const videoComposer = ({composer, target}: Pick<OutboxVideo, 'target'> & Partial<Pick<OutboxVideo, 'composer'>>): VideoDestination => composer
+  ?? (target.kind === 'thread' ? {threadId:target.id} : {streamId:target.id, ...(target.kind === 'agent' && {thread:target.thread})});
+export const videoDraftKey = (where: VideoDestination) => 'threadId' in where ? where.threadId
+  : where.thread ? threadChatDraftKey(where.thread) : where.streamId;
 export function videoThreadIntent(entry: OutboxVideo): ThreadOutboxIntent | undefined {
   const {target, video} = entry;
   if (!entry.dispatched || target.kind !== 'thread' || !video) return;
   return {protocol:'composite_v2', threadId:target.id, requestId:entry.id, input:entry.caption,
-    draftRevision:entry.draftRevision, ...threadMedia({attachments:[video], operator_video_target:target.assignment})};
+    draftRevision:'threadId' in videoComposer(entry) ? entry.draftRevision : undefined, ...threadMedia({attachments:[video], operator_video_target:target.assignment})};
 }
 
 export function sameThreadIntent(a: ThreadOutboxIntent, b: ThreadOutboxIntent) {
