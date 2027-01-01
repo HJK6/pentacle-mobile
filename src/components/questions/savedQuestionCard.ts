@@ -1,4 +1,4 @@
-import { questionSnoozeSupported, type PentacleStreamState } from 'pentacle-chat-core';
+import { privateQuestionCard, questionSnoozeSupported, type PentacleStreamState } from 'pentacle-chat-core';
 
 import { selectAssistantIdentity } from '../../services/assistantIdentity';
 import { getPentacleStreamState } from '../../services/pentacleStream';
@@ -33,7 +33,8 @@ export function savedQuestionCard(entries: readonly QuestionDeckEntry[], state: 
     ...(typeof lane === 'object' && { lane: resolveLaneIcon(lane) }),
     ...(typed && { kind: { kind: typed.kind, ...(typed.subkind && { subkind: typed.subkind }) } }),
   };
-  const secret = isSecretQuestion(question);
+  // A card for a code and one that shows a value are as private as one that asks for a secret.
+  const secret = isSecretQuestion(question) || privateQuestionCard(typed);
   // Without a title of its own, a secret card would give its body as one.
   const title = secret ? question.header ?? '' : typed ? question.header || question.prompt : head;
   const options = selectableMobileOptions(question).map(({ label, description }) => ({ label, ...(description && { description }) }));
