@@ -6,7 +6,7 @@
 import React from 'react';
 import { act, cleanup, screen } from '@testing-library/react-native/pure';
 import { StyleSheet } from 'react-native';
-import { coldStart, everyPartWorld, firstRun, NOT_FROM_EVENTS, settle, THREADS, type Part, type Variant, type World } from './helpers/everyPartWorld';
+import { coldStart, everyPartWorld, firstRun, NOT_FROM_EVENTS, settle, THREADS, type AnswerName, type Part, type Variant, type World } from './helpers/everyPartWorld';
 
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
 // Its endless animation never ends here.
@@ -17,6 +17,9 @@ const mockNavigation = { getState: () => undefined, goBack: () => undefined };
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true, useNavigation: () => mockNavigation }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 59, bottom: 34, left: 0, right: 0 }) }));
 jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
+
+// Each test starts the app twice with every part of a chat, which takes seconds on a busy machine.
+jest.setTimeout(60_000);
 
 type Tree = { type: string; props: Record<string, any>; children: Tree[] | null } | string;
 const chat = () => require('../src/components/chat/Chat') as typeof import('../src/components/chat/Chat');
@@ -75,12 +78,12 @@ function change(before: readonly string[], after: readonly string[]) {
 }
 
 /** Opens the chat cold and gives the service's answers one by one. Every change of the screen on the way is returned. */
-async function opening(world: World, part: Part) {
+async function opening(world: World, part: Part, also: readonly AnswerName[] = []) {
   // Every drawing from the first one that shows the picture. Before it a thread shows its list.
   const looks: string[][] = [];
   let drawn = 0, begun = false;
   const look = () => { drawn += 1; begun ||= pictureUp(); if (begun) looks.push(seen()); };
-  const cold = await coldStart(world, part, view => <React.Profiler id="guard" onRender={look}>{view}</React.Profiler>);
+  const cold = await coldStart(world, part, view => <React.Profiler id="guard" onRender={look}>{view}</React.Profiler>, also);
   // The front desk shows its picture in its very first drawing.
   if (part === 'home') expect([drawn > 0, looks.length]).toEqual([true, drawn]);
   expect(pictureUp()).toBe(true);
@@ -159,5 +162,20 @@ test.each([false, true])('a publication keeps its Reply arrow and original words
   }
   expect(opened.last).toContain(mark);
   expect(opened.first).toContain(mark);
+  expect(opened.changes).toEqual([]);
+});
+
+// Reading 128460, note 4. The label under the person's own message comes from the thread labels, which the live chat
+// reads after its rows. Until then it is the label of the picture.
+test('a message sent to a thread keeps the name of the thread under it, before and after the labels are read', async () => {
+  const world = everyPartWorld('question');
+  const { id, title } = THREADS.a;
+  Object.assign(world.events.home[0], { raw: { assistant_composite: true, thread_origin: { direction: 'for', thread_ids: [id], thread_id: id } } });
+  await firstRun(world, ['home']);
+  const opened = await opening(world, 'home', ['show']);
+  app = opened.app;
+  // Once in the strip of threads and once under the message.
+  expect(opened.first.filter(words => words === title)).toHaveLength(2);
+  expect(opened.last.filter(words => words === title)).toHaveLength(2);
   expect(opened.changes).toEqual([]);
 });

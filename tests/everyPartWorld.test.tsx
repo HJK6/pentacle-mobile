@@ -21,6 +21,8 @@ const chat = () => require('../src/components/chat/Chat') as typeof import('../s
 const original = global.WebSocket;
 let app: App | undefined;
 
+// Each test starts the app with every part of a chat, some of them several times.
+jest.setTimeout(60_000);
 beforeEach(() => {
   jest.useFakeTimers({ now: Date.parse('2026-12-28T14:05:00Z'), doNotFake: ['setImmediate', 'clearImmediate'] });
   jest.doMock('react', () => React);

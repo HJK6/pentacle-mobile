@@ -123,6 +123,10 @@ test('the threads above the saved messages have the colour they had, not a grey 
   expect(mark(a)).toBe('#55cfe7');
   // A thread without a known lane stays neutral.
   expect(mark(b)).not.toBe('#55cfe7');
+  // The label of a thread at a message has that colour, too.
+  const { savedLabels } = require('../src/components/chat/ThreadOriginRow') as typeof import('../src/components/chat/ThreadOriginRow');
+  const labels = savedLabels([{ to: [a, b] }], 'grey', false);
+  expect([labels.get(a)?.color, labels.get(b)?.color]).toEqual(['#55cfe7', 'grey']);
 });
 
 /** The service answers every ledger read of this socket from now on. */

@@ -271,11 +271,12 @@ export async function firstRun(world: World, parts: readonly Part[] = ['home', '
 }
 
 /** The app opens again on one chat. There is no connection yet, so only the saved copy is on the screen. */
-export async function coldStart(world: World, part: Part, wrap?: (view: React.ReactElement) => React.ReactElement): Promise<Cold> {
+export async function coldStart(world: World, part: Part, wrap?: (view: React.ReactElement) => React.ReactElement, also: readonly AnswerName[] = []): Promise<Cold> {
   const app = await start();
   const { give } = service(app, world);
   await look(part, wrap);
-  return { app, answers: ORDER[part].map(name => ({ name, give: () => give(name) })) };
+  // `also` names what a changed world makes the chat ask besides.
+  return { app, answers: [...ORDER[part], ...also].map(name => ({ name, give: () => give(name) })) };
 }
 
 /** Lets the time pass until the picture has gone and the live chat rests. */
