@@ -139,7 +139,9 @@ export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading =
   // behind the saved text, so no loading sign comes between the two.
   if (off || (ready && !saved)) passed.current = true;
   const covered = !!saved && !passed.current;
-  if (covered) shown.current ??= saved;
+  // A copy that is deleted or refused takes the parts of it that still stand in the live chat along.
+  if (!saved) shown.current = undefined;
+  else if (covered) shown.current ??= saved;
   const spent = useRef<SavedPlace['spent']>(new Set()).current;
   const place = useMemo(() => ({ thread, chat, shown: shown.current, spent, questionsRead, recapRead }), [thread, chat?.stream_id, chat?.generation, shown.current, questionsRead, recapRead]);
   useEffect(() => {

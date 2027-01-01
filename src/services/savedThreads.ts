@@ -208,8 +208,8 @@ function savedItem(value: unknown, read: Read): SavedItem {
     summary: some(of.summary, points => { const { text: short, revision } = fields(points); return { text: text(short, SAVED_TEXT), revision: amount(revision) }; }),
     laneUpdate: some(of.laneUpdate, lane => {
       const update = parseLaneUpdateEvent({ publish_kind: 'lane_update', raw: { lane_update: lane } }) ?? wrong();
-      // The card shows neither its source nor the states of the lane.
-      return { update_id: code(update.update_id), lane_id: '-', kind: update.kind, title: text(update.title, SAVED_LINE), summary: text(update.summary, SAVED_TEXT), ts: when(update.ts) ?? '',
+      // The card shows neither its ids, its source nor the states of the lane.
+      return { update_id: '-', lane_id: '-', kind: update.kind, title: text(update.title, SAVED_LINE), summary: text(update.summary, SAVED_TEXT), ts: when(update.ts) ?? '',
         source: { type: '', id: '' }, state: null, prior_state: null, owner_kind: null };
     }),
     dashboardLink: some(of.dashboardLink, board => {
@@ -368,9 +368,10 @@ function itemMessage(row: PentacleTranscriptItem): SavedMessage | undefined {
   const text = !row.text.trim() ? '' : secret ? NOT_SAVED : row.disclosure ? plain(row.text, SAVED_LINE) : isMessage(row) ? messageWords(row.text, row.isUser) : row.text;
   // A file in a form that the phone cannot read has no place in the picture.
   const attachments = row.attachments?.flatMap(file => attempt(() => savedFile(file, fromScreen)) ?? []);
-  const item = attempt(() => savedItem({ ...row, text, timestamp: when(row.timestamp), attachments: attachments?.length ? attachments : undefined,
+  // Read back as the file will read it: one wrong row in the file costs the whole copy.
+  const item = attempt(() => savedItem(savedItem({ ...row, text, timestamp: when(row.timestamp), attachments: attachments?.length ? attachments : undefined,
     threadOrigin: row.threadOrigin && attempt(() => savedLabel(row.threadOrigin, fromScreen)), summary: row.isUser && !secret && row.summary && !looksSecret(row.summary.text) ? row.summary : undefined,
-    ...(row.disclosure && secret && { disclosure: { ...row.disclosure, previewText: NOT_SAVED, previewTail: '' } }) }, fromScreen));
+    ...(row.disclosure && secret && { disclosure: { ...row.disclosure, previewText: NOT_SAVED, previewTail: '' } }) }, fromScreen), fromFile));
   // A divider is a line, with or without words.
   return item && (item.text || item.attachments || item.laneUpdate || item.dashboardLink || item.voice || item.displayRule === 'terminal:divider')
     ? { mine: row.isUser, ...(item.timestamp && { at: item.timestamp }), text: '', row: item } : undefined;
