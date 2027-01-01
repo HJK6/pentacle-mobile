@@ -5841,7 +5841,7 @@ function ChatViewport({
   // questions and knows its recap. Then the live part has its place, or it goes.
   const place = React.useContext(SavedPlace);
   const atHome = place?.thread === 'home';
-  const homeDeck = usePentacleStreamSelectorWhen(atHome, state => state.hasHydrated && state.connected ? selectQuestionDeck(state) : undefined);
+  const homeDeck = usePentacleStreamSelectorWhen(atHome, state => atHome && state.hasHydrated && state.connected ? selectQuestionDeck(state) : undefined);
   const questionsRead = atHome ? !!homeDeck : !!place?.questionsRead;
   const deck = threadDeck ? threadDeck.entries : homeDeck;
   const deckShown = useQuestionCardVisibility(threadDeck?.store ?? questionCardStore).shown;

@@ -91,7 +91,7 @@ function SavedChat({ chat, streamId, direct, header, lineColor }: { chat: Saved;
   // The block below the newest message: the open question as its card, or the recap of a quiet thread.
   const below = chat.below?.question || chat.below?.recap ? <View testID="saved-below" pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
     {chat.below.question ? <StillQuestionCard card={chat.below.question} /> : <RecapWords recap={chat.below.recap!} next={chat.below.next} />}
-  </View> : null;
+  </View> : undefined;
   return <View testID="saved-chat" style={[StyleSheet.absoluteFill, { backgroundColor: p.ink }]}>
     <View pointerEvents="none" style={StyleSheet.absoluteFill}><Starfield /></View>
     {header}
