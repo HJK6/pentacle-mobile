@@ -113,6 +113,20 @@ describe('rows of every kind', () => {
     expect(onDisk()).not.toContain('spec-canary');
   });
 
+  // The service names an update after its lane and its source, which can have 200 characters.
+  test('a lane card with an ID as the service writes it does not cost the copy at the next start', async () => {
+    const id = 'lane-update:wl-0123456789abcdef:' + 'spec_house__build_the_whole_front_door_2026_12/milestone#2';
+    app = await open([homeSession(), agent()], [saidAtHome(1, 'The door stands', { publish_kind: 'lane_update', raw: { assistant_composite: true, lane_update: { ...update, update_id: id } } }), said(2, 'An answer')]);
+    await app.listed([row(a)]);
+    app.saved.hold(a, { chat });
+    leave();
+    expect(app.saved.home()!.rows).toHaveLength(1);
+    await again();
+    expect(rowsOf(app.saved.home())[0]?.laneUpdate).toMatchObject({ title: 'House', summary: 'The door stands' });
+    expect(app.saved.chat(a)?.rows).toHaveLength(1);
+    expect(onDisk()).not.toContain('lane-update:');
+  });
+
   test('dividers, turn summaries and the compacted note are saved as the chat names them', () => {
     const { savedRow } = require('../src/services/savedThreads') as typeof import('../src/services/savedThreads');
     const item = (displayRule: string, text: string) => ({ id: '9', timestampLabel: '', label: '', tone: 'system', provider: 'codex', source: '', text,
