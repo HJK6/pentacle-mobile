@@ -6649,6 +6649,20 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
   return {composer: record?.value ?? value, setComposer: record?.edit ?? edit, staging, submit};
 }
 
+/**
+ * The text field as the live chat draws it, for the saved picture of a chat: nothing can be touched,
+ * focused or read out. A direct chat passes its stream and shows its own draft. The draft of a thread
+ * is not under a stream, so a thread passes none.
+ */
+export function StillComposer({ streamId, chrome }: { streamId?: string; chrome: HostChrome }) {
+  const nothing = () => undefined;
+  return <View testID="saved-composer" pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+    style={[styles.composerWrap, { paddingBottom: COMPOSER_CLOSED_BOTTOM_INSET }]}>
+    <ComposerBar streamId={streamId} conversationVisible={false} host="" chrome={chrome} disabled dismissToken={0} refocusToken={0}
+      onFocus={nothing} onError={nothing} />
+  </View>;
+}
+
 export function ComposerBar({
   record, registration, threadVoiceDestination,
   streamId,
