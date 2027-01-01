@@ -11931,6 +11931,23 @@ describe('reopening a thread started on this phone', () => {
         expect(frames(append)).toHaveLength(0);
       });
 
+      test.each(['this', 'another'])('is settled only by a history page of its own thread (%s)', async owner => {
+        appendReply = () => undefined;
+        lookup = { state: 'unknown' };
+        fireEvent.press(sendButton()); await pass(3000);
+        const { request_id } = frames(append)[0];
+        await pass(31000);
+        expect(saved()).toHaveLength(1);
+        const echo = { ...wire.timeline.entries[1], subject_id: request_id, request_id, opening_words: words, text: words, attachments: [movie] };
+        timeline = { ...wire.timeline, thread_id: owner === 'this' ? thread_id : 'thr-' + 'e'.repeat(32), entries: [echo],
+          next_key: [echo.happened_at, echo.subject_id, echo.subject_kind, echo.subject_stream] };
+        const reads = historyFrames().length;
+        await cleanupAsync(); render(<ThreadsScreen initialThreadId={thread_id} />);
+        await pass(2500);
+        expect(historyFrames().length).toBeGreaterThan(reads);
+        expect(saved()).toHaveLength(owner === 'this' ? 0 : 1);
+      });
+
       test.each(['before', 'after'])('can be cancelled during the last read %s the claim', async mode => {
         let held: { request_id?: unknown } | undefined;
         showReply = frame => {

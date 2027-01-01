@@ -7871,6 +7871,7 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string, acc
 async function settleVideos(threadId: string, history: unknown) {
   const waiting = outboxStore.unsettledVideos(threadId);
   if (!waiting.length) return;
+  if (history && typeof history === 'object' && 'thread_id' in history && history.thread_id !== threadId) return;
   const sent = new Set(decodeThreadTimeline(history)?.entries.filter(threadHistorySent).map(entry => entry.request_id));
   for (const video of waiting) {
     const {request} = videoPair(video);
