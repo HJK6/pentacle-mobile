@@ -11845,6 +11845,22 @@ describe('reopening a thread started on this phone', () => {
       expect(saved()).toEqual([expect.objectContaining({ caption: words, target: expect.objectContaining({ id: next.stream_id, thread: thread_id }) })]);
     });
 
+    test('stays listed with its Retry while the thread takes no new videos', async () => {
+      await choose('camera');
+      await finish();
+      show = ledBy(next, { chat: next });
+      await videos(first, next);
+      fireEvent.press(sendButton());
+      await waitFor(() => expect(screen.getByText('The thread’s agent changed.')).toBeTruthy());
+      // The change is still being confirmed: the thread has the composer, and its record offers no media.
+      show = ledBy(next, { replacement: { operation_id: 'op', state: 'confirming' }, media_protocol: undefined });
+      await act(async () => jest.advanceTimersByTimeAsync(15_500));
+      await waitFor(() => expect(screen.getByTestId('composer-input')).toBeTruthy());
+      expect(screen.getByText('The thread’s agent changed.')).toBeTruthy();
+      expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+      expect(saved()).toHaveLength(1);
+    });
+
     test.each(['ready', 'being made ready'])('shows the same in both composers of the thread (%s)', async state => {
       await choose('camera');
       if (state === 'ready') await finish();
