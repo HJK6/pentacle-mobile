@@ -168,3 +168,16 @@ test('the full view keeps every row', () => {
   const rows = [...asked, notice(REMINDER), says('Need the change format.'), says('Nothing new.'), worked(38)];
   assert.ok(shown(state(rows), { includeTools: true }).includes('Nothing new.'));
 });
+
+test('the staged start of a new lead is never shown, wherever the page begins', () => {
+  const start: Row = ['USER', `[from fixture:desk] [send:spawn-abc]\nRead /tmp/pentacle-prompt-stage/pentacle-initial-prompt-${'a'.repeat(64)}.txt and follow the complete prompt exactly.`,
+    { raw: { input_source_kind: 'TELL', tell_id: 'spawn-abc', private_thread_start: true } }];
+  const named = says('Nothing new.', { raw: { private_last_line: true } }), after = [user('Thanks'), says('Gladly.'), worked(1)];
+  const rest = ['Thanks', 'Gladly.', 'Worked for 1s'];
+  assert.deepEqual(shown(state([start, named, worked(2), ...after])), rest);
+  assert.deepEqual(shown(state([start, ...after])), rest);
+  // A real first line to the agent keeps its place, and so does every answer.
+  const open: Row = [start[0], start[1], { raw: { input_source_kind: 'TELL', tell_id: 'spawn-abc' } }];
+  assert.equal(shown(state([open, ...after])).length, rest.length + 1);
+  assert.deepEqual(shown(state([start, says('The ink is dry.'), worked(2), ...after])), ['The ink is dry.', 'Worked for 2s', ...rest]);
+});
