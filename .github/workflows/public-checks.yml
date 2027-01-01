@@ -86,7 +86,7 @@ jobs:
         # They refuse an interpreter that can be overwritten, and look at their own storage folder.
         run: |
           chmod a-w "$(realpath "$(command -v node)")"
-          mkdir -p "$HOME/Library/PentacleMobileStorage"
+          mkdir -p "$HOME/Library/PentacleMobileStorage"/{Scratch,Evidence,State}
       - name: Release script tests
         # Two cases run only on the release host: the first needs its sim-queue, the second its macOS release.
         run: >-
