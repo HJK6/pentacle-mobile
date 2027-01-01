@@ -25,8 +25,9 @@ export type SavedFiling = { readonly items: readonly { readonly label: string; r
  * An answered question as its card shows it closed: who asked, what, and the answer that was sent.
  * Never a secret answer: such a card is not kept.
  */
-export type SavedAnswered = { readonly source: string; readonly header: string; readonly kind?: { readonly kind: string; readonly subkind?: string };
-  readonly words?: string; readonly selected: readonly string[]; readonly text?: string; readonly note?: string };
+export type SavedAnswered = { /** The stream that asked, for its mark. */ readonly from?: string; /** The icon key of its lane, when the mark is the lane's. */ readonly lane?: string; readonly source: string; readonly header: string;
+  readonly kind?: { readonly kind: string; readonly subkind?: string }; readonly words?: string; readonly selected: readonly string[];
+  /** More than one choice could be taken, which gives the taken ones another mark. */ readonly multi?: true; readonly text?: string; readonly note?: string };
 
 /** What a saved message carries besides its own words. */
 export type SavedRowParts = {
@@ -72,4 +73,5 @@ export type SavedQuestionCard = {
 
 /** The block below the newest message. */
 export type SavedBelow = { readonly question?: SavedQuestionCard; /** The quiet recap of a thread, as the note words it. */ readonly recap?: string;
-  /** The line under the recap that says what comes next. */ readonly next?: string };
+  /** The line under the recap that says what comes next. */ readonly next?: string;
+  /** How many questions wait, as the button of the front desk counts them. */ readonly asked?: number };

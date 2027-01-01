@@ -37,7 +37,9 @@ import { questionSourceText, selectQuestionDeck, type QuestionDeckEntry } from '
 import { getHostMachineName, getHostTheme } from '../../config/local';
 import { useAssistantIdentity, ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import QuestionSourceMark from './QuestionSourceMark';
-import { Chevron, kindTitle, questionCardStyles, QuestionCardHeading } from './QuestionCardStill';
+import { Chevron, kindTitle, LaneMark, questionCardStyles, QuestionCardHeading } from './QuestionCardStill';
+import SourceMark from './SourceMark';
+import type { SavedAnswered } from '../../services/savedParts';
 import { questionSourceLane } from './questionSourceLane';
 import { questionCardStore, laneQuestionCardStore, useQuestionCardField, useQuestionCardVisibility } from './questionCardStore';
 import { sendableKeys, submitDeckAnswers } from './submitDeckAnswers';
@@ -91,16 +93,45 @@ export function CompletedQuestionCard({ streamId, question, answer }: CompletedQ
   const label = ['Answer sent', kindTitle(typedCardOf(question)), sourceText, question.header, ...selected, answer.text].filter(Boolean).join(', ');
   const accent = Tokens.palette.green;
   return (
+    <AnsweredFrame label={label} expanded={expanded} onToggle={() => setExpanded(value => !value)}
+      heading={<QuestionHeading current={current} assistant={assistant} accent={accent} sourceText={sourceText} counter="QUESTION" />}>
+      <SavedCardBody question={question} answer={answer} expanded={expanded} accent={accent} />
+    </AnsweredFrame>
+  );
+}
+
+/** The frame of an answered question: who asked, that the answer was sent, and the closed body. Without `onToggle` it does not open. */
+function AnsweredFrame({ heading, label, expanded, onToggle, children }: { heading: React.ReactNode; label: string; expanded: boolean; onToggle?: () => void; children: React.ReactNode }) {
+  const accent = Tokens.palette.green;
+  return (
     <View style={[styles.card, { borderColor: `${accent}88`, backgroundColor: Tokens.palette.ink }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded }} aria-expanded={expanded}
-        onPress={() => setExpanded(value => !value)} style={[styles.header, { paddingTop: 13, borderBottomColor: `${accent}33` }]}>
-        <QuestionHeading current={current} assistant={assistant} accent={accent} sourceText={sourceText} counter="QUESTION" />
+      <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded }} aria-expanded={expanded} disabled={!onToggle}
+        onPress={onToggle} style={[styles.header, { paddingTop: 13, borderBottomColor: `${accent}33` }]}>
+        {heading}
         <View style={styles.sent}><CheckIcon color={accent} /><Text style={styles.sentText}>Answer sent</Text></View>
         <View style={{ transform: [{ rotate: expanded ? '-90deg' : '90deg' }] }}><ChevronRightIcon color={Tokens.palette.muted} /></View>
       </Pressable>
-      <View style={styles.completedBody}>
-        <SavedCardBody question={question} answer={answer} expanded={expanded} accent={accent} />
-      </View>
+      <View style={styles.completedBody}>{children}</View>
+    </View>
+  );
+}
+
+/**
+ * The closed card of an answered question in the saved picture of a chat, from the words that were kept of it. The
+ * frame, the heading and the body are the ones of the live card. It takes no tap and reads nothing.
+ */
+export function StillAnsweredCard({ answered }: { answered: SavedAnswered }) {
+  const accent = Tokens.palette.green, from = answered.from ?? '';
+  const question = { header: answered.header, prompt: answered.header, options: answered.selected.map((label, index) => ({ index, label })), multiSelect: !!answered.multi } as unknown as MobileQuestionItem;
+  const answer = { selectedIndices: answered.selected.map((_, index) => index), text: answered.text ?? '', note: '' } as SavedQuestionAnswer;
+  return (
+    <View testID="saved-answered-card" pointerEvents="none">
+      <AnsweredFrame label={['Answer sent', answered.source, answered.header, ...answered.selected, answered.text].filter(Boolean).join(', ')} expanded={false}
+        heading={<QuestionCardHeading accent={accent} kind={answered.kind} counter="QUESTION" source={answered.source}
+          mark={answered.lane ? <LaneMark lane={answered.lane} accent={accent} />
+            : <SourceMark isAssistant={from === ASSISTANT_STREAM_ID} assistantSigil="djinni" machineName={getHostMachineName(from.split(':')[0])} accent={accent} size={32} />} />}>
+        <SavedCardBody question={question} answer={answer} expanded={false} accent={accent} />
+      </AnsweredFrame>
     </View>
   );
 }

@@ -13,6 +13,7 @@ import { answerClock, AssistantWords, EMPTY_COMPOSER_HEIGHT, hostChrome, movesSi
 import { StillFilingCards } from './ThreadFilingCards';
 import { RecapWords } from './ThreadRecapNote';
 import { StillQuestionCard } from '../questions/QuestionCardStill';
+import { StillAnsweredCard } from '../questions/QuestionDeckCard';
 import { OriginContext, ThreadOriginRow, type ThreadLabel } from '../chat/ThreadOriginRow';
 import { SavedPlace } from '../chat/SavedPlace';
 import { MessageTextStill } from '../MessageSelectableText';
@@ -68,7 +69,7 @@ function SavedChat({ chat, streamId, direct, header, lineColor }: { chat: Saved;
       : item.origin ? { direction: 'from' as const, threadId: item.origin.threadId, title: item.origin.title || undefined, colorKey: item.origin.colorKey }
       : item.to ? { direction: 'for' as const, threadIds: item.to } : undefined;
     // A row that is not a plain message is drawn by the row of the live chat, as a picture.
-    const shown = <MessageTextStill.Provider value>{item.row ? <StillRow item={item.row} chrome={chrome} /> : item.mine
+    const shown = <MessageTextStill.Provider value>{item.answered ? <StillAnsweredCard answered={item.answered} /> : item.row ? <StillRow item={item.row} chrome={chrome} /> : item.mine
       ? <SavedOwnRow summaryId={item.points && `saved-${key}`}><OwnWords text={item.text} timestamp={item.at} points={item.points} /></SavedOwnRow>
       : <AssistantWords id={`saved-${key}`} text={item.text} timestamp={item.at} chrome={chrome} />}</MessageTextStill.Provider>;
     // A screen reader takes an answer as one text, and finds no button beside the points of a long message.

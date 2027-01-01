@@ -6016,7 +6016,7 @@ function ChatViewport({
     }
     // A card the person closed is not on the screen, and is not kept.
     const question = ordinaryCards && deckShown && deck?.length ? savedQuestionCard(deck) : undefined;
-    const below = questionsRead && (atHome || place.recapRead) ? { ...(question && { question }), ...(quiet && recapWords(quiet.recap)) } : undefined;
+    const below = questionsRead && (atHome || place.recapRead) ? { ...(question && { question }), ...(quiet && recapWords(quiet.recap)), ...(atHome && homeDeck?.length && { asked: homeDeck.length }) } : undefined;
     savedThreads.holdParts(place.thread, { ...(statusRead && { lines, filings: cards }), ...(isOverdue.read && { notices }), ...((!labelsWait || !fromThreads) && { replies }),
       added: transcriptData, ...(below && { below }) }, place.chat);
   }, [place, inspecting, ready, transcriptData, sourceAdapter.markers, rowFilings, isOverdue, statusRead, ordinaryCards, deckShown, deck, questionsRead, atHome, quiet, labels, labelsWait]);

@@ -4,7 +4,8 @@ import * as SecureStore from 'expo-secure-store';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { decodeMessageSummary, parseDashboardLinkEvent, parseLaneUpdateEvent, parseMarkdown, parseNotificationAnswerNotice, parsePentacleQuestionAnswerText,
   peekEventsForStream, privateQuestionCard, selectSessionDetail, splitFencedText, threadAnswerId, type ChatAttachment, type PentacleNotification, type PentacleTranscriptItem } from 'pentacle-chat-core';
-import { ASSISTANT_STREAM_ID, givenAssistantName, keepAssistantName } from './assistantIdentity';
+import { ASSISTANT_STREAM_ID, givenAssistantName, keepAssistantName, selectAssistantIdentity } from './assistantIdentity';
+import { getHostTheme } from '../config/local';
 import { threadFilmMedia } from './chatFilm';
 import { selectChatBehind } from './chatRuns';
 import * as stream from './pentacleStream';
@@ -14,6 +15,8 @@ import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, thr
 import { threadInputRowId } from './threadSendProtocol';
 import { threadReceipts, threadEchoSent, threadHistorySent } from './threadTurnPresentation';
 import { swatchHue } from './threadLaneColors';
+import { resolveLaneIcon } from './workLanes';
+import { questionSourceLane } from '../components/questions/questionSourceLane';
 import { threadListCache } from './threadListCache';
 import { getUserPreference } from './userPreferences';
 import { voiceScopeHash } from './voiceTakeStore';
@@ -232,8 +235,8 @@ function savedFilings(value: unknown, read: Read): SavedRowParts['filings'] {
 const savedKind = (value: unknown, read: Read) => { const { kind, subkind } = fields(value); return filled({ kind: read.code(kind), subkind: some(subkind, read.code) }); };
 function savedAnswered(value: unknown, read: Read): SavedAnswered {
   const of = fields(value), long = (text: unknown) => read.text(text, SAVED_TEXT);
-  return filled({ source: read.text(of.source, SAVED_LINE), header: long(of.header), kind: some(of.kind, kind => savedKind(kind, read)), words: some(of.words, long),
-    selected: read.list(of.selected).map(label => read.text(label, SAVED_LINE)), text: some(of.text, long), note: some(of.note, long) });
+  return filled({ from: some(of.from, idOf), lane: some(of.lane, read.code), source: read.text(of.source, SAVED_LINE), header: long(of.header), kind: some(of.kind, kind => savedKind(kind, read)), words: some(of.words, long),
+    selected: read.list(of.selected).map(label => read.text(label, SAVED_LINE)), multi: some(of.multi, yes), text: some(of.text, long), note: some(of.note, long) });
 }
 /** A card that keeps its title only has no body here, whatever came with it. */
 function savedQuestion(value: unknown, read: Read): SavedQuestionCard {
@@ -249,11 +252,11 @@ function savedQuestion(value: unknown, read: Read): SavedQuestionCard {
     kind: some(of.kind, kind => savedKind(kind, read)), titleOnly });
 }
 function savedBelow(value: unknown, read: Read): SavedBelow {
-  const { question, recap, next } = fields(value);
-  return filled({ question: some(question, card => savedQuestion(card, read)), recap: some(recap, text => read.text(text, SAVED_TEXT)),
+  const { question, recap, next, asked } = fields(value);
+  return filled({ asked: some(asked || undefined, amount), question: some(question, card => savedQuestion(card, read)), recap: some(recap, text => read.text(text, SAVED_TEXT)),
     next: some(recap === undefined ? undefined : next, text => read.text(text, SAVED_TEXT)) });
 }
-const hasBelow = (below?: SavedBelow) => !!below?.question || !!below?.recap;
+const hasBelow = (below?: SavedBelow) => !!below?.question || !!below?.recap || !!below?.asked;
 /** A message of the file with its parts. What it is without them has been checked. */
 const withParts = (row: SavedMessage & Record<string, unknown>): SavedMessage => filled({ ...row, id: some(row.id, id => fromFile.text(id, SAVED_LINE)), added: some(row.added, yes),
   row: some(row.row, item => savedItem(item, fromFile)), lines: some(row.lines, lines => savedLines(lines, fromFile)), filings: some(row.filings, cards => savedFilings(cards, fromFile)),
@@ -397,15 +400,23 @@ type Question = NonNullable<PentacleNotification['question']> & { readonly quest
 const questionsOf = ({ question }: PentacleNotification) => question ? [question as Question, ...(question as Question).questions ?? []] : [];
 const isPrivate = (notification: PentacleNotification) => questionsOf(notification).some(({ card }) => privateQuestionCard(card));
 /** The answered card of a live row. */
-type Completed = { readonly question: { readonly question_id?: string; readonly header?: string; readonly prompt: string; readonly typed_card?: unknown;
+type Completed = { readonly streamId?: string; readonly question: { readonly question_id?: string; readonly header?: string; readonly prompt: string; readonly typed_card?: unknown; readonly multiSelect?: boolean;
   readonly options: readonly { readonly index: number; readonly label: string }[] }; readonly answer: { readonly selectedIndices: readonly number[]; readonly text: string; readonly note: string } };
 const completedOf = (row: PentacleTranscriptItem) => (row as { completed?: Completed }).completed;
 /** The closed card as words, without what it shows only when it is opened. A credential in any of them takes the whole card. */
-function answeredCard(source: string, { question, answer }: Completed): SavedAnswered | undefined {
+function answeredCard(state: StreamState, source: string, { streamId, question, answer }: Completed): SavedAnswered | undefined {
   const typed = record(question.typed_card) && typeof question.typed_card.kind === 'string' ? question.typed_card : undefined;
   if (privateQuestionCard(typed) || [question.prompt, answer.note].some(looksSecret)) return undefined;
   const subkind = typed?.kind === 'review' && !typed.report ? 'design' : typed?.subkind;
-  const card = attempt(() => savedAnswered({ source, header: question.header || question.prompt, kind: typed && { kind: typed.kind, subkind: subkind ?? undefined },
+  const lane = plainId(streamId) ? questionSourceLane(state, streamId) : undefined;
+  // Who asked, as the heading of the closed card words it. The row itself only says that it is a question.
+  if (streamId) {
+    const host = streamId.split(':')[0], session = state.sessions.find(item => item.stream_id === streamId);
+    source = streamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity(state).name
+      : [getHostTheme(host).label || host, session?.title || session?.display_name || session?.session_name || ''].filter(Boolean).join(' · ');
+    if (typed?.kind === 'review' && record(typed.design) && typeof typed.design.label === 'string') source += ' · ' + typed.design.label;
+  }
+  const card = attempt(() => savedAnswered({ from: plainId(streamId) ? streamId : undefined, lane: typeof lane === 'object' ? resolveLaneIcon(lane) : undefined, multi: question.multiSelect ? true : undefined, source, header: question.header || question.prompt, kind: typed && { kind: typed.kind, subkind: subkind ?? undefined },
     selected: question.options.filter(option => answer.selectedIndices.includes(option.index)).map(option => option.label), text: answer.text || undefined }, fromScreen));
   return card && ![card.header, card.text, ...card.selected].includes(NOT_SAVED) ? card : undefined;
 }
@@ -422,7 +433,7 @@ function addedMessage(state: StreamState, row: PentacleTranscriptItem): SavedMes
     const notification = questionOf(state, row) as PentacleNotification & { client_resolution_pending?: boolean; client_resolution_error?: string } | undefined;
     const answered = !!notification && ['answered', 'resolved'].includes(notification.state) && !notification.client_resolution_pending && !notification.client_resolution_error;
     const message = answered && !isPrivate(notification) && !looksSecret(row.text) ? itemMessage(row) : undefined;
-    const completed = completedOf(row), card = completed && answeredCard(row.label, completed);
+    const completed = completedOf(row), card = completed && answeredCard(state, row.label, completed);
     return message && (card || !completed) ? { ...message, ...sent, ...(card && { answered: card }) } : undefined;
   }
   // With a note of its own the source of a message of Home is missing.
@@ -517,7 +528,8 @@ const sameBinding = (left?: readonly [string, string], right?: readonly [string,
 /** A copy without the questions of these agents. */
 function unasked<T extends SavedChat | undefined>(chat: T, by: (streamId: string) => boolean): T {
   if (!chat?.below?.question || !by(chat.below.question.from)) return chat;
-  const { question, ...below } = chat.below;
+  // The count held that question, too, so it goes with it.
+  const { question, asked, ...below } = chat.below;
   return { ...chat, below: hasBelow(below) ? below : undefined };
 }
 const notEmpty = (chat: SavedChat | undefined) => !!chat && (chat.rows.length > 0 || hasBelow(chat.below));

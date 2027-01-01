@@ -108,7 +108,7 @@ export function Chevron({ color, flip = false }: { color: string; flip?: boolean
 }
 
 /** The lane mark in the heading, as `QuestionSourceMark` draws it for a lane it reads from the stream. */
-function LaneMark({ lane, accent }: { lane: string; accent: string }) {
+export function LaneMark({ lane, accent }: { lane: string; accent: string }) {
   return (
     <View style={[stillStyles.laneRing, { borderColor: accent }]}>
       <View style={stillStyles.laneIcon}>

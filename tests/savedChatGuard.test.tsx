@@ -20,7 +20,6 @@ jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock())
 
 type Tree = { type: string; props: Record<string, any>; children: Tree[] | null } | string;
 const chat = () => require('../src/components/chat/Chat') as typeof import('../src/components/chat/Chat');
-const copy = () => (require('../src/services/savedThreads') as typeof import('../src/services/savedThreads')).savedThreads;
 
 /** Parts that stand on the screen without words of their own. */
 const MARKS = /^(latest-threads|latest-thread-.+|composer-input|composer-mic-button|thread-status-chip|thread-menu-(mark|button)|thread-filing-mark|thread-reply-.+|design-link-preview|(assistant-)?message-image-\d+|thread-recap|terminal-divider-row|turn-summary-divider-row)$/;
@@ -114,9 +113,11 @@ test.each([
   ['the block below the newest message', (parts: Record<string, unknown>) => ({ ...parts, below: {} })],
 ] as const)('the guard fails when %s are not saved', async (_name, without) => {
   const world = everyPartWorld('question');
-  const saved = copy(), hold = saved.holdParts.bind(saved);
-  jest.spyOn(saved, 'holdParts').mockImplementation((thread, parts, lead) => hold(thread, without(parts as Record<string, unknown>) as typeof parts, lead));
-  await firstRun(world, ['a']);
+  // The first run loads the app anew, so the copy of that run is the one to change.
+  await firstRun(world, ['a'], begun => {
+    const hold = begun.saved.holdParts.bind(begun.saved);
+    jest.spyOn(begun.saved, 'holdParts').mockImplementation((thread, parts, lead) => hold(thread, without(parts as Record<string, unknown>) as typeof parts, lead));
+  });
   const opened = await opening(world, 'a');
   app = opened.app;
   expect(opened.changes.length).toBeGreaterThan(0);
