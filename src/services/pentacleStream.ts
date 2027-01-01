@@ -10874,7 +10874,10 @@ export async function sendPreparedVideo(entry: OutboxVideo) {
   const frame = sendPayloadForSession(session, {text:entry.caption,optimisticId:entry.logicalId,
     attachments:[{key:video.key, upload_id:video.upload_id, mime:video.mime}]});
   if (t.kind === 'agent') frame.expected_session_generation = t.generation;
-  const response = await sendCommandOnSocket<Record<string,unknown>>(frame,'video:send',{requestId:entry.id});
+  const thread = t.kind === 'agent' && t.thread;
+  if (thread && expectedChatSupported) frame.expected_chat = { thread_id: thread, generation: t.generation };
+  const response = await sendCommandOnSocket<Record<string,unknown>>(frame,'video:send',{requestId:entry.id})
+    .catch(error => { throw agentChangedRefusal((error as {code?:string})?.code, thread) ?? error; });
   if (videoEcho(entry)) return;
   const composite = response.assistant_composite as {message_id?:unknown}|undefined;
   if ((response.to_stream_id !== undefined && response.to_stream_id !== t.id)

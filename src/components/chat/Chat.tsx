@@ -1,6 +1,6 @@
 import { outboxStore } from '../../services/outboxStore';
 import { VideoSendRows, videoDetails } from '../VideoSendRows';
-import { matchesVideoDestination, recordingOffer, recordingRefusal, sendVideo, videoOffer, type VideoDestination } from '../../services/operatorVideoSend';
+import { offerFor, recordingOffer, recordingRefusal, sendVideo, videoOffer, type VideoDestination } from '../../services/operatorVideoSend';
 import { ONE_VIDEO, VIDEO_FORMAT } from '../../services/operatorVideoUpload';
 import { hasChatVideo, sameChatVideo } from 'pentacle-chat-core';
 import { openExistingThread } from '../../services/threadNavigation';
@@ -6501,6 +6501,7 @@ type DraftCheck = (purpose?: 'destination') => boolean;
 type Send = (text: string, attachments?: ChatAttachment[], thumbs?: RenderAttachment[], upload?: StagedUpload,
   onAdmitted?: () => void, current?: DraftCheck, submitted?: string) => Promise<void>;
 const claimedRecords = new Set<string>();
+class AgentChangedError extends Error {}
 
 // The outboxes have different admission boundaries. Stream photos are durable
 // before upload. Record photos claim their original draft after upload.
@@ -6525,9 +6526,11 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
       try {
         const video = assets[0]?.video;
         if (assets.length !== 1 || !video || media?.saved?.attachments?.length || media?.saved?.voice) return;
-        if (cancelled() || !matchesVideoDestination(video.offer, destination)) return;
+        if (cancelled() || !destination) return;
+        const offer = offerFor(video.offer, destination);
+        if (!offer) throw new AgentChangedError(recordingRefusal(video.offer));
         const caption = claim?.ownsWords === false ? '' : record?.value ?? value;
-        await sendVideo(video, caption, () => {
+        await sendVideo({...video, offer}, caption, () => {
           claim?.release();
           saved?.();
           if (current() && claim?.ownsWords !== false) {
@@ -6672,14 +6675,15 @@ export function ComposerBar({
   const [stagedAttachments, setStagedAttachments] = staging;
   const stagedVideo = stagedAttachments.some(asset => !!asset.video);
   const [retrySelection, setRetrySelection] = useState<typeof stagedAttachments>();
-  const videoDestination: VideoDestination | undefined = registration || replyTo || !offerDocuments ? undefined
+  const videoDestination: VideoDestination | undefined = registration?.addressed || replyTo || !offerDocuments ? undefined
+    : registration ? {streamId:registration.streamId, thread:registration.threadId}
     : record ? threadVoiceDestination && !threadVoiceDestination.closedDecision && mediaDraft?.enabled
       ? {threadId:threadVoiceDestination.threadId} : undefined
     : streamId ? {streamId} : undefined;
   const mediaEpoch = useRef(0);
   useLayoutEffect(() => () => { mediaEpoch.current++; }, [mediaEnabled, mediaDraft?.target, mediaDraft?.revision, setStagedAttachments]);
   const [moreExpanded, setMoreExpanded] = useState(false);
-  const [picking, beginPick] = useMakingAttachment(mediaDraft?.stagingKey ?? inputKey);
+  const [picking, beginPick] = useMakingAttachment(staging, mediaDraft?.stagingKey ?? inputKey, !!mediaDraft?.stagingKey);
   const mediaSending = useRef(false);
   // Shared by the composer mic, the header mic and the action itself: a voice message cannot carry a document.
   const captureBlocked = stagedVideo || !mediaEnabled || !voiceDestinationId || picking || uploading ||
@@ -6789,7 +6793,7 @@ export function ComposerBar({
     const remaining = MAX_CHAT_ATTACHMENTS - stagedAttachments.length - savedCount;
     if (remaining <= 0) return onError(`You can attach up to ${MAX_CHAT_ATTACHMENTS} photos.`);
     const epoch = mediaEpoch.current, scope = stagingGeneration();
-    const endPick = beginPick();
+    const making = beginPick();
     // A Files image is the picker's copy; it is released once compressed.
     let release: (() => Promise<void>) | undefined;
     // Documents only in a direct chat whose connection shows the ability now; a record, a registration or a reply is a thread.
@@ -6813,12 +6817,12 @@ export function ComposerBar({
         if (asset?.video) {
           // Words typed, a tab left or a connection renewed meanwhile do not touch it: it goes to the draft it was made for.
           const ours = await recordingOffer(asset.video.offer) && scope === stagingGeneration();
-          if (!ours || staging[2]().length) {
+          if (!ours || making.staged().length) {
             void releaseRecording(asset);
             return onError(ours ? ONE_VIDEO : recordingRefusal(asset.video.offer));
           }
           const raw = asset.recording?.raw;
-          setStagedAttachments([raw ? {...asset, recording:{kept:false}} : asset]);
+          making.stage([raw ? {...asset, recording:{kept:false}} : asset]);
           if (raw) void removeRecordingFile(raw);
           setMoreExpanded(false);
           return;
@@ -6845,7 +6849,7 @@ export function ComposerBar({
       const tooLarge = photos.length ? messageLimitRefusal(stagedAttachments, photos) : undefined;
       if (tooLarge) onError(tooLarge);
       if (!tooLarge && photos.length && scope === stagingGeneration())
-        setStagedAttachments(prev => prev.some(a => a.video) ? prev : [...prev, ...photos].slice(0, MAX_CHAT_ATTACHMENTS));
+        making.stage(prev => prev.some(a => a.video) ? prev : [...prev, ...photos].slice(0, MAX_CHAT_ATTACHMENTS));
       // A document copy that is not staged is not kept.
       else await Promise.all(photos.map(releaseStagedDocument));
     } catch (error) {
@@ -6853,7 +6857,7 @@ export function ComposerBar({
       onError(error instanceof ImageFileRefusedError ? error.message
         : source === 'camera' ? 'Could not open the camera.'
         : source === 'files' ? 'Could not open Files.' : 'Could not open the photo library.');
-    } finally { await release?.(); endPick(); }
+    } finally { await release?.(); making.end(); }
   };
 
   const removeStagedAttachment = useCallback((index: number) => {
@@ -6907,7 +6911,7 @@ export function ComposerBar({
     } catch (error) {
       // A local save failed. Keep this selection and the editable caption together.
       if (!stagedVideo) onError(error instanceof Error ? error.message : `Failed to send message to ${host}`);
-      else if (error instanceof Error && (error.message === VIDEO_FORMAT || error.message.startsWith('This video is ')))
+      else if (error instanceof Error && (error instanceof AgentChangedError || error.message === VIDEO_FORMAT || error.message.startsWith('This video is ')))
         onError(error.message);
       else if (!released && epoch === mediaEpoch.current) setRetrySelection(stagedAttachments);
     }

@@ -15,7 +15,7 @@ function setup(j:Journey) {
   const store = (require('../src/services/outboxStore') as typeof import('../src/services/outboxStore')).outboxStore;
   const {socket} = j;
   const send=socket.send.bind(socket);
-  const control={ready:true,hold:false,refuse:false,revoke:false,drop:false,receipt:'absent',assignment:'target-A'};
+  const control={ready:true,hold:false,refuse:false,revoke:false,drop:false,stale:false,receipt:'absent',assignment:'target-A',chat:undefined as undefined|{stream_id:string;generation:string}};
   socket.send=raw=>{
     const f=JSON.parse(raw), request_id=f.request_id, video_id=movie.upload_id;
     // The shared socket always answers receipt reads. Supply exactly one answer here.
@@ -38,8 +38,10 @@ function setup(j:Journey) {
       if (f.type==='chat_video.get') respond({state:'ready',video_id,video:{...movie,stored:true}});
       if (f.type==='chat_video.cancel') respond({video_id});
       if (f.type==='thread_ledger.thread.show') respond({thread_id:f.thread_id,canonical_thread_id:f.thread_id,title:'Example',
-        merged_into:null,state:'open',append_protocol:'composite_v2',media_protocol:'thread_media_v1',operator_video_target:control.assignment});
+        merged_into:null,state:'open',append_protocol:'composite_v2',media_protocol:'thread_media_v1',operator_video_target:control.assignment,
+        ...(control.chat && {lead_qualifies:true,lead:control.chat,chat:control.chat})});
       if (f.type==='thread_ledger.thread.append.v2') respond({thread_id:f.thread_id,state:'saved',dispatch_id:'dispatch-1'});
+      if (f.type==='send' && control.stale) return socket.message({type:'send.error',request_id,ok:false,error_code:'thread_chat_stale'});
       if (f.type==='send' && !control.drop) socket.message({type:'send.result',request_id,to_stream_id:f.stream_id ?? agent.stream_id,
         ...(f.msg_id && {assistant_composite:{message_id:f.msg_id}}),
         ...(control.refuse ? {delivery:'not_landed',reason:'chat_video_away'} : {delivery:'landed'})});
@@ -400,4 +402,91 @@ test.each([agent.stream_id,origin.stream_id])('receiver lost after selection in 
     expect(frames('send')[0][id===agent.stream_id?'text':'message']).toBe(caption);
     expect(store.snapshot().drafts[id]).toBe('Second');
   } finally {next.cleanup();}
+});
+
+// The agent's own chat shown inside its thread.
+const inThread={streamId:agent.stream_id,thread:'t1'}, lead={stream_id:agent.stream_id,generation:'one'};
+const expected_chat={thread_id:'t1',generation:'one'};
+const chats={...active,expected_chat_v1:true};
+const ready=[origin,{...agent,bootstrap_state:'ready'}];
+test('a video in a thread’s own agent chat lands once, in that thread, and takes the words of its draft',async()=>{
+  const j=await connect(sessions);
+  try {
+    const {worker,store,control,frames,row}=setup(j);
+    snapshot(j,chats,ready); control.chat=lead;
+    const draft=JSON.stringify(['thread-chat','t1']);
+    await store.setDraft(draft,'For the thread');
+    await store.setDraft(agent.stream_id,'For the agent alone');
+    const offer=(await worker.videoOffer(inThread))!;
+    expect(offer.target).toMatchObject({kind:'agent',id:agent.stream_id,generation:'one',thread:'t1'});
+    await worker.sendVideo({uri,file,offer},'For the thread',jest.fn());
+    expect(frames('send')).toEqual([expect.objectContaining({host:'hostb',session_name:'agent',text:'For the thread',expected_session_generation:'one',expected_chat})]);
+    expect(frames('thread_ledger.thread.append.v2')).toHaveLength(0);
+    expect(row()).toBeUndefined();
+    await flush();
+    expect(store.snapshot().drafts[draft] ?? '').toBe('');
+    expect(store.snapshot().drafts[agent.stream_id]).toBe('For the agent alone');
+  } finally {j.cleanup();}
+});
+
+test('Retry after a restart keeps the thread of a video',async()=>{
+  const j=await connect(sessions);
+  const {worker,control,row}=setup(j);
+  let id='';
+  try {
+    snapshot(j,chats,ready); control.chat=lead; control.refuse=true;
+    await worker.sendVideo({uri,file,offer:(await worker.videoOffer(inThread))!},'Again',jest.fn());
+    id=row()!.id;
+    // An older app skips this row, it would send it without the check of the thread.
+    const saved=[...mockDisk].filter(([path])=>path.includes(id) && path.endsWith('manifest.json')).map(([,data])=>JSON.parse(String(data)));
+    expect(saved).toEqual([expect.objectContaining({kind:'registered_video',target:expect.objectContaining({thread:'t1'})})]);
+  } finally {j.cleanup();}
+  const next=await connect(sessions);
+  try {
+    const again=setup(next);
+    snapshot(next,chats,ready); again.control.chat=lead;
+    await flush();
+    expect(again.row()).toMatchObject({id,caption:'Again',target:{thread:'t1'}});
+    await again.worker.retryVideo(again.row()!);
+    expect(again.frames('send')).toEqual([expect.objectContaining({request_id:id,text:'Again',expected_chat})]);
+    expect(again.row()).toBeUndefined();
+  } finally {next.cleanup();}
+});
+
+test.each(['another agent','another generation','no chat now','refused by the service'])('a video never reaches the old agent of a thread: %s',async change=>{
+  const j=await connect(sessions);
+  try {
+    const {worker,control,frames,row}=setup(j);
+    snapshot(j,chats,ready); control.chat=lead;
+    const offer=(await worker.videoOffer(inThread))!;
+    if (change==='another agent') control.chat={stream_id:'hostb:next',generation:'two'};
+    if (change==='another generation') control.chat={...lead,generation:'two'};
+    if (change==='no chat now') control.chat=undefined;
+    if (change==='refused by the service') control.stale=true;
+    const proven=change.startsWith('another');
+    expect(await worker.recordingOffer(offer)).toBe(proven ? undefined : offer);
+    if (proven) expect(worker.recordingRefusal(offer)).toBe('The thread’s agent changed.');
+    await worker.sendVideo({uri,file,offer},'For the first agent',jest.fn());
+    expect(row()).toMatchObject({error:'chat_agent_changed',caption:'For the first agent',target:{generation:'one',thread:'t1'}});
+    expect(frames('send')).toHaveLength(change==='refused by the service' ? 1 : 0);
+    await worker.retryVideo(row()!);
+    expect(row()).toMatchObject({error:'chat_agent_changed'});
+    expect(frames('send').every(f=>f.expected_chat?.generation==='one')).toBe(true);
+  } finally {j.cleanup();}
+});
+
+test('a video belongs to its composer by thread and agent',async()=>{
+  const j=await connect(sessions);
+  try {
+    const {worker,control}=setup(j);
+    control.chat=lead;
+    const offer=(await worker.videoOffer(inThread))!, direct=(await worker.videoOffer({streamId:agent.stream_id}))!;
+    expect(worker.offerFor(offer,inThread)).toBe(offer);
+    expect(worker.offerFor(direct,inThread)).toEqual(offer);
+    expect(worker.offerFor(offer,{...inThread,thread:'t2'})).toBeUndefined();
+    expect(worker.offerFor(offer,{threadId:'t1'})).toBeUndefined();
+    const waiting={target:offer.target} as Parameters<typeof worker.waitsIn>[0];
+    expect([inThread,{threadId:'t1'},{streamId:agent.stream_id},{threadId:'t2'},{streamId:'hostb:next',thread:'t1'}].map(where=>worker.waitsIn(waiting,where)))
+      .toEqual([true,true,true,false,true]);
+  } finally {j.cleanup();}
 });

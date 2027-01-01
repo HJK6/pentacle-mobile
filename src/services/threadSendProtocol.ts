@@ -11,6 +11,9 @@ export type RecordRefusal = typeof recordRefusals[number];
 export function isRecordRefusal(code: unknown): code is RecordRefusal {
   return recordRefusals.some((value) => value === code);
 }
+/** The draft a video's words come from. */
+export const videoDraftKey = (target: OutboxVideo['target']) =>
+  target.kind === 'agent' && target.thread ? threadChatDraftKey(target.thread) : target.id;
 export function videoThreadIntent(entry: OutboxVideo): ThreadOutboxIntent | undefined {
   const {target, video} = entry;
   if (!entry.dispatched || target.kind !== 'thread' || !video) return;

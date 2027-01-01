@@ -2,7 +2,8 @@ import { chatVideoAttachment, chatVideoFilename, chatVideoSizeLabel, type ChatVi
 
 export type VideoFile = { name: string; bytes: number; durationMs: number };
 export type VideoTarget =
-  | { kind: 'agent'; id: string; host: string; session: string; generation: string }
+  /** `thread` is the thread whose own chat this agent has. */
+  | { kind: 'agent'; id: string; host: string; session: string; generation: string; thread?: string }
   | { kind: 'home'; id: string; threadHome: boolean; protectedHome: boolean }
   | { kind: 'thread'; id: string; assignment: string };
 export type VideoOffer = { target: VideoTarget; scope: string; maxBytes: number };

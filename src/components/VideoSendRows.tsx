@@ -6,9 +6,9 @@ import { SendDiscardButton, SendFailedRow } from './SendStatusRow';
 import { Tokens } from '../../constants/Colors';
 import { resolveImageAttachment } from '../services/attachmentFetch';
 import { outboxStore, type OutboxVideo } from '../services/outboxStore';
-import { cancelVideo, retryVideo, subscribeVideoWork, videoProgress, type VideoDestination } from '../services/operatorVideoSend';
+import { cancelVideo, retryVideo, subscribeVideoWork, videoProgress, waitsIn, type VideoDestination } from '../services/operatorVideoSend';
 import type { VideoFile } from '../services/operatorVideoUpload';
-import { usePentacleStreamSelectorWhen, videoEcho } from '../services/pentacleStream';
+import { chatRegistrationError, usePentacleStreamSelectorWhen, videoEcho } from '../services/pentacleStream';
 
 export function videoDetails(file:VideoFile) {
   const size=chatVideoSizeLabel(file.bytes);
@@ -43,6 +43,7 @@ function VideoRow({entry,accent}: Controls & {entry:OutboxVideo}) {
       <Text numberOfLines={1} style={{color:palette.text,fontWeight:'600'}}>{entry.file.name}</Text>
       <Text style={{color:palette.dim,fontSize:12}}>{videoDetails(entry.file)}</Text>
       {!!entry.caption && <Text numberOfLines={2} style={{color:palette.text}}>{entry.caption}</Text>}
+      {failed && entry.error==='chat_agent_changed' && <Text style={{color:palette.text}}>{chatRegistrationError(entry.error)}</Text>}
       {failed ? <SendFailedRow testID="video-retry" label="Retry" accent={accent}
         onRetry={action(retryVideo)} onDiscard={action(cancelVideo)} /> :
         <View style={{flexDirection:'row',alignItems:'center',gap:5}}>
@@ -56,9 +57,7 @@ function VideoRow({entry,accent}: Controls & {entry:OutboxVideo}) {
 
 export function VideoSendRows({destination,...controls}: Controls & {destination:VideoDestination}) {
   const snapshot=useSyncExternalStore(outboxStore.subscribe,outboxStore.snapshot);
-  const rows=snapshot.entries.filter((e): e is OutboxVideo => e.kind==='video' &&
-    ('threadId' in destination ? e.target.kind==='thread' && e.target.id===destination.threadId
-      : e.target.kind!=='thread' && e.target.id===destination.streamId));
+  const rows=snapshot.entries.filter((e): e is OutboxVideo => e.kind==='video' && waitsIn(e,destination));
   if (!rows.length) return null;
   return <ScrollView style={{maxHeight:180}} keyboardShouldPersistTaps="handled">
     {rows.map(entry=><VideoRow key={entry.id} entry={entry} {...controls} />)}

@@ -7,7 +7,7 @@ type Update = ProcessedAsset[] | ((current: ProcessedAsset[]) => ProcessedAsset[
 const EMPTY: ProcessedAsset[] = [];
 const staged = new Map<string, { assets: ProcessedAsset[]; scoped: boolean }>();
 // A pick that is still being made ready belongs to its draft as well, not to the view that began it.
-const making = new Map<string, object>();
+const making = new Set<{ key?: string; scoped: boolean }>();
 export const hasStagedAttachments = (key?: string) => !!key && staged.has(key);
 export const hasAnyStagedAttachments = () => staged.size > 0;
 const listeners = new Set<() => void>();
@@ -19,8 +19,11 @@ export function setStagedAttachments(streamId: string, value: Update, scoped = f
   else staged.delete(streamId);
   for (const listener of listeners) listener();
 }
-/** The photos of a draft that goes on in another composer. */
+/** What is attached to a draft that goes on in another composer, and what is still being made ready for it. */
 export function moveStagedAttachments(from: string, to: string, scoped: boolean) {
+  const picks = [...making].filter(pick => pick.key === from);
+  for (const pick of picks) { pick.key = to; pick.scoped = scoped; }
+  if (picks.length) for (const listener of listeners) listener();
   const moving = staged.get(from)?.assets;
   if (!moving?.length) return;
   setStagedAttachments(to, current => [...current, ...moving], scoped);
@@ -53,22 +56,25 @@ export function useStagedAttachments(streamId?: string, scoped = false) {
   return [attachments, set, snapshot] as const;
 }
 
-/** Whether a pick for this draft is under way, and how one begins. Beginning returns what ends it. */
-export function useMakingAttachment(streamId?: string) {
+/** Whether a pick for this draft is under way, and how one begins. What it brings goes to the draft, wherever that is by then. */
+export function useMakingAttachment(staging: ReturnType<typeof useStagedAttachments>, streamId?: string, scoped = false) {
   const [local, setLocal] = useState(false);
-  const snapshot = useCallback(() => streamId ? making.has(streamId) : local, [streamId, local]);
+  const snapshot = useCallback(() => streamId ? [...making].some(pick => pick.key === streamId) : local, [streamId, local]);
   const active = useSyncExternalStore(subscribe, snapshot, snapshot);
-  const begin = useCallback(() => {
-    if (!streamId) { setLocal(true); return () => setLocal(false); }
-    const pick = {};
-    making.set(streamId, pick);
-    for (const listener of listeners) listener();
-    return () => {
-      if (making.get(streamId) !== pick) return;
-      making.delete(streamId);
+  const begin = () => {
+    const pick = { key: streamId, scoped };
+    const show = (on: boolean) => {
+      if (!streamId) return setLocal(on);
+      if (on) making.add(pick); else making.delete(pick);
       for (const listener of listeners) listener();
     };
-  }, [streamId]);
+    show(true);
+    return {
+      staged: () => pick.key ? staged.get(pick.key)?.assets ?? EMPTY : staging[2](),
+      stage: (value: Update) => pick.key ? setStagedAttachments(pick.key, value, pick.scoped) : staging[1](value),
+      end: () => show(false),
+    };
+  };
   return [active, begin] as const;
 }
 

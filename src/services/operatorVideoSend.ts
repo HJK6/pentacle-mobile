@@ -1,30 +1,31 @@
 import { uuid } from 'expo-modules-core';
 import { isPentacleAssistantCompositeSession, threadVideoTarget } from 'pentacle-chat-core';
-import { sameThreadIntent, videoThreadIntent } from './threadSendProtocol';
+import { sameThreadIntent, videoDraftKey, videoThreadIntent } from './threadSendProtocol';
 import { readPieceBase64 } from './documentSend';
 import { outboxStore, type OutboxVideo } from './outboxStore';
 import { checkVideoSize, uploadVideo, videoError, type PickedVideo, type VideoOffer, type VideoTarget } from './operatorVideoUpload';
-import { decodeThreadShow, threadShowRequest } from './threadLedger';
+import { decodeThreadShow, threadShowRequest, type ThreadLead } from './threadLedger';
 import { isPentacleSessionSendEligible } from './sessionInputReadiness';
 import * as stream from './pentacleStream';
 
-export type VideoDestination = {streamId:string} | {threadId:string};
+/** `thread` names the thread whose own chat the agent has. */
+export type VideoDestination = {streamId:string; thread?:string} | {threadId:string};
 const denied = 'operator_video_sender_unverified';
 const disabled = 'operator_videos_disabled';
 
 const sessionOf = (id:string) => stream.getPentacleStreamState().sessions.find(s => s.stream_id === id);
-function directTarget(id:string): VideoTarget | undefined {
+function directTarget(id:string, thread?:string): VideoTarget | undefined {
   const session = sessionOf(id);
-  return isPentacleSessionSendEligible(session) && session?.online !== false ? identity(id) : undefined;
+  return isPentacleSessionSendEligible(session) && session?.online !== false ? identity(id,thread) : undefined;
 }
 /** Who it is, also while it is offline or still starting. */
-function identity(id:string): VideoTarget | undefined {
+function identity(id:string, thread?:string): VideoTarget | undefined {
   const session = sessionOf(id);
   if (!session) return;
-  if (isPentacleAssistantCompositeSession(session)) return {kind:'home',id,
+  if (isPentacleAssistantCompositeSession(session)) return thread ? undefined : {kind:'home',id,
     threadHome:session.capabilities?.thread_home_v2 === true,protectedHome:session.capabilities?.protected_home_v1 === true};
   if (session.host && session.session_name && session.session_generation)
-    return {kind:'agent',id,host:session.host,session:session.session_name,generation:session.session_generation};
+    return {kind:'agent',id,host:session.host,session:session.session_name,generation:session.session_generation,...(thread && {thread})};
 }
 type Session = NonNullable<ReturnType<typeof stream.operatorVideoSession>>;
 function current(offer: Session) {
@@ -41,9 +42,19 @@ function guardTarget(target:VideoTarget) {
     throw videoError('stale_session_generation');
 }
 
-export function matchesVideoDestination({target}:VideoOffer, where?:VideoDestination) {
-  return !!where && ('threadId' in where ? target.kind === 'thread' && where.threadId === target.id
-    : target.kind !== 'thread' && where.streamId === target.id);
+/** The offer as it holds in this composer. An agent's own chat can have become the chat of its thread meanwhile. */
+export function offerFor(offer:VideoOffer, where:VideoDestination): VideoOffer | undefined {
+  const {target} = offer;
+  if ('threadId' in where) return target.kind === 'thread' && where.threadId === target.id ? offer : undefined;
+  if (target.kind === 'thread' || where.streamId !== target.id) return;
+  if (target.kind === 'home') return where.thread ? undefined : offer;
+  return target.thread === where.thread ? offer : target.thread ? undefined : {...offer,target:{...target,thread:where.thread}};
+}
+/** The waiting videos of a thread are the same in both of its composers. */
+export function waitsIn({target}:OutboxVideo, where:VideoDestination) {
+  const thread = 'threadId' in where ? where.threadId : where.thread;
+  return !!thread && (target.kind === 'thread' ? target.id === thread : target.kind === 'agent' && target.thread === thread)
+    || 'streamId' in where && target.kind !== 'thread' && target.id === where.streamId;
 }
 
 async function recipientLimits(target:VideoTarget) {
@@ -64,7 +75,7 @@ async function freshThread(id:string) {
 export async function videoOffer(where:VideoDestination): Promise<VideoOffer | undefined> {
   const session = stream.operatorVideoSession?.();
   if (!session) return;
-  const target: VideoTarget | undefined = 'streamId' in where ? directTarget(where.streamId)
+  const target: VideoTarget | undefined = 'streamId' in where ? directTarget(where.streamId,where.thread)
     : {kind:'thread',id:where.threadId,assignment:(await freshThread(where.threadId)).assignment};
   if (!target) return;
   current(session);
@@ -75,15 +86,18 @@ export async function videoOffer(where:VideoDestination): Promise<VideoOffer | u
     return {scope:session.scope,target,maxBytes:limits.max_bytes};
 }
 
+const readShow = (id:string) => stream.readThreadLedger(threadShowRequest(id),'thread-'+uuid.v4())
+  .then(answer => decodeThreadShow(answer,id)).catch(() => null);
 /** Whether another recipient has provably taken the place of this one. No answer, or one that names nobody, proves nothing. */
 async function replaced(target:VideoTarget) {
   if (target.kind === 'home') return false;
   if (target.kind === 'agent') {
-    const now = identity(target.id);
-    return !!now && JSON.stringify(now) !== JSON.stringify(target);
+    const now = identity(target.id,target.thread);
+    if (now && JSON.stringify(now) !== JSON.stringify(target)) return true;
+    const show = target.thread ? await readShow(target.thread) : null, lead = (show?.chat ?? show?.lead) as Partial<ThreadLead> | null | undefined;
+    return !!lead?.stream_id && !!lead.generation && (lead.stream_id !== target.id || lead.generation !== target.generation);
   }
-  const show = await stream.readThreadLedger(threadShowRequest(target.id),'thread-'+uuid.v4())
-    .then(answer => decodeThreadShow(answer,target.id)).catch(() => null);
+  const show = await readShow(target.id);
   const assignment = show && threadVideoTarget(show,target.id);
   return !!show?.chat || !!assignment && assignment !== target.assignment;
 }
@@ -107,6 +121,8 @@ async function recheck(scopeHash:string, target:VideoTarget, bytes?:number) {
   guardTarget(target);
   if (target.kind === 'thread' && (await freshThread(target.id)).assignment !== target.assignment)
     throw videoError('thread_revision_conflict');
+  if (target.kind === 'agent' && target.thread)
+    await stream.verifyChatRegistration({threadId:target.thread,streamId:target.id,generation:target.generation});
   current(session);
   const limits = await recipientLimits(target);
   current(session);
@@ -132,7 +148,7 @@ export function videoProgress(id:string) {
 
 export async function sendVideo(pick:PickedVideo, caption:string, admitted:()=>void, threadRevision?:string) {
   const {target,scope} = pick.offer;
-  const revision = target.kind === 'thread' ? threadRevision : outboxStore.draftRevision(target.id);
+  const revision = target.kind === 'thread' ? threadRevision : outboxStore.draftRevision(videoDraftKey(target));
   const row = await outboxStore.putVideo(scope,target,pick.file,caption,pick.uri,revision);
   admitted();
   // Only the durable row crosses a network or recipient check.
