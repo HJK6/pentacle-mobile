@@ -2142,7 +2142,7 @@ describe('thread media on the shared composer', () => {
     swap(require('expo-file-system/legacy'),'getInfoAsync',async()=>({exists:true,isDirectory:false,size:123}));
     swap(require('expo-file-system/legacy'),'deleteAsync',(async (s)=>{calls.push('delete '+s);}));
     const tracks=jest.spyOn(require('../src/services/videoTracks'),'checkVideoTracks').mockResolvedValue(undefined);
-    const validation=jest.spyOn(require('../src/services/operatorVideoSend'),'recordingOffer');
+    const validation=jest.spyOn(require('../src/services/operatorVideoSend'),'recordingStays');
     try {
       show={...capable,media_protocol:'thread_media_v1',operator_video_target:'assigned'};
       await act(async()=>socket.message({type:'snapshot',sessions:[assistantVoiceOrigin()],events:[],capabilities:{operator_videos_v1:true}}));
@@ -2185,21 +2185,19 @@ describe('thread media on the shared composer', () => {
       }
       await act(async()=>{done();await pending;});
       await waitFor(()=>expect(validation).toHaveBeenCalled());
-      const offer=await validation.mock.results[0].value;
-      if(action==='unchanged') expect(frames('thread_ledger.thread.show').length-looks).toBe(1);
-      if(replaced) expect(offer).toBeUndefined();
-      else if(action!=='other account') expect(offer?.target?.assignment).toBe('assigned');
+      expect(validation.mock.results[0].value).toBe(action!=='other account');
+      // Nobody is asked now. Who leads the thread matters when the video is sent.
+      if(action==='unchanged') expect(frames('thread_ledger.thread.show')).toHaveLength(looks);
       await act(async()=> {await jest.advanceTimersByTimeAsync(100);});
       if(typed) expect(screen.getByTestId('composer-input').props.value).toBe(words);
       expect(alert.mock.calls.map(call=>call[0])).toEqual([...(denied ? ['Recording not saved'] : []),
-        ...(replaced ? ['The thread’s agent changed.'] : []), ...(action==='other account' ? ['Account or connection changed. Start recording again.'] : [])]);
+        ...(action==='other account' ? ['Account or connection changed. Start recording again.'] : [])]);
       const gone=calls.filter(call=>call.startsWith('delete'));
-      // Photos has the recording: both files go when it is refused. Without Photos the original stays and our export goes.
+      // Photos has the recording: both files go when another account came. What is attached keeps the one file it needs.
       if(library) expect(gone).toEqual([]);
-      else if(action==='denied new agent') expect(gone).toEqual(['delete '+uri]);
-      else expect(gone).toEqual(['delete '+source, ...(replaced || action==='other account' ? ['delete '+uri] : [])]);
+      else expect(gone).toEqual(['delete '+source, ...(action==='other account' ? ['delete '+uri] : [])]);
       expect(frames('chat_video.begin')).toHaveLength(0);
-      expect(!!screen.queryByTestId('composer-attachment-remove-0')).toBe(!replaced && action!=='other account');
+      expect(!!screen.queryByTestId('composer-attachment-remove-0')).toBe(action!=='other account');
       if(action==='discard'){
         fireEvent.press(screen.getByTestId('composer-attachment-remove-0'));
         await act(async()=>{await jest.advanceTimersByTimeAsync(50);});
@@ -11755,6 +11753,223 @@ describe('reopening a thread started on this phone', () => {
       session_name: chat.stream_id.split(':')[1], text: 'After reopening', expected_chat: { thread_id, generation: chat.generation },
     }]));
     expect([...frames(append), ...frames(legacy)]).toEqual([]);
+  });
+
+  describe('a video in the agent’s own chat', () => {
+    const uri = 'file:///cache/recording-example.mp4', source = 'file:///picker/camera.mov', words = 'typed meanwhile';
+    const video = { uri, mimeType: 'video/mp4', fileName: 'recording.mp4', bytes: 123, width: 1080, height: 1920 };
+    let ready!: () => void, spies: jest.SpyInstance[], alert: jest.SpyInstance, picker: jest.Mock;
+    const session = (chat: typeof first) => ({ stream_id: chat.stream_id, session_generation: chat.generation, host: 'hostc', provider: 'codex',
+      session_name: chat.stream_id.split(':')[1], title: 'Existing', bootstrap_state: 'ready', online: true });
+    const videos = (...chats: typeof first[]) => act(async () => {
+      socket.message({ type: 'snapshot', capabilities: { expected_chat_v1: true, operator_videos_v1: true }, sessions: chats.map(session), events: [] });
+    });
+    const sendButton = () => screen.getByTestId('composer-send-button');
+    const chip = () => !!screen.queryByTestId('composer-attachment-remove-0');
+    const reconnect = async () => {
+      await act(async () => { await jest.advanceTimersByTimeAsync(5000); welcome(); });
+      await videos(first);
+      await act(async () => { await jest.advanceTimersByTimeAsync(2000); });
+      await waitFor(() => expect(screen.getByTestId('composer-input')).toBeTruthy());
+    };
+    const choose = async (from: string) => {
+      fireEvent.press(screen.getByTestId('composer-plus-button'));
+      fireEvent.press(await screen.findByTestId(from.startsWith('camera') ? 'composer-camera-button' : 'composer-photo-button'));
+      await waitFor(() => expect(picker).toHaveBeenCalled());
+      fireEvent.changeText(composer(), words);
+      await act(async () => { await jest.advanceTimersByTimeAsync(50); });
+    };
+    const finish = () => act(async () => { ready(); await jest.advanceTimersByTimeAsync(300); });
+    beforeEach(async () => {
+      const wait = new Promise<void>(resolve => { ready = resolve; });
+      const capture = require('../src/services/imageCapture');
+      picker = jest.fn(async (offer: unknown) => { await wait; return offer ? { ...video, video: { uri, file: { name: 'recording.mp4', bytes: 123, durationMs: 12300 }, offer } } : null; });
+      storage.files.set(uri, 'x'.repeat(123));
+      alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+      spies = [alert, jest.spyOn(capture, 'captureImageFromCamera').mockImplementation(offer => picker(offer)),
+        jest.spyOn(capture, 'pickImagesFromLibrary').mockImplementation(async (_: unknown, offer: unknown) => { const one = await picker(offer); return one ? [one] : []; })];
+      await videos(first);
+    });
+    afterEach(() => { ready(); for (const spy of spies) spy.mockRestore(); });
+    const saved = () => mockStore.snapshot().entries.filter((e: { kind: string }) => e.kind === 'video');
+
+    test.each(['camera', 'library'])('is offered, held while it is made ready, and goes to the thread with its words (%s)', async from => {
+      await choose(from);
+      expect(picker).toHaveBeenCalledWith(expect.objectContaining({ target: expect.objectContaining({ kind: 'agent', id: first.stream_id, generation: 'one', thread: thread_id }) }));
+      expect(sendButton().props.accessibilityState?.disabled).toBe(true);
+      fireEvent.press(sendButton());
+      await finish();
+      expect(chip()).toBe(true);
+      expect(frames('send')).toEqual([]);
+      fireEvent.press(sendButton());
+      await waitFor(() => expect(saved()).toEqual([expect.objectContaining({ caption: words, target: expect.objectContaining({ id: first.stream_id, thread: thread_id }) })]));
+      expect(chip()).toBe(false);
+      expect(composer().props.value).toBe('');
+      expect(frames('send').filter((f: { attachments?: unknown }) => !f.attachments)).toEqual([]);
+    });
+
+    test.each(['camera', 'library', 'camera, tapped while away'])('stays with its words when the connection goes while it is made ready (%s)', async from => {
+      await choose(from);
+      await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(10); });
+      fireEvent.press(sendButton());
+      expect(saved()).toEqual([]);
+      await finish();
+      if (from.endsWith('away')) {
+        // Ready by then: one tap takes both into one waiting message.
+        fireEvent.press(sendButton());
+        await waitFor(() => expect(saved()).toEqual([expect.objectContaining({ caption: words, target: expect.objectContaining({ thread: thread_id }) })]));
+        await reconnect();
+        expect({ chip: chip(), words: composer().props.value, texts: frames('send').filter((f: { attachments?: unknown }) => !f.attachments) }).toEqual({ chip: false, words: '', texts: [] });
+        return;
+      }
+      await reconnect();
+      expect({ chip: chip(), words: composer().props.value, sent: frames('send').length, saved: saved().length, alerts: alert.mock.calls }).toEqual({ chip: true, words, sent: 0, saved: 0, alerts: [] });
+      await waitFor(() => expect(sendButton().props.accessibilityState?.disabled).toBe(false));
+      fireEvent.press(sendButton());
+      await waitFor(() => expect(saved()).toEqual([expect.objectContaining({ caption: words })]));
+    });
+
+    test.each(['camera', 'library'])('another agent gets it only after the known words, by a tap on Retry (%s)', async from => {
+      await choose(from);
+      show = ledBy(next, { chat: next });
+      await videos(first, next);
+      await finish();
+      // Nothing is thrown away. Without Photos this can be the only copy.
+      expect({ chip: chip(), words: composer().props.value, alerts: alert.mock.calls }).toEqual({ chip: true, words, alerts: [] });
+      fireEvent.press(sendButton());
+      await waitFor(() => expect(screen.getByText('The thread’s agent changed.')).toBeTruthy());
+      expect(saved()).toEqual([expect.objectContaining({ caption: words, error: 'chat_agent_changed', target: expect.objectContaining({ id: first.stream_id, thread: thread_id }) })]);
+      expect([...frames('chat_video.begin'), ...frames('send')]).toEqual([]);
+      fireEvent.press(screen.getByLabelText('Retry sending'));
+      await waitFor(() => expect(frames('chat_video.limits').at(-1)).toMatchObject({ recipient: { kind: 'agent', id: next.stream_id, generation: next.generation } }));
+      expect(saved()).toEqual([expect.objectContaining({ caption: words, target: expect.objectContaining({ id: next.stream_id, thread: thread_id }) })]);
+    });
+
+    test('stays listed with its Retry while the thread takes no new videos', async () => {
+      await choose('camera');
+      await finish();
+      show = ledBy(next, { chat: next });
+      await videos(first, next);
+      fireEvent.press(sendButton());
+      await waitFor(() => expect(screen.getByText('The thread’s agent changed.')).toBeTruthy());
+      // The change is still being confirmed: the thread has the composer, and its record offers no media.
+      show = ledBy(next, { replacement: { operation_id: 'op', state: 'confirming' }, media_protocol: undefined });
+      await act(async () => jest.advanceTimersByTimeAsync(15_500));
+      await waitFor(() => expect(screen.getByTestId('composer-input')).toBeTruthy());
+      expect(screen.getByText('The thread’s agent changed.')).toBeTruthy();
+      expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+      expect(saved()).toHaveLength(1);
+    });
+
+    test.each(['saved', 'same', 'agent changes', 'chat returns', 'new chat'])('a video for the thread survives a refusal and a restart (%s)', async mode => {
+      const pieces = jest.spyOn(require('../src/services/documentSend'), 'readPieceBase64').mockImplementation(mockPhotoBytes);
+      spies.push(pieces);
+      const pass = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+      await choose('camera'); await finish();
+      // The thread takes the composer while its agent's change is confirmed.
+      show = ledBy(first, { replacement: { operation_id: 'op', state: 'confirming' }, media_protocol: 'thread_media_v1', operator_video_target: 'old' });
+      await pass(15500);
+      const changed = mode === 'agent changes' || mode === 'new chat', chat = mode === 'chat returns' || mode === 'new chat';
+      const who = changed ? next : first;
+      let calls = 0;
+      appendReply = () => {
+        calls++;
+        if (calls > 1 || mode === 'saved') return { type: append + '.ok', thread_id, state: 'saved', dispatch_id: 'route' };
+        show = ledBy(who, { ...(chat && { chat: who }), media_protocol: 'thread_media_v1', operator_video_target: changed ? 'new' : 'old' });
+        return conflict;
+      };
+      fireEvent.press(sendButton()); await pass(3000);
+      expect(frames(append)).toMatchObject([{ input: words, operator_video_target: 'old', attachments: [{ upload_id: movie.upload_id }] }]);
+      expect(saved()).toHaveLength(mode === 'saved' ? 0 : 1);
+      await cleanupAsync(); unsubscribe(); stream.setPentacleAuthToken(null);
+      installStore(storage.io); connect(); await videos(first, next);
+      render(<ThreadsScreen initialThreadId={thread_id} />);
+      await pass(1500);
+      await waitFor(() => expect(composer().props.editable).toBe(true));
+      if (mode === 'saved') {
+        expect(screen.queryByLabelText('Retry sending')).toBeNull();
+        expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ state: expect.stringMatching(/saved|answered/) })]);
+        return;
+      }
+      expect(!!screen.queryByText('The thread’s agent changed.')).toBe(changed);
+      const at = { append: frames(append).length, send: frames('send').length };
+      fireEvent.press(screen.getByLabelText('Retry sending')); await pass(3000);
+      expect({ append: frames(append).length - at.append, send: frames('send').length - at.send }).toEqual(chat ? { append: 0, send: 1 } : { append: 1, send: 0 });
+    });
+    describe('a video the thread takes', () => {
+      const pass = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+      beforeEach(async () => {
+        spies.push(jest.spyOn(require('../src/services/documentSend'), 'readPieceBase64').mockImplementation(mockPhotoBytes));
+        await choose('camera'); await finish();
+        show = ledBy(first, { replacement: { operation_id: 'op', state: 'confirming' }, media_protocol: 'thread_media_v1', operator_video_target: 'old' });
+        await pass(15500);
+      });
+
+      test.each(['answered', 'lost', 'lost, history only', 'lost, pending only', 'lost, no history'])('stands once after a restart (%s)', async mode => {
+        appendReply = () => mode === 'answered' ? { type: append + '.ok', thread_id, state: 'saved', dispatch_id: 'route' } : undefined;
+        fireEvent.press(sendButton()); await pass(3000);
+        expect(frames(append)).toHaveLength(1);
+        const { request_id } = frames(append)[0];
+        if (mode !== 'answered') await pass(31000);
+        await cleanupAsync(); unsubscribe(); stream.setPentacleAuthToken(null);
+        const kept = mode !== 'lost, pending only' && mode !== 'lost, no history', open = mode !== 'lost, history only' && mode !== 'lost, no history';
+        const echo = { ...wire.timeline.entries[1], subject_id: request_id, request_id, opening_words: words, text: words, attachments: [movie] };
+        lookup = mode === 'lost, no history' ? { state: 'unknown' } : { state: open ? 'saved' : 'answered', dispatch_id: 'route' };
+        show = ledBy(first, { pending_protocol: 'composite_v2', media_protocol: 'thread_media_v1', operator_video_target: 'old' });
+        timeline = { ...wire.timeline, entries: kept ? [echo] : [], next_key: kept ? [echo.happened_at, echo.subject_id, echo.subject_kind, echo.subject_stream] : null };
+        page = () => ({ pending: open ? [{ request_id, thread_id, state: 'saved', dispatch_id: 'route' }] : [], next_key: null });
+        installStore(storage.io); connect(); await videos(first, next);
+        render(<ThreadsScreen initialThreadId={thread_id} />);
+        await pass(2500);
+        await waitFor(() => expect(composer().props.editable).toBe(true));
+        const lost = mode === 'lost, no history';
+        for (const later of [0, 16000]) {
+          await pass(later);
+          expect({ copies: screen.queryAllByText(words).length, sent: screen.queryAllByTestId('user-send-sent').length, retry: !!screen.queryByLabelText('Retry sending'), waiting: saved().length })
+            .toEqual({ copies: 1, sent: lost ? 0 : 1, retry: lost, waiting: lost ? 1 : 0 });
+        }
+        expect(frames(append)).toHaveLength(0);
+      });
+
+      test.each(['before', 'after'])('can be cancelled during the last read %s the claim', async mode => {
+        let held: { request_id?: unknown } | undefined;
+        showReply = frame => {
+          const row = saved()[0] as import('../src/services/outboxStore').OutboxVideo | undefined;
+          if (held || !row?.video || (mode === 'after') !== (row.attempt?.state === 'sent')) return show;
+          held = frame; return undefined;
+        };
+        fireEvent.press(sendButton()); await pass(1800);
+        expect(held).toBeDefined();
+        fireEvent.press(screen.getByLabelText('Cancel and delete'));
+        await act(async () => socket.message({ ...show, request_id: held!.request_id }));
+        await pass(1200);
+        expect(frames(append)).toHaveLength(0);
+        expect(saved()).toHaveLength(0);
+      });
+    });
+    test.each(['ready', 'being made ready'])('shows the same in both composers of the thread (%s)', async state => {
+      await choose('camera');
+      if (state === 'ready') await finish();
+      // A change of agent begins: the thread itself takes the place of the agent's chat. It fails and the agent stays.
+      const replacement = { operation_id: 'op', state: 'confirming' };
+      show = ledBy(first, { replacement });
+      await act(async () => jest.advanceTimersByTimeAsync(15_500));
+      await waitFor(() => expect(composer().props.value).toBe(words));
+      if (state === 'being made ready') {
+        expect(sendButton().props.accessibilityState?.disabled).toBe(true);
+        await finish();
+      }
+      await waitFor(() => expect(chip()).toBe(true));
+      fireEvent.press(sendButton());
+      await act(async () => jest.advanceTimersByTimeAsync(300));
+      expect([...frames(append), ...frames('send'), ...saved()]).toEqual([]);
+      expect({ chip: chip(), words: composer().props.value }).toEqual({ chip: true, words });
+      show = ledBy(first, { chat: first, replacement: { ...replacement, state: 'failed' } });
+      await act(async () => jest.advanceTimersByTimeAsync(15_500));
+      await waitFor(() => expect({ chip: chip(), words: composer().props.value }).toEqual({ chip: true, words }));
+      fireEvent.press(sendButton());
+      await waitFor(() => expect(saved()).toEqual([expect.objectContaining({ caption: words, target: expect.objectContaining({ thread: thread_id }) })]));
+    });
   });
 
   test.each(['phone', 'service'])('keeps an unsent message with its original agent after refusal by the %s', async who => {

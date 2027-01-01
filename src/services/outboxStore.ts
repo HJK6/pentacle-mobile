@@ -1,5 +1,5 @@
-import { registeredDraftKey, isRecordRefusal, sameThreadIntent, videoThreadIntent, type RecordRefusal } from './threadSendProtocol';
-import type { VideoTarget, VideoFile } from './operatorVideoUpload';
+import { registeredDraftKey, isRecordRefusal, sameThreadIntent, videoComposer, videoDraftKey, videoPair, videoThreadIntent, type RecordRefusal } from './threadSendProtocol';
+import type { VideoDestination, VideoTarget, VideoFile } from './operatorVideoUpload';
 import { chatVideoAttachment, type ChatVideo, threadMedia, type ThreadMedia, logTelemetry, validThreadOpening, validDecision, type ClosedDecision, type ThreadOpening, type OpeningChange } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from './mobileTelemetryEvents';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -46,22 +46,43 @@ export type OutboxVideo = Base & {
   file: VideoFile;
   caption: string;
   logicalId: string;
+  composer?: VideoDestination;
   draftRevision?: string;
   video?: ChatVideo;
+  attempt?: VideoAttempt;
+  // An attempt may have been written. Only apps before the attempt read it.
   dispatched?: boolean;
 };
+/**
+ * The one send of a video to its present recipient. Another recipient gets another request in the same write.
+ * `sent` is the first possible write of a request, `resent` every further one. The receipt of the first stays readable
+ * and would look like the answer to a later one, so `resent` never goes back to `sent` or `refused`.
+ */
+export type VideoAttempt = {
+  request: string;
+  state?: 'sent' | 'resent' | 'refused' | 'saved';
+  receipt?: { state: 'saved' | 'answered' | 'dropped'; dispatchId: string };
+};
+const inThreadChat = (e: Pick<OutboxVideo, 'target'>) => e.target?.kind === 'agent' && e.target.thread !== undefined;
+const ofThread = (e: Pick<OutboxVideo, 'target'>) => e.target?.kind === 'thread' || inThreadChat(e);
+const savedVideo = (e: OutboxEntry): e is OutboxVideo => e.kind === 'video' && e.attempt?.state === 'saved';
 const videoRequest = /^send-video-[a-f0-9-]{36}$/i;
 function validVideoEntry(e: OutboxVideo): boolean {
-  const t = e.target, f = e.file;
+  const t = e.target, f = e.file, a = e.attempt;
   const text = (v: unknown) => typeof v === 'string' && !!v.trim();
   return videoRequest.test(e.id) && e.logicalId === 'video-' + e.id.slice(11)
     && (e.draftRevision === undefined || text(e.draftRevision))
+    && (e.composer === undefined || !!e.composer && ('threadId' in e.composer ? text(e.composer.threadId)
+      : text(e.composer.streamId) && (e.composer.thread === undefined || text(e.composer.thread))))
     && typeof e.caption === 'string' && text(t.id) && text(f.name) && /\.(mov|mp4)$/i.test(f.name)
     && Number.isSafeInteger(f.bytes) && f.bytes > 0 && Number.isSafeInteger(f.durationMs) && f.durationMs >= 0
     && (e.video === undefined || !!chatVideoAttachment(e.video)) && (!e.dispatched || !!e.video)
+    && (a === undefined || !!a && videoRequest.test(a.request) && (a.state === undefined || ['sent', 'resent', 'refused', 'saved'].includes(a.state) && !!e.video)
+      && (a.state === 'saved') === (a.receipt !== undefined)
+      && (a.receipt === undefined || t.kind === 'thread' && ['saved', 'answered', 'dropped'].includes(a.receipt?.state) && text(a.receipt.dispatchId)))
     && (t.kind === 'thread' ? text(t.assignment) : t.kind === 'home'
       ? typeof t.threadHome === 'boolean' && typeof t.protectedHome === 'boolean'
-      : t.kind === 'agent' && text(t.host) && text(t.session) && text(t.generation));
+      : t.kind === 'agent' && text(t.host) && text(t.session) && text(t.generation) && (t.thread === undefined || text(t.thread)));
 }
 
 export type OutboxPhoto = Omit<OutboxText, 'kind'> & {
@@ -148,6 +169,14 @@ type DraftEntry = Extract<OutboxEntry, { kind: 'draft' | 'thread_draft' }>;
 type Input<T> = T extends OutboxEntry ? Omit<T, 'scopeHash'> : never;
 type GenericOutboxEntry = Exclude<OutboxEntry, { kind: 'draft' | 'thread_draft' | 'thread_intent' | 'thread_opening' }>;
 export type ThreadIntentEntry = Extract<OutboxEntry, { kind: 'thread_intent' }>;
+// One object for each record, so that a screen sees a change only when there is one.
+const videoTurns = new WeakMap<OutboxVideo, ThreadIntentEntry>();
+function savedVideoTurn(e: OutboxVideo): ThreadIntentEntry {
+  let turn = videoTurns.get(e);
+  if (!turn) videoTurns.set(e, turn = immutable({kind:'thread_intent' as const, id:'thread-intent-' + videoPair(e).request, scopeHash:e.scopeHash,
+    createdAt:e.createdAt, intent:videoThreadIntent(e)!, transportStarted:true, ...e.attempt!.receipt!}));
+  return turn;
+}
 export type OutboxSnapshot = {
   entries: readonly GenericOutboxEntry[];
   threadIntents: readonly ThreadIntentEntry[];
@@ -264,7 +293,7 @@ export class OutboxStore {
     const kept = (media?: ThreadMedia) => !!(media?.attachments?.length || media?.voice);
     return {
       messages: entries.some((e) => e.kind === 'thread_intent' ? !e.state || e.state === 'not_delivered'
-        : e.kind !== 'draft' && e.kind !== 'thread_draft' && e.kind !== 'thread_opening'),
+        : !savedVideo(e) && e.kind !== 'draft' && e.kind !== 'thread_draft' && e.kind !== 'thread_opening'),
       drafts: entries.some((e) => {
         if (e.kind === 'thread_opening') return !!(e.opening.draft.trim() || kept(e.opening.resumedMedia) || e.opening.refused?.length || e.opening.pending);
         if (e.kind === 'draft') return !!(e.text.trim() || e.submitted?.length);
@@ -296,6 +325,7 @@ export class OutboxStore {
     const prior = this.records.get(key) ?? this.unsaved.get(key);
     if (prior?.kind === 'text' && prior.unsent && prior.registration?.threadId === thread) return prior;
   }
+  /** Apps before the attempt gave a thread's video to an intent and then removed it. */
   private handedOff(entry: OutboxVideo) {
     const saved = this.records.get(this.key(entry.scopeHash, 'thread-intent-' + entry.id));
     if (saved?.kind !== 'thread_intent' || saved.removed) return false;
@@ -310,25 +340,26 @@ export class OutboxStore {
     }
     // A pending edit supersedes the older disk revision before matching a send.
     const visible = [...this.currentRecords().values(), ...this.unsaved.values()].filter(
-      (e) => !e.removed && e.scopeHash === this.scope && !replaced.has(e) && !(e.kind === 'video' && this.handedOff(e)),
+      (e) => !e.removed && e.scopeHash === this.scope && !replaced.has(e),
     );
     // Only committed video rows own a draft revision during cleanup.
     const leaving = new Map(visible.flatMap(row => row.kind === 'video' && row.draftRevision
-      ? [[row.draftRevision, row.target] as const] : []));
+      ? [[row.draftRevision, videoComposer(row)] as const] : []));
     const words = (draft: DraftEntry) => {
-      const target = draft.revision ? leaving.get(draft.revision) : undefined;
-      if (!target) return draft.text;
-      const taken = draft.kind === 'thread_draft' ? target.kind === 'thread' && target.id === draft.threadId
-        : target.kind !== 'thread' && target.id === draft.streamId;
+      const from = draft.revision ? leaving.get(draft.revision) : undefined;
+      if (!from) return draft.text;
+      const taken = draft.kind === 'thread_draft' ? 'threadId' in from && from.threadId === draft.threadId
+        : !('threadId' in from) && videoDraftKey(from) === draft.streamId;
       return taken ? '' : draft.text;
     };
-    const held = [...this.records.values()].filter(e => !e.removed && e.scopeHash !== this.scope &&
+    const held = [...this.records.values()].filter(e => !e.removed && e.scopeHash !== this.scope && !savedVideo(e) &&
       e.kind !== 'thread_draft' && e.kind !== 'thread_intent' && e.kind !== 'thread_opening');
     this.state = {
       entries: visible
-        .filter((e): e is GenericOutboxEntry => e.kind !== 'draft' && e.kind !== 'thread_draft' && e.kind !== 'thread_intent' && e.kind !== 'thread_opening')
+        .filter((e): e is GenericOutboxEntry => !savedVideo(e) && e.kind !== 'draft' && e.kind !== 'thread_draft' && e.kind !== 'thread_intent' && e.kind !== 'thread_opening')
         .sort((a, b) => a.createdAt - b.createdAt),
-      threadIntents: visible.filter((e): e is ThreadIntentEntry => e.kind === 'thread_intent')
+      // The thread shows a saved video like any other message it has accepted.
+      threadIntents: visible.flatMap(e => e.kind === 'thread_intent' ? [e as ThreadIntentEntry] : savedVideo(e) ? [savedVideoTurn(e)] : [])
         .map((e) => this.cancelled.get(this.key(e.scopeHash, e.id))?.restored ?? e).sort((a, b) => a.createdAt - b.createdAt),
       threadDrafts: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, { kind: 'thread_draft' }> => e.kind === 'thread_draft').map((e) => [e.threadId, words(e)])),
       threadDraftRevisions: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, { kind: 'thread_draft' }> => e.kind === 'thread_draft' && typeof e.revision === 'string').map((e) => [e.threadId, e.revision!])),
@@ -373,7 +404,7 @@ export class OutboxStore {
       value = clone(e);
     await this.io.mkdir(dir);
     // Older readers skip these units rather than dispatching them without a registration check.
-    const json = JSON.stringify('registration' in value && value.registration
+    const json = JSON.stringify('registration' in value && value.registration || value.kind === 'video' && ofThread(value)
       ? { ...value, kind: 'registered_' + value.kind } : value);
     await this.io.write(dir + 'manifest.tmp.json', json);
     if (Platform.OS === 'ios') {
@@ -420,7 +451,11 @@ export class OutboxStore {
               || r.streamId !== raw.streamId || r.generation !== raw.originGeneration || raw.frame?.type !== 'send'
               || !raw.frame.optimistic_id || raw.committed) continue;
             raw.kind = raw.kind.slice('registered_'.length);
-          } else if ('registration' in raw) continue;
+          } else if (raw.kind === 'registered_video' && ofThread(raw)) raw.kind = 'video';
+          else if ('registration' in raw || raw.kind === 'video' && inThreadChat(raw)) continue;
+          // How often an earlier app wrote it is not known.
+          else if (raw.kind === 'video' && raw.dispatched && !raw.attempt && raw.target?.kind !== 'thread')
+            raw.attempt = {request: raw.id, state: 'resent'};
           const e = raw as OutboxEntry;
           if (
             e.id !== id ||
@@ -508,14 +543,19 @@ export class OutboxStore {
       if (entry.kind === 'thread_draft' && !entry.removed && entry.text && !entry.resumeRequestId && !entry.media
         && entry.revision && this.durable(entry.scopeHash, entry.revision))
         await this.commit({...entry, text: '', revision: 'cleared-' + entry.revision});
-      // A process may stop between committing the thread intent and
+      // An earlier app may have stopped between committing the thread intent and
       // removing its local upload copy. Only the exact intent owns recovery.
-      if (entry.kind === 'video' && !entry.removed && this.handedOff(entry)) {
-        await this.cleanup(await this.commit({...entry, removed:true}));
+      // Without the intent nothing was written.
+      if (entry.kind === 'video' && !entry.removed && entry.dispatched && !entry.attempt) {
+        if (this.handedOff(entry)) await this.cleanup(await this.commit({...entry, removed:true}));
+        else await this.commit({...entry, dispatched:undefined});
         continue;
       }
-      if (entry.kind === 'video' && entry.draftRevision && entry.target.kind !== 'thread') {
-        const draft = this.records.get(this.key(entry.scopeHash,this.draftId(entry.target.id)));
+      // A stop between the receipt and the removal of its film leaves the film.
+      if (!entry.removed && savedVideo(entry)) await this.io.remove(this.directory(entry) + 'video.asset').catch(() => undefined);
+      const from = entry.kind === 'video' ? videoComposer(entry) : undefined;
+      if (entry.kind === 'video' && entry.draftRevision && from && !('threadId' in from)) {
+        const draft = this.records.get(this.key(entry.scopeHash,this.draftId(videoDraftKey(from))));
         if (draft?.kind === 'draft' && draft.text === entry.caption && draft.revision === entry.draftRevision)
           await this.commit({...draft,text:'',revision:this.io.uuid()});
         continue;
@@ -545,9 +585,10 @@ export class OutboxStore {
       if ((value.kind === 'text' || value.kind === 'photo' || value.kind === 'video') && value.draftRevision) {
         const draftKey = this.findSubmitted(scopeHash, value.draftRevision);
         if (!draftKey && value.kind !== 'photo') {
+          const from = value.kind === 'video' ? videoComposer(value) : undefined;
           const composer = value.kind === 'text'
             ? this.draftId(value.registration ? registeredDraftKey(value.registration) : value.streamId)
-            : value.target.kind === 'thread' ? this.threadDraftId(value.target.id) : this.draftId(value.target.id);
+            : 'threadId' in from! ? this.threadDraftId(from.threadId) : this.draftId(videoDraftKey(from!));
           await this.finishDraftWrite(this.key(scopeHash, composer), scopeHash);
         }
         if (draftKey) {
@@ -579,11 +620,12 @@ export class OutboxStore {
   private dropOutgoingDraft(saved: OutboxEntry) {
     if (!('draftRevision' in saved) || !saved.draftRevision) return;
     const {scopeHash, draftRevision} = saved;
-    if (saved.kind === 'video' && saved.target.kind === 'thread') {
-      if (scopeHash === this.scope) return this.clearThreadDraftIfRevision(saved.target.id, draftRevision).then(() => undefined);
+    const from = saved.kind === 'video' ? videoComposer(saved) : undefined;
+    if (from && 'threadId' in from) {
+      if (scopeHash === this.scope) return this.clearThreadDraftIfRevision(from.threadId, draftRevision).then(() => undefined);
       return;
     }
-    const owner = saved.kind === 'video' ? saved.target.id
+    const owner = from ? videoDraftKey(from)
       : saved.kind === 'text' && (saved.registration ? registeredDraftKey(saved.registration) : saved.streamId);
     return this.dropSubmitted(scopeHash, draftRevision) ??
       (owner && scopeHash === this.scope && this.draftRevision(owner) === draftRevision ? this.setDraft(owner, '') : undefined);
@@ -613,6 +655,31 @@ export class OutboxStore {
     if (this.scope !== entry.scopeHash || !validVideoEntry(entry)) throw new VoiceStorageError('invalid_owned_path');
     return this.directory(entry) + 'video.asset';
   }
+  private videoOf(scopeHash: string, threadId: string, request: string) {
+    return [...this.records.values()].find((e): e is OutboxVideo => e.kind === 'video' && !e.removed && e.scopeHash === scopeHash
+      && e.target.kind === 'thread' && e.target.id === threadId && videoPair(e).request === request);
+  }
+  /** The videos whose send to this thread may have arrived, as far as this phone knows. */
+  unsettledVideos(threadId: string): OutboxVideo[] {
+    return [...this.records.values()].filter((e): e is OutboxVideo => e.kind === 'video' && !e.removed && e.scopeHash === this.scope
+      && e.target.kind === 'thread' && e.target.id === threadId && !!e.attempt?.state && !savedVideo(e));
+  }
+  /** The thread has it. From here the service keeps the film, and only the message stays. */
+  async recordVideoDelivery(threadId: string, request: string, state: 'saved' | 'answered' | 'dropped', dispatchId: string): Promise<ThreadIntentEntry> {
+    const scopeHash = this.scope, found = scopeHash && this.videoOf(scopeHash, threadId, request);
+    if (!scopeHash || !found) throw new VoiceStorageError('auth_needed');
+    return this.serial(this.key(scopeHash, found.id), async () => {
+      const e = this.videoOf(scopeHash, threadId, request);
+      if (!e?.attempt?.state || this.scope !== scopeHash) throw new Error('Thread intent not found');
+      const prior = e.attempt.receipt;
+      if (prior && prior.dispatchId !== dispatchId) throw new Error('Thread dispatch conflict');
+      if (prior && (prior.state === state || state === 'saved')) return savedVideoTurn(e);
+      if (prior && prior.state !== 'saved') throw new Error('Thread status conflict');
+      const saved = await this.commit({...e, error:undefined, attempt:{request, state:'saved', receipt:{state, dispatchId}}}) as OutboxVideo;
+      await this.io.remove(this.directory(saved) + 'video.asset').catch(() => undefined);
+      return savedVideoTurn(saved);
+    });
+  }
   /** A revoked actor's in-flight row stays failed in its original account. */
   async failVideoIdentity(scopeHash:string,id:string) {
     if (!hashPattern.test(scopeHash) || !videoRequest.test(id)) return;
@@ -630,10 +697,10 @@ export class OutboxStore {
     return work;
   }
   putVideo(scopeHash: string, target: VideoTarget, file: VideoFile, caption: string,
-           uri: string, draftRevision?: string) {
+           uri: string, draftRevision?: string, composer?: VideoDestination) {
     const key = this.io.uuid();
     const entry: OutboxVideo = { kind: 'video', scopeHash, target: clone(target), file: clone(file), caption,
-      draftRevision, id: 'send-video-' + key, logicalId: 'video-' + key, createdAt: this.io.now() };
+      composer, draftRevision, id: 'send-video-' + key, logicalId: 'video-' + key, createdAt: this.io.now() };
     return this.admitMedia(async () => {
       await this.restore();
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
@@ -1209,6 +1276,10 @@ export class OutboxStore {
     return this.serial(key, async () => {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       const previous = this.records.get(key);
+      const film = !previous && this.videoOf(scopeHash, threadId, requestId);
+      if (film && film.attempt?.state && (state === 'saved' || state === 'answered' || state === 'dropped') && dispatchId)
+        return this.recordVideoDelivery(threadId, requestId, state, dispatchId);
+      if (film && savedVideo(film) && state === 'unknown') return savedVideoTurn(film);
       if (!previous || previous.removed || previous.kind !== 'thread_intent' || previous.intent.threadId !== threadId) throw new Error('Thread intent not found');
       if (state === 'unknown') { if (dispatchId !== null) throw new Error('Thread dispatch conflict'); return previous; }
       if (!validDelivery(previous.intent, state)) throw new Error('Invalid thread status');
@@ -1250,7 +1321,8 @@ export class OutboxStore {
       return saved;
     });
   }
-  async remove(id: string) {
+  /** `still` is asked under the record's lock. A late answer to an earlier attempt removes nothing. */
+  async remove(id: string, still?: (e: OutboxEntry) => boolean) {
     const key = this.scope && this.key(this.scope, id);
     const unsaved = key && this.unsaved.get(key);
     if (key && unsaved && unsaved.kind === 'text') {
@@ -1274,7 +1346,7 @@ export class OutboxStore {
     await this.serial(this.key(e.scopeHash, id), async () => {
       const current = this.records.get(this.key(e.scopeHash, id));
       // Stop can replace the acknowledged record under the same ID while we wait.
-      if (!current || (prior && current !== e)) return;
+      if (!current || (prior && current !== e) || still && !still(current)) return;
       await this.cleanup(await this.commit({ ...current, removed: true }));
     });
   }
@@ -1289,7 +1361,7 @@ export class OutboxStore {
     this.publish();
   }
   async discardHeld(options: {keepDrafts?: boolean} = {}) {
-    const selected = [...this.records.values()].filter((e) => !(options.keepDrafts && e.kind === 'draft') && e.scopeHash !== this.scope && e.kind !== 'thread_draft' && e.kind !== 'thread_intent' && e.kind !== 'thread_opening');
+    const selected = [...this.records.values()].filter((e) => !savedVideo(e) && !(options.keepDrafts && e.kind === 'draft') && e.scopeHash !== this.scope && e.kind !== 'thread_draft' && e.kind !== 'thread_intent' && e.kind !== 'thread_opening');
     for (const e of selected)
       await this.serial(this.key(e.scopeHash, e.id), async () =>
         this.cleanup(await this.commit({ ...e, removed: true })),

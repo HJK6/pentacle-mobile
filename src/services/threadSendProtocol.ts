@@ -1,5 +1,6 @@
 import { acceptsThreadMedia, threadMedia, type ThreadMedia, matchesRecordTarget, hasThreadAppendTarget, threadRecordAppend, type ThreadShow } from 'pentacle-chat-core';
 import type { ThreadOutboxIntent, OutboxVideo } from './outboxStore';
+import type { VideoDestination } from './operatorVideoUpload';
 export type PhotoClaim = { requestId: string; onPersisted: () => void };
 export type RecordSend = (text: string, onConsumed?: () => void, media?: ThreadMedia, claim?: PhotoClaim) => void | Promise<void>;
 
@@ -11,11 +12,21 @@ export type RecordRefusal = typeof recordRefusals[number];
 export function isRecordRefusal(code: unknown): code is RecordRefusal {
   return recordRefusals.some((value) => value === code);
 }
+/** The composer a waiting video was written in. Where it goes can change, its words still come from there. */
+export const videoComposer = ({composer, target}: Pick<OutboxVideo, 'target'> & Partial<Pick<OutboxVideo, 'composer'>>): VideoDestination => composer
+  ?? (target.kind === 'thread' ? {threadId:target.id} : {streamId:target.id, ...(target.kind === 'agent' && {thread:target.thread})});
+export const videoDraftKey = (where: VideoDestination) => 'threadId' in where ? where.threadId
+  : where.thread ? threadChatDraftKey(where.thread) : where.streamId;
+/** The two numbers of the current attempt. The service refuses a send when it knows either, so they change together. */
+export function videoPair({id, attempt}: Pick<OutboxVideo, 'id' | 'attempt'>) {
+  const request = attempt?.request ?? id;
+  return {request, optimistic:'video-' + request.slice('send-video-'.length)};
+}
 export function videoThreadIntent(entry: OutboxVideo): ThreadOutboxIntent | undefined {
   const {target, video} = entry;
-  if (!entry.dispatched || target.kind !== 'thread' || !video) return;
-  return {protocol:'composite_v2', threadId:target.id, requestId:entry.id, input:entry.caption,
-    draftRevision:entry.draftRevision, ...threadMedia({attachments:[video], operator_video_target:target.assignment})};
+  if (target.kind !== 'thread' || !video) return;
+  return {protocol:'composite_v2', threadId:target.id, requestId:videoPair(entry).request, input:entry.caption,
+    draftRevision:'threadId' in videoComposer(entry) ? entry.draftRevision : undefined, ...threadMedia({attachments:[video], operator_video_target:target.assignment})};
 }
 
 export function sameThreadIntent(a: ThreadOutboxIntent, b: ThreadOutboxIntent) {

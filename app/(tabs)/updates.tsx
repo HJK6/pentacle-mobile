@@ -18,6 +18,9 @@ import {
 import { performChatOpenNavigation } from '../../src/services/chatOpenNavigation';
 import { logFocusedTab } from '../../src/services/mobileTabsTelemetry';
 
+// What one demand reads. On a weak connection a log without an early status must not pull in the whole chat.
+const PAGES_PER_DEMAND = 3;
+
 function UpdatesScreen() {
   const isFocused = useIsFocused();
   const insets = useTabInsets();
@@ -36,6 +39,10 @@ function UpdatesScreen() {
   const olderInFlight = useRef(false);
   const pendingHistoryDemand = useRef(false);
   if (!logActive.current) pendingHistoryDemand.current = false;
+  // Once a demand ends without a status, only the button goes on, also after a reconnect.
+  const [earlier, setEarlier] = useState<'loading' | 'offered'>();
+  const asked = useRef(false);
+  useEffect(() => { if (!showLog) { asked.current = false; setEarlier(undefined); } }, [showLog]);
   const hasOlderHistoryPage = usePentacleStreamSelectorWhen(isFocused, (snapshot) =>
     selectStreamSlice(snapshot, ASSISTANT_STREAM_ID, { visibleCount: 0, includeDraft: false }).hasOlderHistoryPage);
   const historyLoad = usePentacleStreamSelectorWhen(isFocused, (snapshot) => selectStreamEventsLoadState(snapshot, ASSISTANT_STREAM_ID));
@@ -77,33 +84,40 @@ function UpdatesScreen() {
     return () => { cancelled = true; };
   }, [isFocused, state.connected]);
 
-  const loadEarlier = useCallback(async () => {
-    if (!logActive.current || olderInFlight.current) return;
+  const loadEarlier = useCallback(async (again = false) => {
+    if (!logActive.current || olderInFlight.current || (earlier && !again)) return;
     if (loading) { pendingHistoryDemand.current = true; return; }
     pendingHistoryDemand.current = false;
     if (!hasOlderHistoryPage) return;
     olderInFlight.current = true;
+    asked.current = true;
+    if (again) setEarlier('loading');
+    let found = false;
     let oldest = Math.min(...peekEventsForStream(getPentacleStreamState(), ASSISTANT_STREAM_ID)
       .map((event) => event.daemon_seq).filter(Number.isFinite));
     try {
       // A filtered-out page leaves the list height unchanged, so onEndReached
       // will not fire again. Continue this one demand until a status is found.
-      do {
+      for (let pages = 0; pages < PAGES_PER_DEMAND; pages++) {
         const page = await requestStreamEvents(ASSISTANT_STREAM_ID, 300, { purpose: 'older-page' });
-        if (!logActive.current || page.some((event) => event.publish_kind === 'status')) break;
+        if (logActive.current) setError(false);
+        found = page.some((event) => event.publish_kind === 'status');
+        if (!logActive.current || found) break;
         const nextOldest = Math.min(...page.map((event) => event.daemon_seq));
         if (!Number.isFinite(nextOldest) || nextOldest >= oldest) break;
         oldest = nextOldest;
-      } while (selectStreamSlice(getPentacleStreamState(), ASSISTANT_STREAM_ID).hasOlderHistoryPage);
+        if (!selectStreamSlice(getPentacleStreamState(), ASSISTANT_STREAM_ID).hasOlderHistoryPage) break;
+      }
     } catch {
       if (logActive.current) setError(true);
     } finally {
       olderInFlight.current = false;
+      setEarlier(found ? undefined : 'offered');
     }
-  }, [hasOlderHistoryPage, loading]);
+  }, [hasOlderHistoryPage, loading, earlier]);
 
   useEffect(() => {
-    if (showLog && !loading && !error && (updates.length === 0 || pendingHistoryDemand.current)) void loadEarlier();
+    if (showLog && !loading && !error && ((updates.length === 0 && !asked.current) || pendingHistoryDemand.current)) void loadEarlier();
   }, [showLog, loading, error, updates.length, loadEarlier]);
 
   const openSession = useCallback((streamId: string) => {
@@ -115,7 +129,8 @@ function UpdatesScreen() {
     <StatusSurface updates={updates} lanes={lanes} now={now}
       working={state.sessions.find((session) => session.stream_id === ASSISTANT_STREAM_ID)?.working === true}
       top={0} bottom={Math.max(insets.bottom, 18) + 92}
-      showLog={showLog} onShowLog={setShowLog} loading={loading} error={error} onOpen={openSession} onLoadEarlier={loadEarlier} />
+      showLog={showLog} onShowLog={setShowLog} loading={loading} error={error} onOpen={openSession} onLoadEarlier={loadEarlier}
+      earlier={hasOlderHistoryPage ? earlier : undefined} />
   </View>;
 }
 

@@ -6,6 +6,7 @@ import { threadIntentStatus, threadIntentDetail } from '../../services/threadTur
 import { outboxStore, type ThreadIntentEntry, type OutboxText } from '../../services/outboxStore';
 import { recoverThreadText, usePentacleStreamSelectorWhen, type ChatRegistration, type RetryInRecord } from '../../services/pentacleStream';
 import Bevel from '../Bevel';
+import { SendDiscardButton } from '../SendStatusRow';
 
 type Action = (entry: ThreadIntentEntry) => void;
 export type Delivery = {
@@ -80,6 +81,7 @@ export function DeliveryControls({source, actions, navigate}: Delivery & {naviga
       {canResume && button(`Resume message “${excerpt}”`, 'Resume', () => resume(entry))}
       {canCheck && !delivered && button(entry.intent.operator_video_target ? 'Retry' : `Retry message “${excerpt}”`, 'Retry', () => checkStatus(entry))}
       {canRetry && button(entry.intent.operator_video_target ? 'Retry' : `Retry message “${excerpt}”`, 'Retry', () => retry(entry), !matches)}
+      {entry.intent.operator_video_target && <SendDiscardButton testID="thread-video-discard" onPress={() => { void outboxStore.remove(entry.id).catch(() => undefined); }} />}
     </View>;
   });
   return <>
