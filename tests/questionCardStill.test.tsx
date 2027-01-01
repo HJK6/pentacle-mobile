@@ -154,6 +154,17 @@ test.each([
   expect(texts(view.toJSON()).map(text => text.words)).toContain(card.title);
 });
 
+// The words of such a card are its body. With a header it has a title of its own, and only that is kept.
+test.each([
+  ['for a code', { card: { ...fixtureCard('input').card, input: { type: 'code' } } }],
+  ['that shows a value', { card: { ...fixtureCard('input').card, subkind: 'secret_view' } }],
+])('a card %s without a header keeps none of its words', (_name, over) => {
+  const card = savedQuestionCard(asked(notificationFor({ ...fixtureCard('input'), title: '', body: 'MARKER' }, over)), mockState)!;
+  expect(card.titleOnly).toBe(true);
+  expect(card.title).toBeUndefined();
+  expect(JSON.stringify(card)).not.toContain('MARKER');
+});
+
 test('the picture of a card that keeps its title only can be lower than the live card: its heading is the same, its body and footer are not there', () => {
   const routine = () => notificationFor(fixtureCard('routine'));
   const live = texts(liveCard(routine())), still = texts(stillCard(routine()));
