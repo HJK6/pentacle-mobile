@@ -1,0 +1,124 @@
+// The guard of "a chat is complete the moment it opens". A chat with every part the app can show is saved, the app
+// is closed and opened again without a connection, and then the service answers one read at a time. What a reader
+// sees is taken at every commit from the first frame of the saved picture to the settled live chat. The service
+// says nothing new in these answers, so nothing on the screen may come, go or change. A part that the picture lacks
+// shows up here as a part that came later.
+import React from 'react';
+import { screen } from '@testing-library/react-native/pure';
+import { StyleSheet } from 'react-native';
+import { coldStart, everyPartWorld, firstRun, NOT_FROM_EVENTS, settle, type Part, type Variant, type World } from './helpers/everyPartWorld';
+
+jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
+// Its endless animation never ends here.
+jest.mock('../src/components/ArcaneAtoms', () => ({ ...jest.requireActual('../src/components/ArcaneAtoms'), Spinner: () => null }));
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
+jest.mock('../modules/pentacle-message-text', () => ({ __esModule: true, default: 'MessageTextNativeBoundary', selectionHostView: () => 'SelectionHostBoundary' }));
+const mockNavigation = { getState: () => undefined, goBack: () => undefined };
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true, useNavigation: () => mockNavigation }));
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 59, bottom: 34, left: 0, right: 0 }) }));
+jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
+
+type Tree = { type: string; props: Record<string, any>; children: Tree[] | null } | string;
+const chat = () => require('../src/components/chat/Chat') as typeof import('../src/components/chat/Chat');
+const copy = () => (require('../src/services/savedThreads') as typeof import('../src/services/savedThreads')).savedThreads;
+
+/** Parts that stand on the screen without words of their own. */
+const MARKS = /^(latest-threads|latest-thread-.+|composer-input|composer-mic-button|thread-status-chip|thread-menu-(mark|button)|thread-filing-mark|thread-reply-.+|design-link-preview|(assistant-)?message-image-\d+|thread-recap|terminal-divider-row|turn-summary-divider-row)$/;
+/** The same part has another name in the picture than in the live chat. A reader cannot tell them apart. */
+const SAME: Record<string, string> = { 'thread-menu-mark': 'thread-menu-button' };
+
+/**
+ * What a reader sees, top to bottom: every run of words, and a mark for each part that has none. While the saved
+ * picture is up it covers the live screen, so it alone is read.
+ */
+function seen(): string[] {
+  const all = screen.toJSON() as Tree | Tree[] | null;
+  const found: Tree[] = [];
+  const find = (node: Tree | Tree[] | null) => {
+    if (!node || typeof node === 'string') return;
+    if (Array.isArray(node)) { node.forEach(find); return; }
+    if (node.props.testID === 'saved-chat') found.push(node); else find(node.children);
+  };
+  find(all);
+  const out: string[] = [];
+  const read = (node: Tree | Tree[] | null) => {
+    if (!node) return;
+    if (Array.isArray(node)) { node.forEach(read); return; }
+    if (typeof node === 'string') { if (node.trim()) out.push(node.trim()); return; }
+    const { testID, runs, style } = node.props;
+    if (testID === 'unseen-words' || (StyleSheet.flatten(style) as { display?: string } | undefined)?.display === 'none') return;
+    if (typeof testID === 'string' && MARKS.test(testID)) out.push(`[${SAME[testID] ?? testID}]`);
+    if (Array.isArray(runs)) { const words = runs.map((run: { text: string }) => run.text).join('').trim(); if (words) out.push(words); return; }
+    if (node.type === 'Text') { const words = (node.children ?? []).filter((child): child is string => typeof child === 'string').join('').trim(); if (words) out.push(words); }
+    read((node.children ?? []).filter(child => node.type !== 'Text' || typeof child !== 'string'));
+  };
+  read(found.length ? found : all);
+  return out;
+}
+const pictureUp = () => JSON.stringify(screen.toJSON()).includes('"testID":"saved-chat"');
+
+/** What came and what went between two looks at the screen, each with how often. */
+function change(before: readonly string[], after: readonly string[]) {
+  const count = (list: readonly string[]) => list.reduce((all, item) => all.set(item, (all.get(item) ?? 0) + 1), new Map<string, number>());
+  const a = count(before), b = count(after);
+  const came = [...b].flatMap(([item, times]) => times > (a.get(item) ?? 0) ? [item] : []);
+  const went = [...a].flatMap(([item, times]) => times > (b.get(item) ?? 0) ? [item] : []);
+  return came.length || went.length ? { came, went } : before.join('\n') === after.join('\n') ? undefined : { moved: true };
+}
+
+/** Opens the chat cold and gives the service's answers one by one. Every change of the screen on the way is returned. */
+async function opening(world: World, part: Part) {
+  const looks: string[][] = [];
+  const cold = await coldStart(world, part, view => <React.Profiler id="guard" onRender={() => { looks.push(seen()); }}>{view}</React.Profiler>);
+  expect(pictureUp()).toBe(true);
+  const first = seen();
+  const changes: { after: string; change: NonNullable<ReturnType<typeof change>> }[] = [];
+  const check = (after: string) => {
+    for (const look of [...looks.splice(0), seen()]) { const differs = change(first, look); if (differs && !changes.some(old => JSON.stringify(old.change) === JSON.stringify(differs))) changes.push({ after, change: differs }); }
+  };
+  check('the first frame');
+  for (const answer of cold.answers) { await answer.give(); check(answer.name); }
+  await settle();
+  check('the picture has gone');
+  expect(pictureUp()).toBe(false);
+  return { first, last: seen(), changes, app: cold.app };
+}
+
+const PARTS: [Part, Variant][] = [['home', 'question'], ['a', 'question'], ['a', 'recap'], ['b', 'question']];
+let app: { end(): void } | undefined;
+const original = global.WebSocket;
+beforeEach(() => { jest.useFakeTimers({ now: Date.parse('2026-12-28T14:05:00Z'), doNotFake: ['setImmediate', 'clearImmediate'] }); jest.doMock('react', () => React); });
+afterEach(() => { app?.end(); app = undefined; jest.restoreAllMocks(); jest.useRealTimers(); global.WebSocket = original; });
+
+test.each(PARTS)('%s opens complete (%s below the newest message): nothing comes, goes or changes until the live chat rests', async (part, variant) => {
+  const world = everyPartWorld(variant);
+  await firstRun(world);
+  const opened = await opening(world, part);
+  app = opened.app;
+  expect(opened.changes).toEqual([]);
+  // The picture was not empty, so "nothing changed" says something.
+  for (const words of world.parts[part].words) expect([words, opened.first.some(line => line.includes(words))]).toEqual([words, true]);
+  // And every part stands in the live chat, by its own row: a part that is missing on both sides would pass above.
+  const { TRANSCRIPT_ROW_KINDS } = chat();
+  const rows = world.parts[part].rowsByKind;
+  if (part === 'a') for (const kind of TRANSCRIPT_ROW_KINDS) if (kind !== 'hidden' && kind !== 'lane-update' && !(kind in NOT_FROM_EVENTS)) expect([kind, rows[kind]?.length ?? 0]).not.toEqual([kind, 0]);
+  for (const ids of Object.values(rows)) for (const id of ids ?? []) expect(screen.getByTestId(`transcript-row-${id}`)).toBeTruthy();
+  // Nothing of the picture is left in the live chat once everything is answered.
+  expect(screen.queryByTestId('saved-below', { includeHiddenElements: true })).toBeNull();
+  if (variant === 'recap') expect(screen.getByTestId('thread-recap')).toBeTruthy();
+});
+
+// Tried once with a part left out of the saving: the guard has to name it.
+test.each([
+  ['the lines under messages', (parts: Record<string, unknown>) => ({ ...parts, lines: new Map() })],
+  ['the block below the newest message', (parts: Record<string, unknown>) => ({ ...parts, below: {} })],
+] as const)('the guard fails when %s are not saved', async (_name, without) => {
+  const world = everyPartWorld('question');
+  const saved = copy(), hold = saved.holdParts.bind(saved);
+  jest.spyOn(saved, 'holdParts').mockImplementation((thread, parts, lead) => hold(thread, without(parts as Record<string, unknown>) as typeof parts, lead));
+  await firstRun(world, ['a']);
+  const opened = await opening(world, 'a');
+  app = opened.app;
+  expect(opened.changes.length).toBeGreaterThan(0);
+  expect(opened.changes.some(({ change: differs }) => 'came' in differs && differs.came.length > 0)).toBe(true);
+});

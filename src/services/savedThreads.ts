@@ -58,7 +58,8 @@ export type SavedMessage = SavedRowParts & { /** The ID of the live row, for one
 export type SavedChat = { readonly at: number; readonly rows: readonly SavedMessage[]; readonly below?: SavedBelow;
   readonly thread?: string; /** The agent and generation of a thread that is an agent's chat. */ readonly chat?: readonly [string, string] };
 type SavedRow = { readonly id: string; readonly title: string; readonly at?: string; readonly preview?: string;
-  /** The lane colour the list last showed for it, so the next start shows the same one. */ readonly color?: string };
+  /** The lane colour the list last showed for it, so the next start shows the same one. */ readonly color?: string;
+  /** It waited for the person, which puts it first and gives it its dot. */ readonly waiting?: true };
 type SavedList = { readonly at: number; readonly filtered: boolean; readonly rows: readonly SavedRow[] };
 /** Version 1 also kept messages in a form that the chat does not show, so nothing but its list is used. Version 3 has plain messages only. */
 type Saved = { readonly v: 1 | 2 | 3 | 4; readonly scope: string; readonly protectedHome?: boolean; readonly list?: SavedList;
@@ -256,7 +257,7 @@ const hasBelow = (below?: SavedBelow) => !!below?.question || !!below?.recap;
 /** A message of the file with its parts. What it is without them has been checked. */
 const withParts = (row: SavedMessage & Record<string, unknown>): SavedMessage => filled({ ...row, id: some(row.id, id => fromFile.text(id, SAVED_LINE)), added: some(row.added, yes),
   row: some(row.row, item => savedItem(item, fromFile)), lines: some(row.lines, lines => savedLines(lines, fromFile)), filings: some(row.filings, cards => savedFilings(cards, fromFile)),
-  notice: some(row.notice, note => fromFile.text(note, SAVED_LINE)), answered: some(row.answered, card => savedAnswered(card, fromFile)) });
+  notice: some(row.notice, note => fromFile.text(note, SAVED_LINE)), answered: some(row.answered, card => savedAnswered(card, fromFile)), reply: some(row.reply, yes) });
 
 const plainChat = (value: unknown, thread: boolean): value is SavedChat => record(value) && moment(value.at)
   && (thread ? plainId(value.thread) : value.thread === undefined)
@@ -280,7 +281,8 @@ function decode(text: string): Saved | null {
   const { list, home, chats } = value;
   if (list !== undefined && !(record(list) && moment(list.at) && typeof list.filtered === 'boolean' && Array.isArray(list.rows)
     && list.rows.length <= SAVED_LIST_ROWS && list.rows.every(row => record(row) && plainId(row.id)
-      && words(row.title, SAVED_LINE) && optional(row.at, 64) && optional(row.preview, SAVED_LINE) && optional(row.color, 64)))) return null;
+      && words(row.title, SAVED_LINE) && optional(row.at, 64) && optional(row.preview, SAVED_LINE) && optional(row.color, 64)
+      && (row.waiting === undefined || row.waiting === true)))) return null;
   const parts = attempt(() => ({ ...(home !== undefined && { home: savedChat(home, false) }), chats: (chats as unknown[]).map(chat => savedChat(chat, true)) }));
   return parts ? { ...value as Saved, ...parts } : null;
 }
@@ -334,6 +336,8 @@ export type ShownParts = {
   readonly lines?: ReadonlyMap<string, readonly SavedLine[]>;
   readonly filings?: ReadonlyMap<string, NonNullable<SavedRowParts['filings']>>;
   readonly notices?: ReadonlyMap<string, string>;
+  /** The rows whose thread label shows the Reply arrow. */
+  readonly replies?: ReadonlySet<string>;
   /** The rows that the chat puts between those of its history: answered questions, messages of Home and receipts. */
   readonly added?: readonly PentacleTranscriptItem[];
   readonly below?: SavedBelow;
@@ -488,7 +492,7 @@ function withShown(state: StreamState, rows: readonly Taken[], shown: ShownParts
   const idIn = (message: SavedMessage) => message.id ?? message.row?.id;
   const before = new Map(held?.rows.map(message => [idIn(message), message]));
   const added = shown?.added ? shown.added.flatMap(row => { const message = addedMessage(state, row); return message ? [{ id: row.id, message: { ...message, added: true as const } }] : []; })
-    : held?.rows.flatMap(({ lines, filings, notice, ...message }) => message.added ? [{ id: idIn(message) ?? '', message }] : []) ?? [];
+    : held?.rows.flatMap(({ lines, filings, notice, reply, ...message }) => message.added ? [{ id: idIn(message) ?? '', message }] : []) ?? [];
   const replaced = new Map(added.map(row => [savedId(row.id), row]));
   const all = rows.map(row => { const other = replaced.get(savedId(row.id)); replaced.delete(savedId(row.id)); return other ?? row; });
   for (const row of replaced.values()) {
@@ -501,7 +505,8 @@ function withShown(state: StreamState, rows: readonly Taken[], shown: ShownParts
     const lines = shown?.lines ? attempt(() => some(shown.lines!.get(id), of => savedLines(of, fromScreen))) : old?.lines;
     const filings = shown?.filings ? attempt(() => some(shown.filings!.get(id), of => savedFilings(of, fromScreen))) : old?.filings;
     const notice = shown?.notices ? attempt(() => some(shown.notices!.get(id), of => fromScreen.text(of, SAVED_LINE))) : old?.notice;
-    const parts = { ...(lines?.length && { lines }), ...((filings?.above?.length || filings?.below?.length) && { filings }), ...(notice && { notice }) };
+    const reply = shown?.replies ? shown.replies.has(id) : old?.reply;
+    const parts = { ...(lines?.length && { lines }), ...((filings?.above?.length || filings?.below?.length) && { filings }), ...(notice && { notice }), ...(reply && { reply: true as const }) };
     return { ...message, ...(!message.row && (message.added || Object.keys(parts).length) && { id: savedId(id) }), ...parts };
   });
 }
@@ -625,7 +630,7 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
     if (saved !== decoded) commit();
     if (owed.length && !off) io.owe([]);
     if (saved?.list) list.restore(scope, saved.list.rows.map(row => ({ thread_id: row.id, title: row.title, state: 'open', canonical_thread_id: row.id,
-      merged_into: null, last_visible_at: row.at ?? null, ...(row.preview !== undefined && { status_preview: row.preview }) }) as unknown as ThreadOverview),
+      merged_into: null, last_visible_at: row.at ?? null, ...(row.preview !== undefined && { status_preview: row.preview }), ...(row.waiting && { waiting: true }) }) as unknown as ThreadOverview),
     saved.protectedHome === true, saved.list.filtered,
     new Map(saved.list.rows.flatMap(row => swatchHue(row.color) ? [[row.id, row.color!] as const] : [])));
   }
@@ -754,7 +759,7 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
       .slice(0, SAVED_LIST_ROWS).map((row): SavedRow => ({ id: row.thread_id, title: plain(row.title ?? '', SAVED_LINE),
         ...(when(row.last_visible_at) && { at: when(row.last_visible_at) }),
         ...(typeof row.status_preview === 'string' && { preview: plain(row.status_preview, SAVED_LINE) }),
-        ...(swatchHue(kept.swatches.get(row.thread_id)) && { color: kept.swatches.get(row.thread_id) }) }));
+        ...(swatchHue(kept.swatches.get(row.thread_id)) && { color: kept.swatches.get(row.thread_id) }), ...(row.waiting === true && { waiting: true as const }) }));
     show({ ...base(), list: { at: confirmed || !saved?.list ? now() : saved.list.at, filtered: kept.filtered, rows } });
     arm();
   }

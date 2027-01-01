@@ -38,8 +38,9 @@ function Link({ label, open, named, outgoing }: {
   </Pressable>;
 }
 
-export function ThreadOriginRow({ origin, messageId, duty, children }: {
+export function ThreadOriginRow({ origin, messageId, duty, shownReply, children }: {
   origin: ThreadOrigin; messageId?: string; duty?: PentacleTranscriptItem['duty']; children: React.ReactNode;
+  /** The saved picture showed the Reply arrow here. It stands, and takes no tap, until the thread is read. */ shownReply?: boolean;
 }) {
   const links = useContext(OriginContext);
   const { palette, scheme } = useActiveTheme();
@@ -60,7 +61,7 @@ export function ThreadOriginRow({ origin, messageId, duty, children }: {
   const label = origin.title ? {
     id, title:origin.title, mark:record?.mark ?? threadMarks([id]).get(id)!,
     color:swatch ? (scheme === 'light' ? swatch.lightColor : swatch.color) : record?.color ?? palette.muted,
-    writable:record?.writable ?? false,
+    writable:record?.writable ?? !!shownReply,
   } : record;
   if (!label) return <>{children}</>;
   // A message without words, such as a photo, leaves nothing to quote.
@@ -77,7 +78,7 @@ export function ThreadOriginRow({ origin, messageId, duty, children }: {
         onPress={() => links.quote(parent, label.id)} testID={'thread-quote-' + label.id} style={styles.quote}>
         <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.meta, {color:palette.dim}]}>“{parent.preview}”</Text>
       </Pressable>}
-      {label.writable && <Pressable accessibilityRole="button" accessibilityLabel={'Reply in ' + label.title}
+      {label.writable && <Pressable accessibilityRole="button" accessibilityLabel={'Reply in ' + label.title} disabled={!record?.writable}
         onPress={() => links.reply(label.id, messageId)} testID={'thread-reply-' + label.id} style={styles.target}>
         <Svg width={18} height={18} viewBox="0 0 18 18" accessible={false}>
           <Path d="M7 4L3 8L7 12M3 8H10Q15 8 15 14" stroke={palette.dim} strokeWidth={1.8} fill="none" strokeLinecap="round" strokeLinejoin="round" />

@@ -38,6 +38,8 @@ export type SavedRowParts = {
   readonly notice?: string;
   /** The row is the closed card of an answered question. */
   readonly answered?: SavedAnswered;
+  /** The thread label of the message showed the Reply arrow. */
+  readonly reply?: true;
 };
 
 /**

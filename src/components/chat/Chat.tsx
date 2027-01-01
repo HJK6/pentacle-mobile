@@ -5988,20 +5988,25 @@ function ChatViewport({
   // cards of a thread until its status is read, a note above a message until the overdue ones are.
   const shownRows = useMemo(() => new Map((place?.shown?.rows ?? []).flatMap(row => {
     const id = row.id ?? row.row?.id;
-    return id && (row.lines || row.filings || row.notice) ? [[id, row] as const] : [];
+    return id && (row.lines || row.filings || row.notice || row.reply) ? [[id, row] as const] : [];
   })), [place?.shown]);
-  const statusWaits = !!sourceNavigation?.pending, notesWait = !isOverdue.read;
+  // The labels of the threads that messages came from are read after the rows. Until then none is known to take a reply.
+  const labels = React.useContext(OriginContext)?.labels;
+  const statusWaits = !!sourceNavigation?.pending, notesWait = !isOverdue.read, labelsWait = !labels?.size;
   const shownAt = useCallback((id: string): SavedRowParts | undefined => {
-    const row = (statusWaits || notesWait) && shownRows.get(id);
-    return row ? { ...(statusWaits && { lines: row.lines, filings: row.filings }), ...(notesWait && { notice: row.notice }) } : undefined;
-  }, [shownRows, statusWaits, notesWait]);
+    const row = (statusWaits || notesWait || labelsWait) && shownRows.get(id);
+    return row ? { ...(statusWaits && { lines: row.lines, filings: row.filings }), ...(notesWait && { notice: row.notice }), ...(labelsWait && { reply: row.reply }) } : undefined;
+  }, [shownRows, statusWaits, notesWait, labelsWait]);
   // The copy for the next opening gets what stands at the rows besides their words. What the service has not
   // answered about is left out, so the copy keeps what it has.
   const statusRead = sourceNavigation ? !sourceNavigation.pending && !sourceNavigation.refused : place?.thread === 'home';
   useEffect(() => {
     if (!place || inspecting || !ready) return;
     const lines = new Map<string, SavedLine[]>(), cards = new Map<string, NonNullable<SavedRowParts['filings']>>(), notices = new Map<string, string>();
+    const replies = new Set<string>();
+    let fromThreads = false;
     for (const row of transcriptData) {
+      if (row.threadOrigin?.direction === 'from') { fromThreads = true; if (labels?.get(row.threadOrigin.threadId)?.writable) replies.add(row.id); }
       const own = sourceAdapter.markers.get(row.id)?.flatMap(entry => entry.kind !== 'held' && (entry.kind === 'check' || threadFactLabel(entry)) ? [factLine(entry)] : []);
       if (own?.length) lines.set(row.id, own);
       const placed = rowFilings.get(row.id), above = savedFilings(placed?.above), below = savedFilings(placed?.below);
@@ -6012,8 +6017,9 @@ function ChatViewport({
     // A card the person closed is not on the screen, and is not kept.
     const question = ordinaryCards && deckShown && deck?.length ? savedQuestionCard(deck) : undefined;
     const below = questionsRead && (atHome || place.recapRead) ? { ...(question && { question }), ...(quiet && recapWords(quiet.recap)) } : undefined;
-    savedThreads.holdParts(place.thread, { ...(statusRead && { lines, filings: cards }), ...(isOverdue.read && { notices }), added: transcriptData, ...(below && { below }) }, place.chat);
-  }, [place, inspecting, ready, transcriptData, sourceAdapter.markers, rowFilings, isOverdue, statusRead, ordinaryCards, deckShown, deck, questionsRead, atHome, quiet]);
+    savedThreads.holdParts(place.thread, { ...(statusRead && { lines, filings: cards }), ...(isOverdue.read && { notices }), ...((!labelsWait || !fromThreads) && { replies }),
+      added: transcriptData, ...(below && { below }) }, place.chat);
+  }, [place, inspecting, ready, transcriptData, sourceAdapter.markers, rowFilings, isOverdue, statusRead, ordinaryCards, deckShown, deck, questionsRead, atHome, quiet, labels, labelsWait]);
   const readOnly = inspecting || composer === null;
   // A registered thread shares Chat's outbox. Only an undispatched local
   // message is waiting offline. A lost connection cannot undo a send.
@@ -6579,7 +6585,7 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, fil
       {!notice && <RowTimestamp label={shown?.notice ?? ''} />}
       {notice ? <Text {...NON_SELECTABLE_TEXT} testID={notice === OVERDUE ? `check-in-${props.item.id}` : undefined}
         style={styles.machineTimestamp}>{notice}</Text> : null}
-      {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty}>{content}</ThreadOriginRow> : content}
+      {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty} shownReply={shown?.reply}>{content}</ThreadOriginRow> : content}
       {waiting && props.item.isUser && waiting.requests.has((props.item as ThreadRow).threadRequestId ?? '')
         ? <Text {...NON_SELECTABLE_TEXT} style={[styles.machineTimestamp, styles.waitingForAgent]}>Waiting for {waiting.name}</Text> : null}
       {lines?.map(entry => <ThreadEventLine key={markerKey(entry)}
