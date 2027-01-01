@@ -1,5 +1,4 @@
-import type { PentacleStreamState, WorkLane } from 'pentacle-chat-core';
-import { selectWorkLanes } from '../../services/workLanes';
+import { selectWorkLanes, type PentacleStreamState, type WorkLane } from 'pentacle-chat-core';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 
 /** A bounded lookup over the carried inventory; missing capped seats never imply no lane. */

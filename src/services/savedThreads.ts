@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { decodeMessageSummary, parseDashboardLinkEvent, parseLaneUpdateEvent, parseMarkdown, parseNotificationAnswerNotice, parsePentacleQuestionAnswerText,
+import { LANE_ICON_FALLBACK, LANE_ICON_KEYS, decodeMessageSummary, parseDashboardLinkEvent, parseLaneUpdateEvent, parseMarkdown, parseNotificationAnswerNotice, parsePentacleQuestionAnswerText,
   peekEventsForStream, privateQuestionCard, selectSessionDetail, splitFencedText, threadAnswerId, type ChatAttachment, type PentacleNotification, type PentacleTranscriptItem } from 'pentacle-chat-core';
 import { ASSISTANT_STREAM_ID, givenAssistantName, keepAssistantName, selectAssistantIdentity } from './assistantIdentity';
 import { getHostTheme } from '../config/local';
@@ -15,7 +15,6 @@ import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, thr
 import { threadInputRowId } from './threadSendProtocol';
 import { threadReceipts, threadEchoSent, threadHistorySent } from './threadTurnPresentation';
 import { swatchHue } from './threadLaneColors';
-import { resolveLaneIcon } from './workLanes';
 import { questionSourceLane } from '../components/questions/questionSourceLane';
 import { threadListCache } from './threadListCache';
 import { getUserPreference } from './userPreferences';
@@ -416,7 +415,7 @@ function answeredCard(state: StreamState, source: string, { streamId, question, 
       : [getHostTheme(host).label || host, session?.title || session?.display_name || session?.session_name || ''].filter(Boolean).join(' · ');
     if (typed?.kind === 'review' && record(typed.design) && typeof typed.design.label === 'string') source += ' · ' + typed.design.label;
   }
-  const card = attempt(() => savedAnswered({ from: plainId(streamId) ? streamId : undefined, lane: typeof lane === 'object' ? resolveLaneIcon(lane) : undefined, multi: question.multiSelect ? true : undefined, source, header: question.header || question.prompt, kind: typed && { kind: typed.kind, subkind: subkind ?? undefined },
+  const card = attempt(() => savedAnswered({ from: plainId(streamId) ? streamId : undefined, lane: typeof lane === 'object' ? LANE_ICON_KEYS.find(key => key === lane.icon) ?? LANE_ICON_FALLBACK : undefined, multi: question.multiSelect ? true : undefined, source, header: question.header || question.prompt, kind: typed && { kind: typed.kind, subkind: subkind ?? undefined },
     selected: question.options.filter(option => answer.selectedIndices.includes(option.index)).map(option => option.label), text: answer.text || undefined }, fromScreen));
   return card && ![card.header, card.text, ...card.selected].includes(NOT_SAVED) ? card : undefined;
 }

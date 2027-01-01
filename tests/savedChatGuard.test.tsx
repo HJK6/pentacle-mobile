@@ -121,5 +121,5 @@ test.each([
   const opened = await opening(world, 'a');
   app = opened.app;
   expect(opened.changes.length).toBeGreaterThan(0);
-  expect(opened.changes.some(({ change: differs }) => 'came' in differs && differs.came.length > 0)).toBe(true);
+  expect(opened.changes.some(({ change: differs }) => 'came' in differs && !!differs.came?.length)).toBe(true);
 });

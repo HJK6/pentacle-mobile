@@ -308,13 +308,13 @@ describe('what the screen hands over', () => {
     const ask = (id: string, over = {}) => ({ question_id: 'q-' + id, header: 'Which colour? ' + id, prompt: 'Pick one.', options: [{ index: 1, label: 'Red' }, { index: 2, label: 'Blue' }], typed_card: { kind: 'decision', subkind: 'choice', blocks: 'block-canary' }, ...over });
     const done = (id: string, answer = {}, over = {}) => ({ id: 'session-question-answer-durable:' + id, notificationId: id, timestamp: '2026-12-28T14:10:00Z', timestampLabel: '', label: 'Host A · lead', tone: 'system', provider: '',
       source: 'question-answer', text: 'Answered ' + id, kind: 'USER', isUser: false, eventCase: 'agent-question-answer', displayRule: 'activity:question',
-      completed: { streamId: 'stream-canary', question: ask(id, over), answer: { selectedIndices: [2], text: '', note: 'note-canary', ...answer } } }) as unknown as PentacleTranscriptItem;
+      completed: { streamId: 'hosta:lead', question: ask(id, over), answer: { selectedIndices: [2], text: '', note: 'note-canary', ...answer } } }) as unknown as PentacleTranscriptItem;
     for (const [id, card] of [['n1', null], ['n2', null], ['n3', { input: { type: 'code' } }]] as const)
       app.socket.message({ type: 'notification', notification: { notification_id: id, state: 'answered', question: { question_id: 'q-' + id, options: [], card } } });
     app.saved.holdParts('home', { added: [done('n1'), done('n2', { text: 'it is ' + secret }), done('n3', { text: 'code-canary' })] });
     leave();
     await again();
-    expect(app.saved.home()!.rows.flatMap(message => message.answered ?? [])).toEqual([{ source: 'Host A · lead', header: 'Which colour? n1', kind: { kind: 'decision', subkind: 'choice' }, selected: ['Blue'] }]);
+    expect(app.saved.home()!.rows.flatMap(message => message.answered ?? [])).toEqual([{ from: 'hosta:lead', source: 'Host A', header: 'Which colour? n1', kind: { kind: 'decision', subkind: 'choice' }, selected: ['Blue'] }]);
     for (const left of ['n2', 'n3', 'ghp_', 'canary']) expect(onDisk()).not.toContain(left);
   });
 
