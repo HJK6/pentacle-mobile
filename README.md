@@ -51,7 +51,7 @@ this app against it.
 </p>
 
 The assistant tab is your always-on assistant's conversation. Its header opens
-the Sessions drawer, pending Questions and the work lanes list.
+pending Questions and the work lanes list.
 [Assistant and work lanes](docs/assistant_and_lanes.md) walks through each
 screen. Agents also publish reviewable reports and assets you can open and read
 on the phone.
@@ -60,9 +60,11 @@ on the phone.
 
 1. Set up the [Pentacle daemon](https://github.com/HJK6/pentacle) on the computer
    where your coding agents run.
-2. Build and install this app on a simulator or phone.
-3. Connect and enroll the app with your daemon. Enrollment opens the assistant tab; start a
-   session from the Sessions drawer (left header button) with **+**, then choose the host.
+2. Build and install this app on a simulator or phone. There is no App Store or
+   TestFlight build. You build the app from this repository with your own Apple signing.
+3. Connect and enroll the app with your daemon. Enrollment opens the assistant tab. To start
+   a conversation with an agent, open the **Threads** tab and tap **+** (**New thread**),
+   then choose the machine.
 
 The recommended way is to let a coding agent such as Fable or Astra handle
 setup. Give it the path to [AGENT_SETUP.md](AGENT_SETUP.md). That separate guide
@@ -73,16 +75,37 @@ login, Apple signing or a device trust/unlock prompt yourself.
 
 The tab bar is **Assistant · Threads · Atlas · Dashboards · Settings** (using your assistant’s configured
 name). Choose the assistant tab for the
-coordinator's existing conversation, open Sessions from its left header button,
+coordinator's existing conversation,
 open pending Questions from **?**, or tap the assistant’s name to open
 [Atlas](docs/assistant_and_lanes.md#work-lanes). Settings includes Alarms on iOS.
 Existing Calendar and Lists links still open their pages when the optional
-household service is configured through `PENTACLE_COSMO_URL`.
+household service is configured on the daemon with `PENTACLE_COSMO_URL`.
 Dashboards shows optional runtime catalog boards; its static registry is empty by default. Chats, Unified, and Updates remain
 available by route but are hidden from the tab bar.
 
-See [the assistant shell guide](docs/assistant_shell.md) for the source files, drawer
-behavior, and the separately owned startup/back-navigation integration.
+See [the assistant shell guide](docs/assistant_shell.md) for the source files, the
+header controls, and the separately owned startup/back-navigation integration.
+
+## Messages, videos and threads
+
+- **Message states.** A message you send shows **Queued**, then **Sending**, then **Sent**.
+- **Videos.** On iPhone you can choose a video from your photo library or record one with
+  the camera, and send it where your service has
+  [video sending turned on](https://github.com/HJK6/pentacle/blob/main/docs/chat_protocol.md#sending-from-the-operator).
+  Send one video at a time, without other attachments. A video can be up to 200 MB unless
+  your service sets another limit. A recording is also saved to Photos if you allow the app
+  to save there. The message shows **Sending** while the video is on its way and **Sent**
+  once it has arrived. If it fails, tap **Retry**. A chat that can’t take a video doesn’t
+  offer one.
+- **Threads.** The **Threads** tab lists your open threads, and the assistant tab shows the
+  same list under its header. When a thread is finished it leaves the list and its view
+  closes. If your assistant gave a reason, your phone gets a notification with the thread’s
+  title and **Thread closed:**. Ask your assistant to reopen the thread if you need it again.
+- **After you update the service.** Close the app completely on each phone and open it
+  again while the service is running. The phone then registers again for notifications.
+  You don’t need a new enrollment link.
+- **App version.** Open **Settings** and find **App version**. It shows the app’s own
+  version and build number, not the Pentacle release number.
 
 ## Do I need chat-core separately?
 
@@ -143,7 +166,7 @@ bootstrap it on the daemon host — see the
 The home tab reads the assistant composite from one stream id, `features.assistantStreamId`
 in your `pentacle.config.local.ts` (default `home:assistant`). It must equal the daemon's
 `PENTACLE_ASSISTANT_COMPOSITE_STREAM_ID` (the bootstrap creates `<host>:assistant`), or the
-home tab stays empty; open the assistant from the Sessions drawer instead. The host part of
+home tab stays empty. The host part of
 that id is treated as the assistant identity and is never listed as a fleet machine.
 Each machine's icon (sigil) and colours are set per host; see
 [Branding](docs/THEMES.md#branding) and
@@ -201,7 +224,7 @@ retired dashboard hub.
   `built-in` IDs without adding extra list items; missing implementations remain
   unavailable in position. The mixed-list extension uses `requires.host_api:2`;
   API-1 catalogs remain readable
-- `web-adapter` boards remain **Unsupported on this client**. Native built-ins
+- Off iPhone, `web-adapter` boards remain **Unsupported on this client**. Native built-ins
   and generic reports keep their existing behavior; mobile never downloads or
   evaluates adapter code
 - Off iPhone, selecting a `hosted-view`, or choosing its explicit Open/Retry action, opens

@@ -134,8 +134,8 @@ and consume the full durable answer, including its note.
 
 ## Verify and hand over
 
-From the assistant tab, open the Sessions drawer (left header button), tap **+**, choose `local`, create a session, send a short message and observe the
-assistant reply in the app. Reopen the session and confirm it remains available.
+Open the **Threads** tab, tap **+** (**New thread**), choose `local`, send a short message and observe the
+reply in the app. Reopen the thread and confirm it remains available.
 A simulator can establish chat behavior; for a requested phone install, also
 verify the installed version and launch.
 
