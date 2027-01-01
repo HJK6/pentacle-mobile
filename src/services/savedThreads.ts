@@ -10,6 +10,7 @@ import * as stream from './pentacleStream';
 import { threadChatCache } from './threadChatCache';
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, threadQualifiedLead, type ThreadLead, type ThreadOverview, type ThreadTimeline } from './threadLedger';
 import { threadReceipts, threadEchoSent, threadHistorySent } from './threadTurnPresentation';
+import { swatchHue } from './threadLaneColors';
 import { threadListCache } from './threadListCache';
 import { voiceScopeHash } from './voiceTakeStore';
 
@@ -44,7 +45,8 @@ export type SavedMessage = { readonly mine: boolean; readonly sent?: true; reado
 /** Oldest first. `at` is when the service last confirmed it. */
 export type SavedChat = { readonly at: number; readonly rows: readonly SavedMessage[];
   readonly thread?: string; /** The agent and generation of a thread that is an agent's chat. */ readonly chat?: readonly [string, string] };
-type SavedRow = { readonly id: string; readonly title: string; readonly at?: string; readonly preview?: string };
+type SavedRow = { readonly id: string; readonly title: string; readonly at?: string; readonly preview?: string;
+  /** The lane colour the list last showed for it, so the next start shows the same one. */ readonly color?: string };
 type SavedList = { readonly at: number; readonly filtered: boolean; readonly rows: readonly SavedRow[] };
 /** Version 1 also kept messages in a form that the chat does not show, so nothing but its list is used. */
 type Saved = { readonly v: 1 | 2 | 3; readonly scope: string; readonly protectedHome?: boolean; readonly list?: SavedList;
@@ -150,7 +152,7 @@ function decode(text: string): Saved | null {
   const { list } = value;
   if (list !== undefined && !(record(list) && moment(list.at) && typeof list.filtered === 'boolean' && Array.isArray(list.rows)
     && list.rows.length <= SAVED_LIST_ROWS && list.rows.every(row => record(row) && plainId(row.id)
-      && words(row.title, SAVED_LINE) && optional(row.at, 64) && optional(row.preview, SAVED_LINE)))) return null;
+      && words(row.title, SAVED_LINE) && optional(row.at, 64) && optional(row.preview, SAVED_LINE) && optional(row.color, 64)))) return null;
   return value as Saved;
 }
 
@@ -325,7 +327,8 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
     if (owed.length && !off) io.owe([]);
     if (saved?.list) list.restore(scope, saved.list.rows.map(row => ({ thread_id: row.id, title: row.title, state: 'open', canonical_thread_id: row.id,
       merged_into: null, last_visible_at: row.at ?? null, ...(row.preview !== undefined && { status_preview: row.preview }) }) as unknown as ThreadOverview),
-    saved.protectedHome === true, saved.list.filtered);
+    saved.protectedHome === true, saved.list.filtered,
+    new Map(saved.list.rows.flatMap(row => swatchHue(row.color) ? [[row.id, row.color!] as const] : [])));
   }
   /** What the service said while the phone was locked counts for the file now, too. */
   function reread() {
@@ -437,7 +440,8 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
     const rows = kept.rows.filter(row => !closedRow(row) && row.canonical_thread_id === row.thread_id && plainId(row.thread_id))
       .slice(0, SAVED_LIST_ROWS).map((row): SavedRow => ({ id: row.thread_id, title: plain(row.title ?? '', SAVED_LINE),
         ...(when(row.last_visible_at) && { at: when(row.last_visible_at) }),
-        ...(typeof row.status_preview === 'string' && { preview: plain(row.status_preview, SAVED_LINE) }) }));
+        ...(typeof row.status_preview === 'string' && { preview: plain(row.status_preview, SAVED_LINE) }),
+        ...(swatchHue(kept.swatches.get(row.thread_id)) && { color: kept.swatches.get(row.thread_id) }) }));
     show({ ...base(), list: { at: confirmed || !saved?.list ? now() : saved.list.at, filtered: kept.filtered, rows } });
     arm();
   }

@@ -108,6 +108,23 @@ test.each([['record', 'Record thread', 'Saved words of the record'], ['agent', '
     expect(saved().getByTestId('thread-detail-back')).toBeTruthy();
   });
 
+test('the threads above the saved messages have the colour they had, not a grey that turns later', async () => {
+  // The earlier run: a surface painted the lane colour of the thread, as the strip and the Threads tab do.
+  app.end();
+  app = await open([homeSession()], [saidAtHome(1, 'Hello from Home')]);
+  await app.listed([row(a, { title: 'Agent thread' }), row(b, { title: 'Record thread' })]);
+  app.list.paint(thread => thread.thread_id === a ? 'cyan' : undefined);
+  app.turn('background');
+  app.end();
+  phone.state = 'active';
+  app = await open();
+  await show('assistant');
+  const mark = (id: string) => StyleSheet.flatten(within(saved().getByTestId(`latest-thread-${id}`)).getByTestId('thread-mark').props.style).backgroundColor;
+  expect(mark(a)).toBe('#55cfe7');
+  // A thread without a known lane stays neutral.
+  expect(mark(b)).not.toBe('#55cfe7');
+});
+
 /** The service answers every ledger read of this socket from now on. */
 function serve(answers: Record<string, (frame: any) => object | undefined>) {
   const { socket } = app, send = socket.send.bind(socket);
