@@ -63,12 +63,16 @@ async function freshThread(id:string) {
   return {show,assignment};
 }
 
+async function currentTarget(where:VideoDestination): Promise<VideoTarget | undefined> {
+  return 'streamId' in where ? directTarget(where.streamId)
+    : {kind:'thread',id:where.threadId,assignment:(await freshThread(where.threadId)).assignment};
+}
+
 /** Reading a missing capability never prevents an ordinary image selection. */
 export async function videoOffer(where:VideoDestination): Promise<VideoOffer | undefined> {
   const session = stream.operatorVideoSession?.();
   if (!session) return;
-  const target: VideoTarget | undefined = 'streamId' in where ? directTarget(where.streamId)
-    : {kind:'thread',id:where.threadId,assignment:(await freshThread(where.threadId)).assignment};
+  const target = await currentTarget(where);
   if (!target) return;
   current(session);
   const limits = await recipientLimits(target);
@@ -78,13 +82,31 @@ export async function videoOffer(where:VideoDestination): Promise<VideoOffer | u
     return {...session,target,maxBytes:limits.max_bytes};
 }
 
-/** A recording takes minutes, and the connection may be renewed or lost meanwhile. The same account and recipient still
- * take it. Without a connection the first offer stays, and its row offers Retry. */
+function sameRecipient(a:VideoTarget, b:VideoTarget) {
+  return a.kind === b.kind && a.id === b.id && (a.kind === 'home'
+    || JSON.stringify(a) === JSON.stringify(b));
+}
+/**
+ * A video takes a while: the camera, Photos, the conversion, the library's own export. Typing, another tab and a renewed or
+ * lost connection change nothing about whose it is. Only another account or another recipient refuses it. When neither can be
+ * told right now the first offer stays: nothing goes out under it, and its row offers Retry.
+ */
 export async function recordingOffer(offer:VideoOffer, where?:VideoDestination): Promise<VideoOffer | undefined> {
-  if (!where || !matchesVideoDestination(offer, where)) return;
-  if (!stream.operatorVideoSession() || await videoSelectionCurrent(offer, where)) return offer;
-  const next = await videoOffer(where).catch(() => undefined);
-  return next?.scope === offer.scope && JSON.stringify(next.target) === JSON.stringify(offer.target) ? next : undefined;
+  if (!matchesVideoDestination(offer, where) || outboxStore.scopeHash() !== offer.scope) return;
+  const session = stream.operatorVideoSession();
+  if (!session) return offer;
+  if (session.scope !== offer.scope) return;
+  let target: VideoTarget | undefined;
+  try { target = await currentTarget(where!); }
+  catch (error) { if ((error as {code?:string})?.code === 'chat_video_other_chat') return; }
+  if (target && !sameRecipient(target, offer.target)) return;
+  const next = target && await videoOffer(where!).catch(() => undefined);
+  return next?.scope === offer.scope && sameRecipient(next.target, offer.target) ? next : offer;
+}
+/** The known words for a video whose account or recipient is another one now. */
+export function recordingRefusal(offer:VideoOffer) {
+  return outboxStore.scopeHash() === offer.scope ? stream.chatRegistrationError('chat_agent_changed')!
+    : 'Account or connection changed. Start recording again.';
 }
 
 async function recheck(scopeHash:string, target:VideoTarget, bytes?:number) {

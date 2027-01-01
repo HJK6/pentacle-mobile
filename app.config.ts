@@ -198,6 +198,8 @@ export default function defineConfig(context: ConfigContext): ExpoConfig {
         'android.permission.USE_BIOMETRIC',
         'android.permission.USE_FINGERPRINT',
       ],
+      // expo-media-library asks to read media. Recordings are only added.
+      blockedPermissions: ['android.permission.READ_MEDIA_VISUAL_USER_SELECTED'],
       package: config.apple.androidPackage,
       adaptiveIcon: {
         foregroundImage: './assets/images/adaptive-icon.png',

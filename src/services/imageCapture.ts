@@ -10,7 +10,7 @@ import { toByteArray } from 'base64-js';
 import {
   documentType, EMPTY_FILE_REFUSED, FILE_STORAGE_REFUSED, FILE_TYPE_REFUSED, MESSAGE_MAX_BYTES, MESSAGE_TOO_LARGE, THREAD_DOCUMENT_REFUSED,
 } from './documentAttachments';
-import { keepDocument } from './stagedDocuments';
+import { keepDocument, removeRecordingFile, type Recording } from './stagedDocuments';
 
 /**
  * Image capture + compress helpers for the A1 photo/camera send lane.
@@ -37,6 +37,8 @@ export interface ProcessedAsset {
   // A document from Files: original bytes, type from the extension, never compressed.
   document?: true;
   video?: PickedVideo;
+  // Made with the camera here. Its files are ours to remove.
+  recording?: Recording;
 }
 
 // iPhone photos arrive as multi-MB HEIC/JPEG. Resize the longest edge down and
@@ -230,19 +232,17 @@ async function keepRecording(uri: string) {
   }
 }
 
-/** iOS exports only films from the library. A recording comes in the phone's own format, which not every browser plays. */
+/**
+ * iOS exports only films from the library. A recording comes in the phone's own format, which not every browser plays.
+ * Photos holds what could not be converted. If it does not, the recording goes as it is, so nothing is lost.
+ */
 async function playable(shot: ImagePicker.ImagePickerAsset, kept: boolean): Promise<ImagePicker.ImagePickerAsset> {
   const exporter = videoExportModule();
   if (!exporter) return shot;
   const film = await exporter.convert(shot.uri).catch(() => undefined);
-  if (!film) {
-    if (kept) throw new ImageFileRefusedError(VIDEO_FORMAT);
-    // Nothing else holds it, so it goes as it is.
-    return shot;
-  }
-  // The raw recording can be as large as the free space.
-  if (film.uri !== shot.uri) await FileSystem.deleteAsync(shot.uri, { idempotent: true }).catch(() => undefined);
-  return { ...shot, ...film, fileName: 'recording.mp4', mimeType: 'video/mp4' };
+  if (film) return { ...shot, ...film, fileName: 'recording.mp4', mimeType: 'video/mp4' };
+  if (kept) throw new ImageFileRefusedError(VIDEO_FORMAT);
+  return shot;
 }
 
 /** Capture a single photo, or one video while it is offered. Returns null on deny/cancel. */
@@ -260,7 +260,19 @@ export async function captureImageFromCamera(offer?: VideoOffer): Promise<Proces
   if (!shot) return null;
   if (!isVideo(shot)) return toProcessed(shot);
   const kept = await keepRecording(shot.uri);
-  return await selectedVideo([await playable(shot, kept)], offer) ?? null;
+  let film = shot;
+  try {
+    film = await playable(shot, kept);
+    const video = await selectedVideo([film], offer);
+    if (!video) return null;
+    if (film.uri === shot.uri) return { ...video, recording: { kept } };
+    if (kept) await removeRecordingFile(shot.uri);
+    return { ...video, recording: kept ? { kept } : { kept, raw: shot.uri } };
+  } catch (error) {
+    if (film.uri !== shot.uri) await removeRecordingFile(film.uri);
+    if (kept) await removeRecordingFile(shot.uri);
+    throw error;
+  }
 }
 
 // Web's per-image ceiling. A larger source is refused before it is decoded.

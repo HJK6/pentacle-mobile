@@ -206,3 +206,26 @@ describe('a recording is in Photos before anything can refuse it', () => {
     expect(alert).not.toHaveBeenCalled();
   });
 });
+test.each(['large','saved then export fails','cancel','success'])('our own files of a recording go when nobody needs them: %s',async action=>{
+  const cached='file:///cache/recording-id.mp4';
+  const del=jest.spyOn(fs,'deleteAsync').mockResolvedValue(undefined);
+  const order:string[]=[];
+  mockSave.mockClear();
+  mockConvert.mockClear();
+  mockSample=example('hvc1','mp4a'); mockLength=action==='large'?200000001:mockSample.length;
+  (launchCameraAsync as jest.Mock).mockResolvedValueOnce(action==='cancel'?{canceled:true}:{assets:[clip]});
+  try {
+    if (action==='cancel') {
+      expect(await captureImageFromCamera(offer)).toBeNull();
+      expect(mockSave).not.toHaveBeenCalled(); expect(mockConvert).not.toHaveBeenCalled(); return;
+    }
+    let saved=false;
+    mockSave.mockImplementationOnce(async (uri:string)=>{await Promise.resolve(); order.push(uri);saved=true;});
+    mockConvert.mockImplementationOnce(async (uri:string)=>{order.push(saved?'after save':'before save');if(action==='saved then export fails')throw new Error('could not convert');return {uri:cached,width:1920,height:1080};});
+    const call=captureImageFromCamera({...offer,maxBytes:200000000});
+    if(action==='success') expect(await call).toMatchObject({uri:cached});
+    else await expect(call).rejects.toThrow(action==='large'?'201 MB':'cannot be played');
+    expect(order).toEqual([clip.uri,'after save']);
+    expect(del.mock.calls.map(call=>call[0]).sort()).toEqual((action==='large'?[clip.uri,cached]:[clip.uri]).sort());
+  } finally {del.mockRestore();}
+});

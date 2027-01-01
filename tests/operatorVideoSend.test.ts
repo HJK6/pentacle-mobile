@@ -299,7 +299,7 @@ test.each([agent.stream_id,origin.stream_id])('a recording for %s keeps its reci
   try {
     const {worker,control,frames}=setup(j);
     const offer=(await worker.videoOffer(where))!;
-    expect(await worker.recordingOffer(offer,where)).toBe(offer);
+    expect(await worker.recordingOffer(offer,where)).toEqual(offer);
     snapshot(j,{});
     // Without a connection the recording is kept. Its row offers Retry.
     expect(await worker.recordingOffer(offer,where)).toBe(offer);
@@ -311,8 +311,9 @@ test.each([agent.stream_id,origin.stream_id])('a recording for %s keeps its reci
     expect(await worker.videoSelectionCurrent(renewed!,where)).toBe(true);
     expect(await worker.recordingOffer(offer,{streamId:'elsewhere'})).toBeUndefined();
     expect(await worker.recordingOffer({...offer,scope:'another account'},where)).toBeUndefined();
+    // Its recipient is the same and only cannot take it right now: it stays, and sending offers Retry.
     control.ready=false;
-    expect(await worker.recordingOffer(offer,where)).toBeUndefined();
+    expect(await worker.recordingOffer(offer,where)).toBe(offer);
     control.ready=true;
     if (id===agent.stream_id) {
       snapshot(j,active,[origin,{...agent,session_generation:'two'}]);

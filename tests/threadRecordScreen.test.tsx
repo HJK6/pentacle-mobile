@@ -2084,6 +2084,78 @@ describe('thread media on the shared composer', () => {
     expect(frames(first ? start : append)).toHaveLength(0);
   });
 
+  // The library waits for its own export as well. Its files are not ours.
+  test.each(['unchanged','typing','new agent','renewal','denied typing','denied new agent','other account','discard',
+    'library typing','library renewal','library new agent'])('a video that takes a while is never dropped without a word: %s', async action=>{
+    const library=action.startsWith('library'), replaced=action.endsWith('new agent'), typed=action.endsWith('typing'), renewed=action.endsWith('renewal');
+    const uri='file:///cache/recording-example.mp4', source='file:///picker/camera.mov';
+    const denied=action.startsWith('denied');
+    const calls:string[]=[];
+    const back:(()=>void)[]=[];
+    // A stand-in of this file gets its own behaviour back, restoring would leave it empty.
+    const swap=(where:Record<string,unknown>,name:string,fn:(...args:string[])=>unknown)=>{
+      const own=jest.isMockFunction(where[name]) && (where[name] as jest.Mock).getMockImplementation();
+      const spy=jest.spyOn(where as Record<string,()=>unknown>,name).mockImplementation(fn);
+      back.push(()=>{ if (own) spy.mockImplementation(own); else spy.mockRestore(); });
+    };
+    let done!:()=>void;
+    const pending=new Promise<void>(resolve=>{done=resolve;});
+    const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
+    swap(require('expo-image-picker'),'launchCameraAsync',async()=>({assets:[{uri:source,type:'video',mimeType:'video/quicktime',fileName:null,duration:12300}]}));
+    swap(require('expo-image-picker'),'launchImageLibraryAsync',(async()=>{calls.push('convert '+source);await pending;return {assets:[{uri:source,type:'video',mimeType:'video/quicktime',fileName:'clip.mov',duration:12300}]};}));
+    const choose=jest.spyOn(require('../src/services/imageCapture'),'pickImagesFromLibrary').mockImplementation(jest.requireActual('../src/services/imageCapture').pickImagesFromLibrary);
+    swap(require('expo-image-picker'),'requestMediaLibraryPermissionsAsync',async()=>({granted:true}));
+    swap(require('expo-image-picker'),'requestCameraPermissionsAsync',async()=>({granted:true}));
+    swap(require('expo-media-library'),'requestPermissionsAsync',async()=>({granted:!denied}));
+    swap(require('expo-media-library'),'saveToLibraryAsync',(async (s)=>{calls.push('saved '+s);}));
+    const exporter=jest.spyOn(require('../modules/pentacle-video-export'),'videoExportModule').mockReturnValue({convert:async(s:string)=>{calls.push('convert '+s);await pending;return {uri,width:1080,height:1920};}});
+    swap(require('expo-file-system/legacy'),'getInfoAsync',async()=>({exists:true,isDirectory:false,size:123}));
+    swap(require('expo-file-system/legacy'),'deleteAsync',(async (s)=>{calls.push('delete '+s);}));
+    const tracks=jest.spyOn(require('../src/services/videoTracks'),'checkVideoTracks').mockResolvedValue(undefined);
+    const validation=jest.spyOn(require('../src/services/operatorVideoSend'),'recordingOffer');
+    try {
+      show={...capable,media_protocol:'thread_media_v1',operator_video_target:'assigned'};
+      await act(async()=>socket.message({type:'snapshot',sessions:[assistantVoiceOrigin()],events:[],capabilities:{operator_videos_v1:true}}));
+      await editor(false,'composer-plus-button','list');
+      fireEvent.press(screen.getByTestId('composer-plus-button'));
+      fireEvent.press(await screen.findByTestId(library ? 'composer-photo-button' : 'composer-camera-button'));
+      await waitFor(()=>expect(calls).toContain('convert '+source));
+      expect(calls).toEqual(denied || library?['convert '+source]:['saved '+source,'convert '+source]);
+      const words='type while the exporter runs';
+      if (typed) {
+        fireEvent.changeText(screen.getByTestId('composer-input'),words);
+        await waitFor(()=>expect(mockStore.snapshot().threadDrafts[thread_id]).toBe(words));
+      }
+      if (replaced) show={...show,operator_video_target:'elsewhere'};
+      if (action==='other account') await act(async()=>{stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002'));});
+      if (renewed) {
+        await act(async()=>{socket.close(); await jest.advanceTimersByTimeAsync(5000);});
+        await act(async()=>{welcome(); socket.message({type:'snapshot',sessions:[assistantVoiceOrigin()],events:[],capabilities:{operator_videos_v1:true}});});
+        await waitFor(()=>expect(screen.getByTestId('composer-input')).toBeTruthy());
+      }
+      await act(async()=>{done();await pending;});
+      await waitFor(()=>expect(validation).toHaveBeenCalled());
+      const offer=await validation.mock.results[0].value;
+      if(replaced) expect(offer).toBeUndefined();
+      else if(action!=='other account') expect(offer?.target?.assignment).toBe('assigned');
+      await act(async()=> {await jest.advanceTimersByTimeAsync(100);});
+      if(typed) expect(screen.getByTestId('composer-input').props.value).toBe(words);
+      expect(alert.mock.calls.map(call=>call[0])).toEqual([...(denied ? ['Recording not saved'] : []),
+        ...(replaced ? ['The thread’s agent changed.'] : []), ...(action==='other account' ? ['Account or connection changed. Start recording again.'] : [])]);
+      const gone=calls.filter(call=>call.startsWith('delete'));
+      // Photos has the recording: both files go when it is refused. Without Photos the last copy stays.
+      if(library || action==='denied new agent') expect(gone).toEqual([]);
+      else expect(gone).toEqual(['delete '+source, ...(replaced || action==='other account' ? ['delete '+uri] : [])]);
+      expect(frames('chat_video.begin')).toHaveLength(0);
+      expect(!!screen.queryByTestId('composer-attachment-remove-0')).toBe(!replaced && action!=='other account');
+      if(action==='discard'){
+        fireEvent.press(screen.getByTestId('composer-attachment-remove-0'));
+        await act(async()=>{await jest.advanceTimersByTimeAsync(50);});
+        expect(screen.queryByTestId('composer-attachment-remove-0')).toBeNull();
+        expect(calls).toContain('delete '+uri);
+      }
+    } finally {done(); for(const put of back.reverse()) put(); for(const spy of [choose,exporter,tracks,validation,alert])spy.mockRestore();}
+  });
   test.each(['leave','restart','edit','retry','return','last edit','return during edit','handoff','spaces'])('a thread video owns its caption during copy (%s)', async action => {
     const uri='file:///picker/sample.mov', file={name:'sample.mov',bytes:123,durationMs:12300};
     storage.files.set(uri,'x'.repeat(file.bytes));

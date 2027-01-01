@@ -1,6 +1,6 @@
 import { useCallback, useState, useSyncExternalStore } from 'react';
 import type { ProcessedAsset } from './imageCapture';
-import { releaseStagedDocument } from './stagedDocuments';
+import { releaseRecording, releaseStagedDocument } from './stagedDocuments';
 
 // Process-local photo drafts survive remounts for the same composer owner.
 type Update = ProcessedAsset[] | ((current: ProcessedAsset[]) => ProcessedAsset[]);
@@ -30,7 +30,7 @@ export function resetStagedAttachments(preserveScoped = false) {
   for (const [key, entry] of staged) if (!preserveScoped || !entry.scoped) {
     staged.delete(key);
     // A dropped document's own copy goes with it.
-    for (const asset of entry.assets) void releaseStagedDocument(asset);
+    for (const asset of entry.assets) { void releaseStagedDocument(asset); void releaseRecording(asset); }
   }
   for (const listener of listeners) listener();
 }

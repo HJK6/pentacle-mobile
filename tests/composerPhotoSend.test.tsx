@@ -60,7 +60,8 @@ jest.mock('expo-router', () => {
 });
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
 jest.mock('@expo/vector-icons', () => ({ FontAwesome: 'FontAwesome' }));
-jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+let mockFocused = true;
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));
 jest.mock('../src/hooks/usePentacleToken', () => jest.fn());
 const mockUploadBlobBase64 = jest.fn();
@@ -74,6 +75,7 @@ jest.mock('expo-file-system/legacy', () => ({
   EncodingType: { Base64: 'base64' },
   getInfoAsync: (...args: unknown[]) => mockGetInfoAsync(...args),
   makeDirectoryAsync: jest.fn().mockResolvedValue(undefined),
+  deleteAsync: jest.fn(async () => undefined),
 }));
 jest.mock('../src/services/pentacleStream', () => ({
   listNotifications: jest.fn(async () => []),
@@ -1016,7 +1018,7 @@ test('a single library video takes its caption on Send and leaves the next edit 
     target:{kind:'agent' as const,id:'hostc:codex:one',host:'hostc',session:'one',generation:'one'}};
   const video = {offer,uri:'file:///clip.mov',file:{name:'clip.mov',durationMs:23000,bytes:40000000}};
   const available = jest.spyOn(worker,'videoOffer').mockResolvedValue(offer);
-  const current = jest.spyOn(worker,'videoSelectionCurrent').mockResolvedValue(true);
+  const current = jest.spyOn(worker,'recordingOffer').mockResolvedValue(offer);
   let saved!: () => void;
   const send = jest.spyOn(worker,'sendVideo').mockImplementation(async (_video,_text,admitted) => {
     admitted();
@@ -1103,4 +1105,36 @@ test('a recorded video goes out under the offer that holds when the camera close
     await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
     expect(send).toHaveBeenCalledWith({...video,offer:renewed},expect.any(String),expect.any(Function),undefined);
   } finally { send.mockRestore(); current.mockRestore(); available.mockRestore(); }
+});
+
+test('a recording finished after the tab was left waits in its chat, and its files go once the message is saved', async () => {
+  const worker=require('../src/services/operatorVideoSend'), files=require('expo-file-system/legacy');
+  const offer={scope:'account',socket:1,epoch:1,maxBytes:200000000,
+    target:{kind:'agent' as const,id:'hostc:codex:one',host:'hostc',session:'one',generation:'one'}};
+  const video={offer,uri:'file:///cache/recording-1.mp4',file:{name:'recording.mp4',durationMs:23000,bytes:40000000}};
+  const available=jest.spyOn(worker,'videoOffer').mockResolvedValue(offer);
+  const current=jest.spyOn(worker,'recordingOffer').mockResolvedValue(offer);
+  const gone:string[]=[];
+  const remove=jest.spyOn(files,'deleteAsync').mockImplementation(async uri=>{ gone.push(String(uri)); });
+  const send=jest.spyOn(worker,'sendVideo').mockImplementation(async (_video,_text,admitted)=>{ (admitted as () => void)(); });
+  let finish!:(asset:unknown)=>void;
+  imageCapture.captureImageFromCamera.mockReturnValue(new Promise(resolve=>{ finish=resolve; }));
+  try {
+    const view=render(<SessionScreen />);
+    act(() => { fireEvent.press(screen.getByTestId('composer-plus-button')); });
+    await act(async () => { fireEvent.press(screen.getByTestId('composer-camera-button')); });
+    mockFocused=false;
+    view.rerender(<SessionScreen />);
+    await act(async () => { finish({...libraryAsset(0),video,uri:video.uri,fileName:video.file.name,bytes:video.file.bytes,
+      mimeType:'video/mp4',recording:{kept:false,raw:'file:///tmp/raw.mov'}}); });
+    // Photos refused it. The raw file goes only now that the converted one is attached.
+    expect(gone).toEqual(['file:///tmp/raw.mov']);
+    mockFocused=true;
+    view.rerender(<SessionScreen />);
+    expect(screen.getByText('0:23 · 40 MB')).toBeTruthy();
+    await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(gone).toEqual(['file:///tmp/raw.mov',video.uri]);
+    expect(screen.queryByTestId('composer-attachment-remove-0')).toBeNull();
+  } finally { mockFocused=true; send.mockRestore(); remove.mockRestore(); current.mockRestore(); available.mockRestore(); }
 });

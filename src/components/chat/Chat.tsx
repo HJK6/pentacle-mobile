@@ -1,6 +1,6 @@
 import { outboxStore } from '../../services/outboxStore';
 import { VideoSendRows, videoDetails } from '../VideoSendRows';
-import { matchesVideoDestination, recordingOffer, sendVideo, videoOffer, videoSelectionCurrent, type VideoDestination } from '../../services/operatorVideoSend';
+import { matchesVideoDestination, recordingOffer, recordingRefusal, sendVideo, videoOffer, type VideoDestination } from '../../services/operatorVideoSend';
 import { ONE_VIDEO, VIDEO_FORMAT } from '../../services/operatorVideoUpload';
 import { hasChatVideo, sameChatVideo } from 'pentacle-chat-core';
 import { openExistingThread } from '../../services/threadNavigation';
@@ -145,7 +145,7 @@ import {
   FILE_TYPE_REFUSED, formatFileSize, isDocumentAsset, MESSAGE_MAX_BYTES, messageBytes, messageLimitRefusal, operatorDocumentsEpoch, operatorDocumentsOffered,
   pendingDocumentAttachment, THREAD_DOCUMENT_REFUSED,
 } from '../../../src/services/documentAttachments';
-import { releaseStagedDocument } from '../../../src/services/stagedDocuments';
+import { releaseRecording, releaseStagedDocument, removeRecordingFile } from '../../../src/services/stagedDocuments';
 import {
   beginStagedUpload,
   settleUploadLeg,
@@ -6536,6 +6536,8 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
             admitted();
           }
           if (epoch === stagingGeneration()) setSelected(now => now.filter(asset => !assets.includes(asset)));
+          // The saved message has its own copy.
+          for (const asset of assets) void releaseRecording(asset, true);
         }, typeof media?.revision === 'string' ? media.revision || undefined : undefined);
       } finally { if (key) claimedRecords.delete(key); claim?.release(); }
       return;
@@ -6809,11 +6811,15 @@ export function ComposerBar({
           : offer ? await pickImagesFromLibrary(remaining,offer) : await pickImagesFromLibrary(remaining);
         const asset = picked.find(item => item?.video);
         if (asset?.video) {
-          if (!offer || picked.length !== 1 || staging[2]().length) return;
-          const now = source === 'camera' ? await recordingOffer(asset.video.offer,videoDestination)
-            : await videoSelectionCurrent(asset.video.offer,videoDestination) ? asset.video.offer : undefined;
-          if (!now || scope !== stagingGeneration() || epoch !== mediaEpoch.current) return;
-          setStagedAttachments([now === asset.video.offer ? asset : {...asset, video:{...asset.video, offer:now}}]);
+          // Words typed, a tab left or a connection renewed meanwhile do not touch it: it goes to the draft it was made for.
+          const now = await recordingOffer(asset.video.offer,videoDestination);
+          const { raw, ...files } = asset.recording ?? { kept: true };
+          if (!now || scope !== stagingGeneration() || staging[2]().length) {
+            void releaseRecording(asset);
+            return onError(now && scope === stagingGeneration() ? ONE_VIDEO : recordingRefusal(asset.video.offer));
+          }
+          setStagedAttachments([{...asset, video:{...asset.video, offer:now}, ...(asset.recording && {recording:files})}]);
+          if (raw) void removeRecordingFile(raw);
           setMoreExpanded(false);
           return;
         }
@@ -6854,7 +6860,7 @@ export function ComposerBar({
     setStagedAttachments((prev) => {
       const removed = prev[index];
       if (inputKey && removed && assetLeaving(inputKey, removed)) return prev;
-      if (removed) void releaseStagedDocument(removed);
+      if (removed) { void releaseStagedDocument(removed); void releaseRecording(removed, true); }
       return prev.filter((_, i) => i !== index);
     });
   }, [inputKey, setStagedAttachments]);
