@@ -78,6 +78,7 @@ jest.mock('expo-file-system/legacy', () => ({
   deleteAsync: jest.fn(async () => undefined),
 }));
 jest.mock('../src/services/pentacleStream', () => ({
+  chatRegistrationError:()=> 'The thread’s agent changed.',
   listNotifications: jest.fn(async () => []),
   onComposerSaved: (_id: string, saved: () => void) => saved(),
   dropUnsavedComposer: () => false,
@@ -1136,4 +1137,36 @@ test('a recording finished after the tab was left waits in its chat, and its fil
     expect(gone).toEqual(['file:///tmp/raw.mov',video.uri]);
     expect(screen.queryByTestId('composer-attachment-remove-0')).toBeNull();
   } finally { mockFocused=true; send.mockRestore(); remove.mockRestore(); current.mockRestore(); available.mockRestore(); }
+});
+
+test.each(['same offline','other offline','other starting','other online'])('a video from the camera and the agent it was made for: %s', async mode => {
+  const worker=require('../src/services/operatorVideoSend');
+  const store=require('../src/services/outboxStore').outboxStore;
+  const stream=require('../src/services/pentacleStream');
+  const scope=jest.spyOn(store,'scopeHash').mockReturnValue('account');
+  const offer={scope:'account',maxBytes:200000000,
+    target:{kind:'agent' as const,id:'hostc:codex:one',host:'hostc',session:'one',generation:'one'}};
+  const video={offer,uri:'file:///shot.mov',file:{name:'shot.mov',durationMs:23000,bytes:40000000}};
+  const available=jest.spyOn(worker,'videoOffer').mockResolvedValue(offer);
+  const current=jest.spyOn(worker,'recordingOffer');
+  const alert=jest.spyOn(require('react-native').Alert,'alert').mockImplementation(()=>{});
+  let finish!:(asset:unknown)=>void;
+  imageCapture.captureImageFromCamera.mockReturnValue(new Promise(resolve=>{finish=resolve;}));
+  try {
+    mockState.sessions=[session({session_generation:'one',online:true})];
+    const view=render(<SessionScreen />);
+    act(()=>{fireEvent.press(screen.getByTestId('composer-plus-button'));});
+    await act(async()=>{fireEvent.press(screen.getByTestId('composer-camera-button'));});
+    expect(imageCapture.captureImageFromCamera).toHaveBeenCalledWith(offer);
+    const changed=mode.startsWith('other');
+    const newer=session({session_generation:changed?'two':'one',online:!mode.endsWith('offline'),bootstrap_state:mode.endsWith('starting')?'starting':'ready'});
+    mockState={...mockState,sessions:[newer]};
+    view.rerender(<SessionScreen />);
+    await act(async()=>{finish({...libraryAsset(0),video,uri:video.uri,fileName:video.file.name,bytes:video.file.bytes,mimeType:'video/quicktime'});});
+    expect(current.mock.calls).toEqual([[offer]]);
+    mockState={...mockState,sessions:[{...newer,online:true,bootstrap_state:'ready'}]};
+    view.rerender(<SessionScreen />);
+    const state={staged:!!screen.queryByText('0:23 · 40 MB'),canSend:screen.queryByTestId('composer-send-button')?.props.accessibilityState.disabled===false,alerts:alert.mock.calls};
+    expect(state).toEqual({staged:!changed,canSend:!changed,alerts:changed?[['Pentacle','The thread’s agent changed.']]:[]});
+  } finally {alert.mockRestore(); current.mockRestore(); available.mockRestore(); scope.mockRestore();}
 });

@@ -305,14 +305,20 @@ test.each([agent.stream_id,origin.stream_id])('a video for %s belongs to its acc
     snapshot(j);
     expect(await worker.recordingOffer(offer)).toBe(offer);
     expect(await worker.recordingOffer({...offer,scope:'another account'})).toBeUndefined();
-    // Gone from the list proves nothing. Another generation in its place does.
+    // Gone from the list proves nothing.
     snapshot(j,active,[]);
     expect(await worker.recordingOffer(offer)).toBe(offer);
-    if (id===agent.stream_id) {
-      snapshot(j,active,[origin,{...agent,session_generation:'two'}]);
-      expect(await worker.recordingOffer(offer)).toBeUndefined();
-    }
     expect(frames('chat_video.begin')).toHaveLength(0);
+  } finally {j.cleanup();}
+});
+
+test.each(['one','two'].flatMap(generation=>['online','offline','starting'].map(state=>[generation,state])))('who an agent is does not depend on whether it is ready: generation %s, %s',async(generation,state)=>{
+  const j=await connect(sessions);
+  try {
+    const {worker}=setup(j);
+    const offer=(await worker.videoOffer({streamId:agent.stream_id}))!;
+    snapshot(j,active,[origin,{...agent,session_generation:generation,online:state!=='offline',...(state==='starting' && {bootstrap_state:'starting'})}]);
+    expect(await worker.recordingOffer(offer)).toBe(generation==='one' ? offer : undefined);
   } finally {j.cleanup();}
 });
 

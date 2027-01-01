@@ -12,9 +12,15 @@ export type VideoDestination = {streamId:string} | {threadId:string};
 const denied = 'operator_video_sender_unverified';
 const disabled = 'operator_videos_disabled';
 
+const sessionOf = (id:string) => stream.getPentacleStreamState().sessions.find(s => s.stream_id === id);
 function directTarget(id:string): VideoTarget | undefined {
-  const session = stream.getPentacleStreamState().sessions.find(s => s.stream_id === id);
-  if (!session || !isPentacleSessionSendEligible(session) || session.online === false) return;
+  const session = sessionOf(id);
+  return isPentacleSessionSendEligible(session) && session?.online !== false ? identity(id) : undefined;
+}
+/** Who it is, also while it is offline or still starting. */
+function identity(id:string): VideoTarget | undefined {
+  const session = sessionOf(id);
+  if (!session) return;
   if (isPentacleAssistantCompositeSession(session)) return {kind:'home',id,
     threadHome:session.capabilities?.thread_home_v2 === true,protectedHome:session.capabilities?.protected_home_v1 === true};
   if (session.host && session.session_name && session.session_generation)
@@ -73,7 +79,7 @@ export async function videoOffer(where:VideoDestination): Promise<VideoOffer | u
 async function replaced(target:VideoTarget) {
   if (target.kind === 'home') return false;
   if (target.kind === 'agent') {
-    const now = directTarget(target.id);
+    const now = identity(target.id);
     return !!now && JSON.stringify(now) !== JSON.stringify(target);
   }
   const show = await stream.readThreadLedger(threadShowRequest(target.id),'thread-'+uuid.v4())
