@@ -17,10 +17,15 @@ export const videoComposer = ({composer, target}: Pick<OutboxVideo, 'target'> & 
   ?? (target.kind === 'thread' ? {threadId:target.id} : {streamId:target.id, ...(target.kind === 'agent' && {thread:target.thread})});
 export const videoDraftKey = (where: VideoDestination) => 'threadId' in where ? where.threadId
   : where.thread ? threadChatDraftKey(where.thread) : where.streamId;
+/** The two numbers of the current attempt. The service refuses a send when it knows either, so they change together. */
+export function videoPair({id, attempt}: Pick<OutboxVideo, 'id' | 'attempt'>) {
+  const request = attempt?.request ?? id;
+  return {request, optimistic:'video-' + request.slice('send-video-'.length)};
+}
 export function videoThreadIntent(entry: OutboxVideo): ThreadOutboxIntent | undefined {
   const {target, video} = entry;
-  if (!entry.dispatched || target.kind !== 'thread' || !video) return;
-  return {protocol:'composite_v2', threadId:target.id, requestId:entry.id, input:entry.caption,
+  if (target.kind !== 'thread' || !video) return;
+  return {protocol:'composite_v2', threadId:target.id, requestId:videoPair(entry).request, input:entry.caption,
     draftRevision:'threadId' in videoComposer(entry) ? entry.draftRevision : undefined, ...threadMedia({attachments:[video], operator_video_target:target.assignment})};
 }
 

@@ -1,8 +1,8 @@
 import { orderedDestination, takeSendTurn } from './sendOrder';
-import { threadVideoTarget, hasChatVideo, matchesVideoEcho } from 'pentacle-chat-core';
+import { threadVideoTarget, hasChatVideo, matchesVideoEcho, decodeThreadRecord, threadRecordLookup, type ThreadRecordResult } from 'pentacle-chat-core';
 import type { VideoRpc } from './operatorVideoUpload';
 import type { OutboxVideo } from './outboxStore';
-import { registeredDraftKey } from './threadSendProtocol';
+import { registeredDraftKey, threadAppendFrame, videoPair, videoThreadIntent } from './threadSendProtocol';
 import { normalizeWorkLanesInventory, parseWorkLaneUpdatesReply, parseWorkLaneUpdatesRequest, type WorkLaneUpdatesRequest, type WorkLaneUpdatesReply } from 'pentacle-chat-core';
 import { refreshChatTimeZone } from './chatTimeZone';
 import { classifyWelcomeRange } from './clientProtocolRange';
@@ -1008,7 +1008,7 @@ let resumePendingAfterClose = false;
 let harnessForcedReconnectIssued = false;
 let harnessForcedHistoryFetchFailureIssued = false;
 let pendingReconnectSurvivorGeneration: number | null = null;
-type VideoReceipt = 'landed' | 'retry' | 'unknown';
+export type VideoReceipt = 'landed' | 'not_landed' | 'absent' | 'unknown';
 type SendReceiptLookup = { toStreamId: string; requestId: string; handoff?: true; originalRequest?: VoiceOriginalRequest;
   finishVideo?: (result: VideoReceipt) => void };
 let receiptQueryInFlight: SendReceiptLookup | null = null;
@@ -5382,7 +5382,9 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
       if (message.type === expected + '.error' || (expected === 'send' && message.type === 'send.result'
         && (message.delivery === 'not_landed' || message.state === 'not_landed'))) {
         settlePendingRequest(message.request_id);
-        pending.reject(voiceError(String(message.error_code || message.reason || 'video_refused')));
+        // Definitive answers this one write: nothing of it was typed, and nothing will be.
+        pending.reject(Object.assign(voiceError(String(message.error_code || message.reason || 'video_refused')),
+          {definitive:message.delivery === 'not_landed' || message.state === 'not_landed' || message.phase === 'not_started' || message.error_code === 'thread_chat_stale'}));
       } else if (message.type === expected + '.ok' || (expected === 'send' && message.type === 'send.result')) {
         settlePendingRequest(message.request_id);
         pending.resolve(message);
@@ -6260,7 +6262,7 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
         const state = matched && (receipt.state || receipt.receipt_state);
         const absent = message.request_id === lookup.requestId && message.found === false
           && Array.isArray(message.receipts) && !receipts.length;
-        lookup.finishVideo(state === 'landed' ? 'landed' : state === 'not_landed' || absent ? 'retry' : 'unknown');
+        lookup.finishVideo(state === 'landed' || state === 'not_landed' ? state : absent ? 'absent' : 'unknown');
         return;
       }
       if (message.found === true && receipt) applyDurableSendReceipt(receipt, lookup);
@@ -7804,7 +7806,7 @@ function denyThreadAccess(access: ThreadAccess, refresh = false) {
 }
 
 /** Every thread RPC pins its caller's correlation ID and never enters the generic send outbox. */
-async function threadLedgerRpc(payload: Record<string, unknown>, id: string, access?: ThreadAccess): Promise<unknown> {
+async function threadLedgerRpc(payload: Record<string, unknown>, id: string, access?: ThreadAccess, write?: VideoWrite): Promise<unknown> {
   const type = payload.type;
   const promptRead = (type === 'prompt.list' && payload.open === true && Object.keys(payload).every(key => ['type', 'open', 'request_id'].includes(key)))
     || (type === 'prompt.status' && typeof payload.question_id === 'string' && !!payload.question_id.trim()
@@ -7836,7 +7838,8 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string, acc
       throw refuse('operator_video_sender_unverified');
     if (!target || show?.chat || target !== payload.operator_video_target) throw refuse('thread_revision_conflict');
   }
-  try { result = await sendCommandOnSocket(payload, `thread-rpc:${type}`, { requestId:id, threadAccess:access }); }
+  write?.guard();
+  try { result = await sendCommandOnSocket(payload, `thread-rpc:${type}`, { requestId:id, threadAccess:access, onDispatched:write?.written }); }
   catch (error) {
     if (type === 'thread_ledger.thread.list' && threadReadAccessDenied(error)) {
       // A different surface may have asked for the list while Home still
@@ -10833,8 +10836,8 @@ export const videoRpc: VideoRpc = async (verb,fields) => {
 // Only an explicit retry of a dispatched row asks the shared receipt queue.
 // Silence, malformed replies and unrelated evidence cannot authorize a send.
 export function queryVideoReceipt(entry: OutboxVideo): Promise<VideoReceipt> {
-  const {id, target} = entry;
-  if (!entry.dispatched || !entry.video || target.kind === 'thread' || entry.scopeHash !== operatorVideoSession()?.scope
+  const {target} = entry, id = videoPair(entry).request;
+  if (!entry.attempt?.state || !entry.video || target.kind === 'thread' || entry.scopeHash !== operatorVideoSession()?.scope
       || !voiceTransportSnapshot().ready || receiptQueryInFlight?.requestId === id
       || queuedReceiptQueries.some(item => item.requestId === id)) return Promise.resolve('unknown');
   return new Promise(resolve => {
@@ -10854,34 +10857,69 @@ export function queryVideoReceipt(entry: OutboxVideo): Promise<VideoReceipt> {
 export function videoEcho(entry: OutboxVideo) {
   const t = entry.target;
   if (!entry.video || t.kind === 'thread' || entry.scopeHash !== operatorVideoSession()?.scope) return false;
-  const proof = {stream_id:t.id, optimistic_id:entry.logicalId, attachments:[entry.video],
+  const proof = {stream_id:t.id, optimistic_id:videoPair(entry).optimistic, attachments:[entry.video],
     video_home:t.kind === 'home', session_generation:t.kind === 'agent' ? t.generation : undefined};
   return peekEventsForStream(state,t.id).some(event => matchesVideoEcho(proof,event));
 }
 
+/**
+ * Whether the service says that this run of an agent is over. An agent that opens again gets another generation, and the
+ * service checks it inside its write, so nothing sent to this one can still arrive. Missing from the list says nothing.
+ */
+export async function agentRunOver(streamId: string, generation: string): Promise<boolean> {
+  const reply = await sendCommand<{ stream_id?: unknown; session?: { session_generation?: unknown; status?: unknown; closed_at?: unknown } | null }>(
+    { type: 'inspect_stream', stream_id: streamId, event_tail: 0 }, STATUS_LOG_READ).catch(() => undefined);
+  const now = reply?.session?.session_generation;
+  if (reply?.stream_id !== streamId || typeof now !== 'string' || !now) return false;
+  return now !== generation || reply.session?.status === 'closed' && !!reply.session.closed_at;
+}
+
+/** What the thread says about a sent video. */
+export async function queryThreadVideo(entry: OutboxVideo): Promise<VideoReceipt | Exclude<ThreadRecordResult, {state:'unknown'}>> {
+  if (entry.target.kind !== 'thread' || entry.scopeHash !== operatorVideoSession()?.scope) return 'unknown';
+  try {
+    const frame = threadRecordLookup({thread_id:entry.target.id, request_id:videoPair(entry).request}, requestId('thread-status'));
+    const result = decodeThreadRecord(await threadLedgerRpc(frame, frame.request_id), frame);
+    return !result ? 'unknown' : result.state === 'unknown' ? 'absent' : result;
+  } catch { return 'unknown'; }
+}
+
+/** The last look before a write, with nothing awaited in between, and the news that it may have been written. */
+export type VideoWrite = { guard: () => void; written: () => void };
+/** One append for the thread's own record. The service saves the message before any agent reads it. */
+export async function sendThreadVideo(entry: OutboxVideo, write: VideoWrite) {
+  const intent = videoThreadIntent(entry);
+  if (!intent || !entry.attempt?.state || entry.scopeHash !== operatorVideoSession()?.scope) throw voiceError('video_unavailable');
+  const frame = threadAppendFrame(intent);
+  if (frame.type !== 'thread_ledger.thread.append.v2') throw voiceError('video_unavailable');
+  const result = decodeThreadRecord(await threadLedgerRpc(frame, frame.request_id, undefined, write), frame);
+  if (!result || result.state === 'unknown') throw voiceError('video_unconfirmed');
+  return result;
+}
+
 /** Only the video worker dispatches its immutable entry. A retry uses the same
  * logical ID and prepared reference even when the first answer was lost. */
-export async function sendPreparedVideo(entry: OutboxVideo) {
-  const t = entry.target, video = entry.video;
-  if (!video || t.kind === 'thread' || !entry.dispatched || entry.scopeHash !== operatorVideoSession()?.scope
-    || pendingRequests.has(entry.id) || outboxStore.get(entry.id)?.kind !== 'video') throw voiceError('video_unavailable');
+export async function sendPreparedVideo(entry: OutboxVideo, write: VideoWrite) {
+  const t = entry.target, video = entry.video, {request, optimistic} = videoPair(entry);
+  if (!video || t.kind === 'thread' || !entry.attempt?.state || entry.scopeHash !== operatorVideoSession()?.scope
+    || pendingRequests.has(request) || outboxStore.get(entry.id)?.kind !== 'video') throw voiceError('video_unavailable');
   const session = state.sessions.find(s => s.stream_id === t.id);
   if (!session || (t.kind === 'home') !== isPentacleAssistantCompositeSession(session)
       || (t.kind === 'home' && ((session.capabilities?.thread_home_v2 === true) !== t.threadHome
         || (session.capabilities?.protected_home_v1 === true) !== t.protectedHome))
       || (t.kind === 'agent' && (session.session_generation !== t.generation || session.host !== t.host || session.session_name !== t.session)))
     throw voiceError('stale_session_generation');
-  const frame = sendPayloadForSession(session, {text:entry.caption,optimisticId:entry.logicalId,
+  const frame = sendPayloadForSession(session, {text:entry.caption,optimisticId:optimistic,
     attachments:[{key:video.key, upload_id:video.upload_id, mime:video.mime}]});
   if (t.kind === 'agent') frame.expected_session_generation = t.generation;
   const thread = t.kind === 'agent' && t.thread;
   if (thread && expectedChatSupported) frame.expected_chat = { thread_id: thread, generation: t.generation };
-  const response = await sendCommandOnSocket<Record<string,unknown>>(frame,'video:send',{requestId:entry.id})
-    .catch(error => { throw agentChangedRefusal((error as {code?:string})?.code, thread) ?? error; });
+  write.guard();
+  const response = await sendCommandOnSocket<Record<string,unknown>>(frame,'video:send',{requestId:request,onDispatched:write.written});
   if (videoEcho(entry)) return;
   const composite = response.assistant_composite as {message_id?:unknown}|undefined;
   if ((response.to_stream_id !== undefined && response.to_stream_id !== t.id)
-    || (t.kind === 'home' && composite?.message_id !== entry.logicalId)
+    || (t.kind === 'home' && composite?.message_id !== optimistic)
     || !(response.delivery === 'landed' || response.state === 'landed')) throw voiceError('video_unconfirmed');
   if (entry.scopeHash === operatorVideoSession()?.scope) void requestStreamEvents(t.id).catch(() => undefined);
 }

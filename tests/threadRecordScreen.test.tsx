@@ -11861,6 +11861,41 @@ describe('reopening a thread started on this phone', () => {
       expect(saved()).toHaveLength(1);
     });
 
+    test.each(['saved', 'same', 'agent changes', 'chat returns', 'new chat'])('a video for the thread survives a refusal and a restart (%s)', async mode => {
+      const pieces = jest.spyOn(require('../src/services/documentSend'), 'readPieceBase64').mockImplementation(mockPhotoBytes);
+      spies.push(pieces);
+      const pass = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+      await choose('camera'); await finish();
+      // The thread takes the composer while its agent's change is confirmed.
+      show = ledBy(first, { replacement: { operation_id: 'op', state: 'confirming' }, media_protocol: 'thread_media_v1', operator_video_target: 'old' });
+      await pass(15500);
+      const changed = mode === 'agent changes' || mode === 'new chat', chat = mode === 'chat returns' || mode === 'new chat';
+      const who = changed ? next : first;
+      let calls = 0;
+      appendReply = () => {
+        calls++;
+        if (calls > 1 || mode === 'saved') return { type: append + '.ok', thread_id, state: 'saved', dispatch_id: 'route' };
+        show = ledBy(who, { ...(chat && { chat: who }), media_protocol: 'thread_media_v1', operator_video_target: changed ? 'new' : 'old' });
+        return conflict;
+      };
+      fireEvent.press(sendButton()); await pass(3000);
+      expect(frames(append)).toMatchObject([{ input: words, operator_video_target: 'old', attachments: [{ upload_id: movie.upload_id }] }]);
+      expect(saved()).toHaveLength(mode === 'saved' ? 0 : 1);
+      await cleanupAsync(); unsubscribe(); stream.setPentacleAuthToken(null);
+      installStore(storage.io); connect(); await videos(first, next);
+      render(<ThreadsScreen initialThreadId={thread_id} />);
+      await pass(1500);
+      await waitFor(() => expect(composer().props.editable).toBe(true));
+      if (mode === 'saved') {
+        expect(screen.queryByLabelText('Retry sending')).toBeNull();
+        expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ state: expect.stringMatching(/saved|answered/) })]);
+        return;
+      }
+      expect(!!screen.queryByText('The thread’s agent changed.')).toBe(changed);
+      const at = { append: frames(append).length, send: frames('send').length };
+      fireEvent.press(screen.getByLabelText('Retry sending')); await pass(3000);
+      expect({ append: frames(append).length - at.append, send: frames('send').length - at.send }).toEqual(chat ? { append: 0, send: 1 } : { append: 1, send: 0 });
+    });
     test.each(['ready', 'being made ready'])('shows the same in both composers of the thread (%s)', async state => {
       await choose('camera');
       if (state === 'ready') await finish();

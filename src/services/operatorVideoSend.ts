@@ -1,8 +1,9 @@
 import { uuid } from 'expo-modules-core';
 import { isPentacleAssistantCompositeSession, threadVideoTarget } from 'pentacle-chat-core';
-import { sameThreadIntent, videoComposer, videoDraftKey, videoThreadIntent } from './threadSendProtocol';
+import { videoComposer, videoDraftKey, videoPair } from './threadSendProtocol';
 import { readPieceBase64 } from './documentSend';
-import { outboxStore, type OutboxVideo } from './outboxStore';
+import { takeSendTurn } from './sendOrder';
+import { outboxStore, type OutboxEntry, type OutboxVideo } from './outboxStore';
 import { checkVideoSize, uploadVideo, videoError, type PickedVideo, type VideoDestination, type VideoOffer, type VideoTarget } from './operatorVideoUpload';
 import { decodeThreadShow, threadShowRequest, type ThreadShow } from './threadLedger';
 import { isPentacleSessionSendEligible } from './sessionInputReadiness';
@@ -16,6 +17,8 @@ const denied = 'operator_video_sender_unverified';
 const disabled = 'operator_videos_disabled';
 
 const same = (a:unknown, b:unknown) => JSON.stringify(a) === JSON.stringify(b);
+const sameTarget = (a:VideoTarget, b:VideoTarget) => a.kind === 'thread' && b.kind === 'thread'
+  ? a.id === b.id && a.assignment === b.assignment : same(a,b);
 const sessionOf = (id:string) => stream.getPentacleStreamState().sessions.find(s => s.stream_id === id);
 function directTarget(id:string, thread?:string): VideoTarget | undefined {
   const session = sessionOf(id);
@@ -119,16 +122,24 @@ export function recordingRefusal(offer:VideoOffer) {
 }
 /**
  * Where the thread of a waiting video takes it now, and whether another agent has provably taken the place of the one it
- * was made for. No answer, or one that names nobody, proves nothing.
+ * was made for. No answer, or one that names nobody, proves nothing. `pin` is the thread's assignment now.
  */
-async function aim(target:VideoTarget): Promise<{now?:VideoTarget; changed:boolean}> {
+async function aim(target:VideoTarget): Promise<{now?:VideoTarget; changed:boolean; pin?:string}> {
   const id = threadOf(target);
   if (!id || target.kind === 'home') return {now:target,changed:false};
   const show = await readShow(id);
   if (!show) return {changed:false};
-  const now = threadTarget(id,show), lead = named(show.chat) ?? named(show.lead);
+  const now = threadTarget(id,show), lead = named(show.chat) ?? named(show.lead), pin = threadVideoTarget(show,id);
+  const stays = !!now && sameTarget(now,target);
+  if (!lead && !stays) return {changed:false,pin};
   const noted = target.kind === 'agent' ? {stream_id:target.id,generation:target.generation} : target.lead;
-  return {now, changed:noted ? !!lead && !same(lead,noted) : !!now && !(now.kind === 'thread' && target.kind === 'thread' && now.assignment === target.assignment)};
+  return {now,changed:!!lead && !(noted ? same(lead,noted) : stays),pin};
+}
+async function arrival(entry:OutboxVideo) {
+  if (entry.target.kind === 'thread') return stream.queryThreadVideo(entry);
+  if (stream.videoEcho(entry)) return 'landed' as const;
+  const receipt = await stream.queryVideoReceipt(entry);
+  return stream.videoEcho(entry) ? 'landed' as const : receipt;
 }
 
 async function recheck(scopeHash:string, target:VideoTarget, bytes?:number) {
@@ -149,7 +160,7 @@ async function recheck(scopeHash:string, target:VideoTarget, bytes?:number) {
   return session;
 }
 
-type Work = { percent:number; controller:AbortController; sending:boolean };
+type Work = { percent:number; controller:AbortController; sending:boolean; written?:boolean };
 const active = new Map<string,Work>();
 const listeners = new Set<() => void>();
 const notify = () => { for (const fn of listeners) fn(); };
@@ -175,8 +186,10 @@ export async function sendVideo(pick:PickedVideo, caption:string, admitted:()=>v
 
 export async function cancelVideo(entry:OutboxVideo) {
   const work = active.get(entry.id);
-  if (work?.sending || entry.scopeHash !== outboxStore.scopeHash()) return;
+  if (entry.scopeHash !== outboxStore.scopeHash()) return;
   work?.controller.abort();
+  // What may have left the phone cannot be called back. If it did not arrive, its worker deletes the row.
+  if (work?.written) return;
   await outboxStore.remove(entry.id);
 }
 export async function retryVideo(entry:OutboxVideo) {
@@ -186,70 +199,67 @@ export async function retryVideo(entry:OutboxVideo) {
   await drive(row, entry.error === CHANGED && row.error === CHANGED);
 }
 
-async function append(entry:OutboxVideo, guard:()=>void) {
-  const intent = videoThreadIntent(entry);
-  const {target} = entry;
-  if (!intent || target.kind !== 'thread') throw videoError('attachment_invalid');
-  const prior = outboxStore.snapshot().threadIntents.find(e => e.intent.requestId === entry.id);
-  if (prior) {
-    if (!sameThreadIntent(prior.intent, intent)) throw videoError('thread_revision_conflict');
-    // The durable thread intent already owns retry and status lookup.
-    return;
-  }
-  const {show,target:now} = await freshThread(target.id);
-  guard();
-  if (target.assignment !== now.assignment) throw videoError('thread_revision_conflict');
-  const {scopeGeneration,socketGeneration} = stream.voiceTransportSnapshot();
-  const binding = await stream.createThreadSendBinding(() => ({show,scopeGeneration,socketGeneration}),target.id);
-  guard();
-  // From durable admission onwards the existing coordinator is the sole owner.
-  await binding.coordinator.send(intent,undefined,() => { void outboxStore.remove(entry.id).catch(() => undefined); });
-}
-
+/**
+ * One record from Send until the video has arrived or is deleted. Its recipient and its request change together in one
+ * write, and only once the earlier request provably did not and cannot arrive.
+ */
 async function drive(entry:OutboxVideo, seen = false) {
   const {id,scopeHash,file} = entry;
   let {target} = entry;
   if (active.has(id)) return;
   const work: Work = {controller:new AbortController(),percent:0,sending:false};
   active.set(id,work); notify();
-  const owned = () => outboxStore.scopeHash() === scopeHash && outboxStore.get(id)?.kind === 'video';
-  const save = async (fields:Partial<Pick<OutboxVideo,'target'|'video'|'error'|'dispatched'>>) => {
+  // A late answer to an earlier attempt finds another request here and changes nothing.
+  const mine = (e?:OutboxEntry) => e?.kind === 'video' && e.scopeHash === scopeHash && videoPair(e).request === videoPair(entry).request;
+  const owned = () => outboxStore.scopeHash() === scopeHash && mine(outboxStore.get(id));
+  type Fields = Partial<Pick<OutboxVideo,'target'|'video'|'error'|'attempt'|'dispatched'>>;
+  const write = async (fields:Fields, allowed = () => true) => {
     if (!owned()) throw videoError(denied);
     return await outboxStore.update(id,e => {
-      if (e.kind !== 'video' || e.scopeHash !== scopeHash) throw videoError(denied);
-      return {...e,...fields};
+      if (!mine(e)) throw videoError(denied);
+      // A tap on Cancel counts from that moment, before its removal reaches the disk.
+      if (!allowed()) throw videoError('cancelled');
+      return {...e,...fields} as OutboxVideo;
     }) as OutboxVideo;
   };
+  const save = (fields:Fields) => write(fields,() => !work.controller.signal.aborted);
+  const goesOn = () => { if (!owned() || work.controller.signal.aborted) throw videoError('cancelled'); };
+  const settle = (proof:Extract<Awaited<ReturnType<typeof arrival>>,object>) =>
+    outboxStore.recordVideoDelivery(target.id,videoPair(entry).request,proof.state,proof.dispatch_id);
+  // Whether another recipient may get it: nothing was sent, or what was sent provably did not arrive.
+  let free = !entry.attempt?.state;
   try {
-    if (entry.dispatched && target.kind !== 'thread') {
-      const proof = stream.videoEcho(entry) ? 'landed' : await stream.queryVideoReceipt(entry);
-      if (!owned() || work.controller.signal.aborted) return;
-      if (proof === 'landed' || stream.videoEcho(entry)) {
-        await outboxStore.remove(id);
-        return;
+    if (entry.attempt?.state) {
+      const {state} = entry.attempt, {now,changed,pin} = await aim(target), stays = !!now && sameTarget(now,target);
+      // Only an assignment or a run that cannot come back makes the following "not there" a proof. A refusal needs none.
+      const over = !stays && state !== 'refused' && (target.kind === 'thread' ? !!pin && pin !== target.assignment
+        : target.kind === 'agent' && await stream.agentRunOver(target.id,target.generation));
+      const proof = await arrival(entry);
+      goesOn();
+      if (typeof proof === 'object') { await settle(proof); return; }
+      if (proof === 'landed') { await outboxStore.remove(id,mine); return; }
+      free = state === 'refused' || state === 'sent' && proof === 'not_landed' || over && proof === 'absent';
+      if (proof === 'unknown' || !stays && !free) throw videoError('video_unconfirmed');
+      if (!stays) {
+        // The row says so first. Only a tap on Retry under those words sends to the agent there now, as with texts.
+        if (changed && (!seen || !now)) throw videoError(CHANGED);
+        if (!now) throw videoError('chat_agent_unknown');
+        entry = await save({target:now,attempt:{request:'send-video-'+uuid.v4()},video:undefined,dispatched:undefined,error:undefined});
+        target = now;
       }
-      if (proof !== 'retry') throw videoError('video_unconfirmed');
-    }
-    if (stream.operatorVideoSession()?.scope === scopeHash) {
+    } else if (stream.operatorVideoSession()?.scope === scopeHash) {
       const {now,changed} = await aim(target);
-      if (!owned() || work.controller.signal.aborted) return;
-      // The row says so first. Only a tap on Retry under those words sends to the agent there now, as with texts.
+      goesOn();
       if (changed && (!seen || !now)) throw videoError(CHANGED);
-      if (!now && threadOf(target)) throw videoError('chat_agent_unknown');
-      if (now && !same(now,target)) {
-        if (entry.dispatched) {
-          // Its name was given to the earlier recipient, and nothing landed there.
-          const row = await outboxStore.putVideo(scopeHash,now,file,entry.caption,outboxStore.videoPath(entry),undefined,videoComposer(entry));
-          await outboxStore.remove(id);
-          return await drive(row);
-        }
+      if (!now) throw videoError('chat_agent_unknown');
+      if (!sameTarget(now,target)) {
         entry = await save({target:now,error:undefined});
         target = now;
       }
     }
     const session = await recheck(scopeHash,target,file.bytes);
     const guard = () => {
-      if (work.controller.signal.aborted || !owned()) throw videoError('cancelled');
+      goesOn();
       current(session);
       guardTarget(target);
     };
@@ -268,20 +278,41 @@ async function drive(entry:OutboxVideo, seen = false) {
     guard();
     await recheck(scopeHash,target,file.bytes);
     guard();
-    work.sending = true; notify();
-    entry = await save({dispatched:true,error:undefined});
-    guard();
-    if (target.kind === 'thread') await append(entry,guard);
-    else await stream.sendPreparedVideo(entry);
-    if (owned()) await outboxStore.remove(id);
+    // A thread takes its messages in the order of the taps.
+    const turn = target.kind === 'thread' ? takeSendTurn(`thread:${scopeHash}:${target.id}`) : undefined;
+    try {
+      if (turn?.before) { await turn.before; guard(); }
+      work.sending = true; notify();
+      const {attempt,dispatched} = entry, {request} = videoPair(entry), first = !attempt?.state;
+      entry = await save({dispatched:true,error:undefined,attempt:{request,state:first ? 'sent' : 'resent'}});
+      const socket = {guard, written:() => { work.written = true; free = false; turn?.over(); }};
+      try {
+        if (target.kind === 'thread') await settle(await stream.sendThreadVideo(entry,socket));
+        else {
+          await stream.sendPreparedVideo(entry,socket);
+          await outboxStore.remove(id,mine);
+        }
+      } catch (error) {
+        // Nothing was written, so this claim never was.
+        if (!work.written) entry = await write({attempt,dispatched});
+        else if (first && (error as {definitive?:boolean})?.definitive) {
+          entry = await save({attempt:{request,state:'refused'}});
+          free = true;
+        }
+        throw error;
+      }
+    } finally { turn?.over(); }
   } catch (error) {
     let code = (error as {code?:string})?.code;
-    if (code && pinned.includes(code) && (await aim(target)).changed) code = CHANGED;
-    if (!work.controller.signal.aborted && outboxStore.scopeHash() !== scopeHash) {
-      await outboxStore.failVideoIdentity(scopeHash,id);
-    } else if (owned() && !work.controller.signal.aborted) {
+    const aborted = work.controller.signal.aborted;
+    if (!aborted && outboxStore.scopeHash() !== scopeHash) await outboxStore.failVideoIdentity(scopeHash,id);
+    else if (aborted) { if (owned()) await outboxStore.remove(id,mine); }
+    else if (owned()) {
+      if (code === 'thread_chat_stale' || code && pinned.includes(code) && (await aim(target)).changed) code = CHANGED;
+      // Under those words a tap sends. Without the proof it could not.
+      if (code === CHANGED && !free) code = 'video_unconfirmed';
       const identityLost = stream.voiceTransportSnapshot().authNeeded || stream.operatorVideoSession()?.scope !== scopeHash && !!stream.operatorVideoSession();
-      await save({error:identityLost ? denied : code || (entry.dispatched ? 'video_unconfirmed' : 'video_interrupted')});
+      await save({error:identityLost ? denied : code || (entry.attempt?.state ? 'video_unconfirmed' : 'video_interrupted')});
     }
   } finally { active.delete(id); notify(); }
 }

@@ -15,7 +15,7 @@ function setup(j:Journey) {
   const store = (require('../src/services/outboxStore') as typeof import('../src/services/outboxStore')).outboxStore;
   const {socket} = j;
   const send=socket.send.bind(socket);
-  const control={ready:true,hold:false,refuse:false,revoke:false,drop:false,stale:false,receipt:'absent',assignment:'target-A',chat:undefined as undefined|{stream_id:string;generation:string},lead:undefined as undefined|{stream_id:string;generation:string}};
+  const control={ready:true,hold:false,refuse:false,revoke:false,drop:false,stale:false,receipt:'absent',status:'unknown',append:'saved',run:{session_generation:'one',status:'open'} as Record<string,unknown>,assignment:'target-A',chat:undefined as undefined|{stream_id:string;generation:string},lead:undefined as undefined|{stream_id:string;generation:string}};
   socket.send=raw=>{
     const f=JSON.parse(raw), request_id=f.request_id, video_id=movie.upload_id;
     // The shared socket always answers receipt reads. Supply exactly one answer here.
@@ -27,7 +27,7 @@ function setup(j:Journey) {
         if (control.receipt==='error') return socket.message({type:'send.receipt.get.error',request_id});
         if (control.receipt==='absent') return respond({found:false,receipts:[]});
         const to_stream_id=control.receipt==='wrong'?'elsewhere':f.to_stream_id;
-        return respond({found:true,receipts:[{request_id,to_stream_id,state:control.receipt==='pending'?'pending':'landed'}]});
+        return respond({found:true,receipts:[{request_id,to_stream_id,state:['pending','not_landed'].includes(control.receipt)?control.receipt:'landed'}]});
       }
       if (f.type==='chat_video.limits') respond({upload:true,receiver_ready:control.ready,max_bytes:200000000});
       if (f.type==='chat_video.begin' && control.revoke) return socket.message({type:'chat_video.begin.error',request_id,error_code:'operator_video_sender_unverified'});
@@ -40,7 +40,12 @@ function setup(j:Journey) {
       if (f.type==='thread_ledger.thread.show') respond({thread_id:f.thread_id,canonical_thread_id:f.thread_id,title:'Example',
         merged_into:null,state:'open',append_protocol:'composite_v2',media_protocol:'thread_media_v1',operator_video_target:control.assignment,
         ...((control.chat || control.lead) && {lead_qualifies:true,lead:control.chat ?? control.lead,...(control.chat && {chat:control.chat})})});
-      if (f.type==='thread_ledger.thread.append.v2') respond({thread_id:f.thread_id,state:'saved',dispatch_id:'dispatch-1'});
+      if (f.type==='thread_ledger.thread.append.v2' && control.append==='saved') respond({thread_id:f.thread_id,state:'saved',dispatch_id:'dispatch-1'});
+      if (f.type==='thread_ledger.thread.append.v2' && !['saved','lost'].includes(control.append))
+        socket.message({type:f.type+'.error',request_id,thread_id:f.thread_id,error_code:control.append});
+      if (f.type==='thread_ledger.thread.append.status.v2' && control.status!=='lost') respond({thread_id:f.thread_id,original_request_id:f.original_request_id,
+        state:control.status,...(control.status!=='unknown' && {dispatch_id:'dispatch-1'})});
+      if (f.type==='inspect_stream') respond({stream_id:f.stream_id,session:control.run});
       if (f.type==='send' && control.stale) return socket.message({type:'send.error',request_id,ok:false,error_code:'thread_chat_stale'});
       if (f.type==='send' && !control.drop) socket.message({type:'send.result',request_id,to_stream_id:f.stream_id ?? f.host+':'+f.session_name,
         ...(f.msg_id && {assistant_composite:{message_id:f.msg_id}}),
@@ -538,4 +543,389 @@ test('a video written in an agent’s direct chat belongs to the thread its draf
     expect(frames('send')).toHaveLength(1);
     expect(row()).toBeUndefined();
   } finally {j.cleanup();}
+});
+
+// One record from Send until it has arrived or is deleted.
+const appendV2='thread_ledger.thread.append.v2', statusV2='thread_ledger.thread.append.status.v2';
+const ways=['chat','thread'] as const;
+type Way=typeof ways[number];
+const composerOf=(way:Way)=>way==='chat' ? inThread : {threadId:'t1'};
+function thread(j:Journey) {
+  const kit=setup(j), {control,frames,worker,store}=kit;
+  const leads=(way:Way,who:typeof lead,assignment:string)=>{
+    control.assignment=assignment; control.chat=way==='chat' ? who : undefined; control.lead=way==='chat' ? undefined : who;
+  };
+  const landed=()=>[...frames('send'),...frames(appendV2)];
+  const videos=()=>store.snapshot().entries.filter(e=>e.kind==='video');
+  const send=async(way:Way,words='Words')=>worker.sendVideo({uri,file,offer:(await worker.videoOffer(composerOf(way)))!},words,jest.fn(),undefined,composerOf(way));
+  snapshot(j,chats,[...ready,next]);
+  return {...kit,leads,landed,videos,send};
+}
+/** As long as the phone waits for an answer, on a connection that stays up. */
+function unanswered(j:Journey) {
+  for (let i=0;i<3;i++) { jest.advanceTimersByTime(10_000); j.socket.message({type:'pong'}); }
+}
+/** The answer to the first write never comes. */
+async function lostAnswer(j:Journey, kit:ReturnType<typeof thread>, way:Way) {
+  kit.control.drop=true; kit.control.append='lost';
+  const sending=kit.send(way);
+  await flush();
+  expect(kit.landed()).toHaveLength(1);
+  unanswered(j);
+  await sending;
+  kit.control.drop=false; kit.control.append='saved';
+}
+
+test.each(ways)('a refused video goes to the next agent as the same row with a new pair: %s',async way=>{
+  const j=await connect(sessions);
+  try {
+    const kit=thread(j), {control,worker,row,landed,videos,leads,frames}=kit;
+    leads(way,lead,'target-A');
+    control.stale=true; control.append='thread_revision_conflict';
+    const sending=kit.send(way);
+    await sending;
+    if (way==='thread') { leads(way,nextLead,'target-B'); await worker.retryVideo(row()!); }
+    const before=row()!;
+    expect(before).toMatchObject({error:'chat_agent_changed',attempt:{request:before.id,state:'refused'}});
+    leads(way,nextLead,'target-B'); control.stale=false; control.append='lost'; control.drop=true;
+    const again=worker.retryVideo(before);
+    await flush();
+    const pair=row()!.attempt!.request;
+    expect(pair).not.toBe(before.id);
+    expect(row()).toMatchObject({id:before.id,createdAt:before.createdAt,attempt:{state:'sent'}});
+    expect(videos()).toHaveLength(1);
+    expect(frames('chat_video.begin')).toHaveLength(2);
+    expect(landed().map(f=>f.request_id)).toEqual([before.id,pair]);
+    if (way==='chat') expect(landed()[1].optimistic_id).toBe('video-'+pair.slice('send-video-'.length));
+    // The late answer to the first attempt changes nothing.
+    j.socket.message({type:'send.result',request_id:before.id,to_stream_id:agent.stream_id,delivery:'landed'});
+    await flush();
+    expect(row()).toMatchObject({attempt:{request:pair,state:'sent'}});
+    unanswered(j);
+    await again;
+  } finally {j.cleanup();}
+});
+
+test.each(ways.flatMap(way=>['before the claim','between claim and write'].map(when=>[way,when] as const)))(
+  'Cancel before the frame leaves sends nothing and leaves no row: %s, %s',async(way,when)=>{
+  const j=await connect(sessions);
+  try {
+    const kit=thread(j), {control,worker,store,row,landed,videos,leads}=kit;
+    leads(way,lead,'target-A');
+    const update=store.update.bind(store);
+    let tap:Promise<void>|undefined;
+    const spy=jest.spyOn(store,'update').mockImplementation(async(id,change)=>{
+      const state=(e:{kind:string;attempt?:{state?:string}})=>e.attempt?.state;
+      let claims=false;
+      const probe=update(id,e=>{
+        const to=change(e);
+        claims=e.kind==='video' && state(to as never)==='sent' && state(e as never)!=='sent';
+        if (claims && when==='before the claim' && !tap) { tap=worker.cancelVideo(row()!); return change(e); }
+        return to;
+      });
+      const saved=await probe;
+      if (claims && !tap) tap=worker.cancelVideo(row()!);
+      return saved;
+    });
+    try { await kit.send(way); } finally { spy.mockRestore(); }
+    expect(tap).toBeDefined();
+    await tap; await flush();
+    expect(landed()).toHaveLength(0);
+    expect(videos()).toEqual([]);
+    expect(store.snapshot().threadIntents).toEqual([]);
+    void control;
+  } finally {j.cleanup();}
+});
+
+test.each(ways)('Cancel while a refused video is on its way to the next agent sends nothing more: %s',async way=>{
+  const j=await connect(sessions);
+  try {
+    const kit=thread(j), {control,worker,row,landed,videos,leads,frames}=kit;
+    leads(way,lead,'target-A');
+    control.stale=true; control.append='thread_revision_conflict';
+    await kit.send(way);
+    leads(way,nextLead,'target-B');
+    if (way==='thread') await worker.retryVideo(row()!);
+    expect(row()).toMatchObject({error:'chat_agent_changed'});
+    control.stale=false; control.append='saved'; control.hold=true;
+    const retry=worker.retryVideo(row()!);
+    await flush();
+    expect(frames('chat_video.append').length).toBe(3);
+    await worker.cancelVideo(row()!);
+    const f=frames('chat_video.append')[2];
+    control.hold=false;
+    j.socket.message({type:f.type+'.ok',request_id:f.request_id,video_id:movie.upload_id,next_offset:524288});
+    await retry; await flush();
+    expect(landed()).toHaveLength(1);
+    expect(videos()).toEqual([]);
+  } finally {j.cleanup();}
+});
+
+test('Cancel during the two reads before a thread append sends nothing',async()=>{
+  const j=await connect(sessions);
+  try {
+    const kit=thread(j), {worker,row,landed,videos,leads}=kit;
+    leads('thread',lead,'target-A');
+    let tap:Promise<void>|undefined;
+    const send=j.socket.send.bind(j.socket);
+    j.socket.send=raw=>{
+      if (row()?.attempt?.state==='sent' && JSON.parse(raw).type==='thread_ledger.thread.show' && !tap) tap=worker.cancelVideo(row()!);
+      send(raw);
+    };
+    await kit.send('thread');
+    expect(tap).toBeDefined();
+    await tap;
+    expect(landed()).toHaveLength(0);
+    expect(videos()).toEqual([]);
+  } finally {j.cleanup();}
+});
+
+test.each(['refused','arrived','no answer'])('a Cancel that comes after the frame is remembered: %s',async answer=>{
+  const j=await connect(sessions);
+  try {
+    const kit=thread(j), {control,worker,row,landed,videos,leads,frames}=kit;
+    leads('chat',lead,'target-A');
+    control.drop=true;
+    const sending=kit.send('chat');
+    await flush();
+    await worker.cancelVideo(row()!);
+    expect(landed()).toHaveLength(1);
+    const f=frames('send')[0];
+    if (answer==='no answer') unanswered(j);
+    else j.socket.message({type:'send.result',request_id:f.request_id,to_stream_id:agent.stream_id,delivery:answer==='arrived' ? 'landed' : 'not_landed',reason:'chat_video_away'});
+    await sending;
+    expect(videos()).toEqual([]);
+    expect(landed()).toHaveLength(1);
+  } finally {j.cleanup();}
+});
+
+test('a write that fails before the socket puts the attempt back to what it was',async()=>{
+  const j=await connect(sessions);
+  try {
+    const kit=thread(j), {control,worker,row,landed,leads}=kit;
+    leads('thread',lead,'target-A');
+    const send=j.socket.send.bind(j.socket);
+    // The thread names another assignment in the read after the claim.
+    j.socket.send=raw=>{ if (row()?.attempt?.state==='sent') control.assignment='target-B'; send(raw); };
+    await kit.send('thread');
+    expect(landed()).toHaveLength(0);
+    expect(row()?.attempt).toBeUndefined();
+    expect(row()?.dispatched).toBeUndefined();
+    await worker.retryVideo(row()!);
+    expect(landed()).toEqual([expect.objectContaining({operator_video_target:'target-B'})]);
+  } finally {j.cleanup();}
+});
+
+test.each(ways)('a lost answer is no proof while the first agent can still get it: %s',async way=>{
+  const j=await connect(sessions);
+  try {
+    const kit=thread(j), {control,worker,row,landed,leads,videos}=kit;
+    leads(way,lead,'target-A');
+    await lostAnswer(j,kit,way);
+    // The thread goes on to another agent. In an agent's own chat the first frame can still be on its way.
+    if (way==='chat') leads(way,nextLead,'target-B');
+    else control.assignment='';
+    await worker.retryVideo(row()!);
+    await worker.retryVideo(row()!);
+    expect(landed()).toHaveLength(1);
+    expect(row()).toMatchObject({error:'video_unconfirmed',attempt:{state:'sent'}});
+    // Back at the first agent the same frame goes again, with the same pair.
+    leads(way,lead,'target-A');
+    await worker.retryVideo(row()!);
+    expect(landed()).toHaveLength(2);
+    expect(landed()[1]).toEqual(landed()[0]);
+    expect(videos()).toEqual([]);
+  } finally {j.cleanup();}
+});
+
+test.each([...ways.map(way=>[way,'over']),['chat','another run'],['chat','still open'],['chat','unnamed'],['thread','status lost']] as [Way,string][])(
+  'a lost answer lets another agent have it only after the first one is over: %s, %s',async(way,how)=>{
+  const j=await connect(sessions);
+  try {
+    const kit=thread(j), {control,worker,row,landed,leads,frames}=kit;
+    leads(way,lead,'target-A');
+    await lostAnswer(j,kit,way);
+    leads(way,nextLead,'target-B');
+    control.run=how==='over' ? {session_generation:'one',status:'closed',closed_at:'2027-01-01T00:00:00Z'}
+      : how==='another run' ? {session_generation:'later',status:'open'} : how==='unnamed' ? {status:'closed',closed_at:'2027-01-01T00:00:00Z'} : control.run;
+    if (how==='status lost') control.status='lost';
+    const read=()=>j.socket.sent.map(f=>f.type).filter(type=>['thread_ledger.thread.show','inspect_stream','send.receipt.get',statusV2].includes(type));
+    const from=read().length, retry=worker.retryVideo(row()!);
+    if (how==='status lost') { await flush(); unanswered(j); }
+    await retry;
+    expect(read().slice(from,from+(way==='chat' ? 3 : 2))).toEqual(way==='chat' ? ['thread_ledger.thread.show','inspect_stream','send.receipt.get'] : ['thread_ledger.thread.show',statusV2]);
+    const proven=how==='over' || how==='another run';
+    expect(landed()).toHaveLength(1);
+    expect(row()).toMatchObject({error:proven ? 'chat_agent_changed' : 'video_unconfirmed'});
+    const again=worker.retryVideo(row()!);
+    if (how==='status lost') { await flush(); unanswered(j); }
+    await again;
+    expect(landed()).toHaveLength(proven ? 2 : 1);
+    if (!proven) return;
+    expect(row()).toBeUndefined();
+    expect(landed()[1].request_id).not.toBe(landed()[0].request_id);
+    expect(frames('chat_video.begin')).toHaveLength(2);
+  } finally {j.cleanup();}
+});
+
+test.each(['first lost, second refused','first refused, second lost'])('a second write of the same pair is never settled by a refusal: %s',async order=>{
+  const first=await connect(sessions);
+  try {
+    const kit=thread(first), {control,worker,row,landed,leads}=kit;
+    leads('chat',lead,'target-A');
+    const refuse=async(run:()=>Promise<unknown>)=>{ control.refuse=true; await run(); control.refuse=false; };
+    if (order.startsWith('first lost')) { await lostAnswer(first,kit,'chat'); await refuse(()=>worker.retryVideo(row()!)); }
+    else {
+      await refuse(()=>kit.send('chat'));
+      expect(row()).toMatchObject({attempt:{state:'refused'}});
+      control.drop=true; control.receipt='not_landed';
+      const again=worker.retryVideo(row()!);
+      await flush();
+      first.socket.close();
+      await again;
+    }
+    expect(landed()).toHaveLength(2);
+    expect(landed()[1].request_id).toBe(landed()[0].request_id);
+    expect(row()).toMatchObject({attempt:{state:'resent'}});
+  } finally {first.cleanup();}
+  const after=await connect(sessions);
+  try {
+    const {control,worker,row,landed,leads}=thread(after);
+    await flush();
+    // The receipt still shows the first answer, and the run of the first agent goes on.
+    control.receipt='not_landed';
+    leads('chat',nextLead,'target-B');
+    expect(row()).toMatchObject({attempt:{state:'resent'}});
+    await worker.retryVideo(row()!);
+    await worker.retryVideo(row()!);
+    expect(landed()).toHaveLength(0);
+    expect(row()).toMatchObject({error:'video_unconfirmed',attempt:{state:'resent'}});
+    await worker.cancelVideo(row()!);
+    expect(row()).toBeUndefined();
+  } finally {after.cleanup();}
+});
+
+test('a video that did not land at one agent starts at the next with both numbers new',async()=>{
+  const j=await connect(sessions);
+  try {
+    const kit=thread(j), {control,worker,row,frames,leads}=kit;
+    leads('chat',lead,'target-A');
+    await lostAnswer(j,kit,'chat');
+    control.receipt='not_landed';
+    leads('chat',nextLead,'target-B');
+    await worker.retryVideo(row()!);
+    expect(row()).toMatchObject({error:'chat_agent_changed'});
+    await worker.retryVideo(row()!);
+    const [one,two]=frames('send');
+    expect(two).toMatchObject({session_name:'next'});
+    expect([two.request_id,two.optimistic_id]).not.toEqual(expect.arrayContaining([one.request_id]));
+    expect(two.optimistic_id).not.toBe(one.optimistic_id);
+  } finally {j.cleanup();}
+});
+
+test('Retry after a lost answer finds what the thread saved and sends nothing',async()=>{
+  const j=await connect(sessions);
+  let request='';
+  try {
+    const kit=thread(j), {control,worker,row,store,landed,leads}=kit;
+    leads('thread',lead,'target-A');
+    await lostAnswer(j,kit,'thread');
+    request=row()!.id;
+    const film=()=>[...mockDisk.keys()].filter(path=>path.includes(request) && path.endsWith('video.asset'));
+    expect(film()).toHaveLength(1);
+    control.status='saved';
+    await worker.retryVideo(row()!);
+    expect(landed()).toHaveLength(1);
+    expect(row()).toBeUndefined();
+    expect(film()).toHaveLength(0);
+    expect(store.snapshot().threadIntents).toEqual([expect.objectContaining({state:'saved',dispatchId:'dispatch-1',transportStarted:true,
+      intent:expect.objectContaining({threadId:'t1',requestId:request,input:'Words',attachments:[expect.objectContaining({key:movie.key})]})})]);
+    expect(store.unsent().messages).toBe(false);
+  } finally {j.cleanup();}
+  const after=await connect(sessions);
+  try {
+    const {store,landed,videos}=thread(after);
+    await flush();
+    expect(videos()).toEqual([]);
+    expect(store.snapshot().threadIntents).toHaveLength(1);
+    // Answered and dropped mean what they mean for a text.
+    await store.recordThreadDelivery(request,'t1','dropped','dispatch-1');
+    await store.recordThreadDelivery(request,'t1','saved','dispatch-1');
+    expect(store.snapshot().threadIntents).toEqual([expect.objectContaining({state:'dropped'})]);
+    await expect(store.recordThreadDelivery(request,'t1','answered','dispatch-2')).rejects.toThrow();
+    expect(landed()).toHaveLength(0);
+  } finally {after.cleanup();}
+});
+
+test.each(ways)('a stop after any write leaves one row, and one tap sends once: %s',async way=>{
+  const disks:Map<string,Buffer>[]=[], arrived=(disk:Map<string,Buffer>)=>[...disk].some(([path,data])=>path.endsWith('manifest.json') && JSON.parse(String(data)).removed);
+  const j=await connect(sessions);
+  try {
+    const kit=thread(j), {control,worker,row,leads}=kit;
+    leads(way,lead,'target-A');
+    const fs=require('expo-file-system/legacy'), write=fs.writeAsStringAsync.getMockImplementation();
+    fs.writeAsStringAsync.mockImplementation(async(...args:unknown[])=>{ await write(...args); if (row()) disks.push(new Map(mockDisk)); });
+    try {
+      control.stale=true; control.append='thread_revision_conflict';
+      await kit.send(way);
+      leads(way,nextLead,'target-B');
+      if (way==='thread') await worker.retryVideo(row()!);
+      control.stale=false; control.append='saved';
+      await worker.retryVideo(row()!);
+    } finally { fs.writeAsStringAsync.mockImplementation(write); }
+  } finally {j.cleanup();}
+  expect(disks.length).toBeGreaterThan(5);
+  for (const disk of disks) {
+    mockDisk.clear();
+    for (const [path,data] of disk) mockDisk.set(path,data);
+    const k=await connect(sessions);
+    try {
+      const {control,worker,row,landed,leads,videos,store}=thread(k);
+      leads(way,nextLead,'target-B');
+      control.run={session_generation:'one',status:'closed',closed_at:'2027-01-01T00:00:00Z'};
+      await flush();
+      expect(landed()).toHaveLength(0);
+      const turns=store.snapshot().threadIntents.length;
+      expect(videos().length+turns).toBe(arrived(disk) ? 0 : 1);
+      if (turns || arrived(disk)) continue;
+      await worker.retryVideo(row()!);
+      if (row()) { expect(row()).toMatchObject({error:'chat_agent_changed'}); expect(landed()).toHaveLength(0); await worker.retryVideo(row()!); }
+      expect(landed()).toHaveLength(1);
+      expect(videos()).toEqual([]);
+    } finally {k.cleanup();}
+  }
+});
+
+test('an older app skips a new waiting video of a thread, and what it left behind is read safely',async()=>{
+  const j=await connect(sessions);
+  let id='', folder='';
+  const manifest=()=>JSON.parse(String(mockDisk.get(folder+'manifest.json')));
+  try {
+    const kit=thread(j);
+    kit.leads('thread',lead,'target-A');
+    await lostAnswer(j,kit,'thread');
+    id=kit.row()!.id;
+    folder=[...mockDisk.keys()].find(path=>path.includes(id) && path.endsWith('manifest.json'))!.replace('manifest.json','');
+    expect(manifest()).toMatchObject({kind:'registered_video',target:{kind:'thread'},attempt:{state:'sent'}});
+  } finally {j.cleanup();}
+  // As 90107 wrote it: with its intent the thread has taken it over, without it nothing was written.
+  const {attempt:_,...old}=manifest(), scopeDir=folder.slice(0,folder.slice(0,-1).lastIndexOf('/')+1);
+  for (const given of [true,false]) {
+    mockDisk.set(folder+'manifest.json',Buffer.from(JSON.stringify({...old,kind:'video'})));
+    const left='thread-intent-'+id;
+    if (given) mockDisk.set(scopeDir+left+'/manifest.json',Buffer.from(JSON.stringify({kind:'thread_intent',id:left,scopeHash:old.scopeHash,createdAt:1,
+      intent:{protocol:'composite_v2',threadId:'t1',requestId:id,input:'Words',attachments:[movie],operator_video_target:'target-A',draftRevision:old.draftRevision}})));
+    const k=await connect(sessions);
+    try {
+      const {row,store,landed}=thread(k);
+      await flush();
+      expect(landed()).toHaveLength(0);
+      if (!given) { expect(row()).toMatchObject({id}); expect(row()?.attempt).toBeUndefined(); continue; }
+      expect(row()).toBeUndefined();
+      expect(store.snapshot().threadIntents).toHaveLength(1);
+      await store.remove(left);
+      expect(store.snapshot().threadIntents).toEqual([]);
+      expect([...mockDisk.keys()].some(path=>path.includes(left))).toBe(false);
+    } finally {k.cleanup();}
+  }
 });
