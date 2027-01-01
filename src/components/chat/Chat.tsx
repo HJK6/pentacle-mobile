@@ -95,7 +95,7 @@ import { VoiceAnswersStatusNote, voiceAnswersItemCount } from '../../../src/comp
 import { MicGlyph, VoiceRecordFace } from '../../../src/components/voice/VoiceGlyphs';
 import { isDesignLink, parseDashboardLinkEvent, threadMedia, type ThreadMedia } from 'pentacle-chat-core';
 import type { ThreadMediaDraft, RecordSend } from '../../../src/services/threadSendProtocol';
-import { orderTranscriptRows } from '../../../src/services/transcriptOrdering';
+import { orderTranscriptRows, waitsForService } from '../../../src/services/transcriptOrdering';
 import { failedSendLabel } from '../../../src/services/reconnectReplay';
 import { uuid } from 'expo-modules-core';
 import { uploadStagedAttachments } from '../../../src/services/attachmentUpload';
@@ -1103,8 +1103,10 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
   }
   // Keep confirmed placeholders untimed at the tail until the exact echo
   // or a successful head requested after confirmation covers the receipt.
-  // All sends stand there in the order of their taps, whichever is confirmed first.
+  // All sends stand there in the order of their taps, whichever is confirmed first. What was sent
+  // after such a placeholder stays below it, also when the thread has newer entries than its tap.
   const sends: ThreadRow[] = [];
+  let placeholder = false;
   let upload = ledger?.preview;
   for (const receipt of ledgerReceipts(ledger?.intents ?? [], ledger?.submitting)) {
     const id = receiptKey(receipt.row);
@@ -1118,7 +1120,8 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
         receipt.row = {...receipt.row,id:'pending-video-' + id};
       }
     } else if (echoes.has(id) || (receipt.confirmed && covered?.has(id))) continue;
-    sends.push(receipt.row);
+    placeholder ||= receipt.confirmed;
+    sends.push(placeholder && receipt.row.timestamp ? {...receipt.row, timestamp:undefined, tappedAt:receipt.row.timestamp} : receipt.row);
   }
   if (upload?.requestId && !echoes.has(upload.requestId)) sends.push({ ...ledgerMessage(upload), receiptCaption: 'sending' });
   const retained = new Map<string, ThreadRow>();
@@ -5306,6 +5309,8 @@ type ThreadRow = PentacleTranscriptItem & {
   ledgerKey?: ThreadTimelineKey;
   replyToInputId?: string;
   notice?: string;
+  /** The tap of an accepted send whose entry has not arrived. For the clock above it, never for its place. */
+  tappedAt?: string;
 };
 
 function visibleMedia(entry: ThreadTimelineEntry): ThreadMedia {
@@ -5387,13 +5392,22 @@ export function useChatQuestions(links?: OpenThreadQuestion[], threadId?: string
 
 function chatRows<T extends PentacleTranscriptItem>(items: T[], timestamp?: (row: T) => string | undefined) {
   const ordered = orderTranscriptRows(items, timestamp, !timestamp);
+  const minuteOf = (row: T) => Math.floor(Date.parse((timestamp ? timestamp(row) : row.timestamp) ?? (row as ThreadRow).tappedAt ?? '') / 60000);
+  // A send that waits keeps no clock older than the rows above it. Its minute can have been the first of its kind.
+  const moved = new Set<number>();
+  for (const row of timestamp ? ordered : []) if (waitsForService(row) && row.timestampLabel) moved.add(minuteOf(row));
   let lastMinute: number | undefined;
   for (let index = ordered.length - 1; index >= 0; index--) {
     const row = ordered[index];
-    const minute = Math.floor(Date.parse((timestamp ? timestamp(row) : row.timestamp) ?? '') / 60000);
+    const minute = minuteOf(row);
     if (!Number.isFinite(minute)) continue;
+    if ((waitsForService(row) || (!row.timestamp && (row as ThreadRow).tappedAt)) && lastMinute !== undefined && minute <= lastMinute) {
+      if (row.timestampLabel) ordered[index] = {...row, timestampLabel: ''};
+      continue;
+    }
     // Preserve clocks already assigned by the session reader. It never saw an inserted receipt.
-    if (lastMinute !== minute && (!timestamp || isPromiseReceipt(row))) ordered[index] = {...row, timestampLabel: answerClock(row.timestamp)};
+    if (lastMinute !== minute && (!timestamp || isPromiseReceipt(row) || (moved.has(minute) && !row.timestampLabel)))
+      ordered[index] = {...row, timestampLabel: answerClock(row.timestamp ?? (row as ThreadRow).tappedAt)};
     lastMinute = minute;
   }
   return ordered;
@@ -5591,6 +5605,7 @@ function ledgerReceipts(turns: readonly ThreadTurn[], submitting?: Delivery['sou
     const row = ledgerMessage({kind:'input', id:inputKey(id), requestId:id, author:'You',
       text:intent.input, localIntent:true, ...threadMedia(intent),
       timestamp: !saved && Number.isFinite(time.getTime()) ? time.toISOString() : undefined});
+    if (saved && Number.isFinite(time.getTime())) row.tappedAt = time.toISOString();
     // A saved record has reached the thread even while its answer is pending.
     // A held send is queued only until transport starts. The voice player owns uploads.
     const active = !intent.voice && submitting?.find(send => send.requestId === id);
@@ -6249,7 +6264,7 @@ function ChatViewport({
             // an arrival makes. The tap is then lost. Only a drag may take it, from its first scroll event on:
             // a quick flick is over before the next render.
             disableScrollViewPanResponder
-            {...{ onScrollShouldSetResponderCapture: () => scroll.phase.current === 'drag' }}
+            onScrollShouldSetResponderCapture={() => scroll.phase.current === 'drag'}
             ListHeaderComponentStyle={styles.transcriptEnd}
             contentContainerStyle={paged ? styles.pagedTranscriptContent : styles.transcriptContent}
             // Anchored ONLY while the user is scrolled up. The list is inverted, so a new

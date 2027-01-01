@@ -542,11 +542,11 @@ test('a confirmed local row stays last in chat regardless of an older unresolved
   const recent = { ...sourceRow('recent', 'direct_reply', 'direct_reply', 'Recent saved reply', true, false),
     happened_at: '2026-12-23T00:41:22Z' };
   const base = { kind: 'thread_intent' as const, scopeHash: 'fixture', transportStarted: true };
-  const confirmed = { ...base, id: 'thread-intent-confirmed', createdAt: 1, state: 'saved' as const, dispatchId: 'dispatch',
+  const confirmed = { ...base, id: 'thread-intent-confirmed', createdAt: 2, state: 'saved' as const, dispatchId: 'dispatch',
     intent: { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'confirmed', input: 'Confirmed later send' } };
-  const unresolved = { ...base, id: 'thread-intent-unresolved', createdAt: 2,
+  const unresolved = { ...base, id: 'thread-intent-unresolved', createdAt: 1,
     intent: { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'unresolved', input: 'Older unresolved send' } };
-  render(<ThreadBrowser selectedThreadId="thread-a" threads={[{ ...threads[0], pages: [page([recent])] }]} intents={[confirmed, unresolved]} />);
+  render(<ThreadBrowser selectedThreadId="thread-a" threads={[{ ...threads[0], pages: [page([recent])] }]} intents={[unresolved, confirmed]} />);
   expect(screen.getByTestId('transcript-list').props.data.map((row: {text: string}) => row.text))
     .toEqual(['Confirmed later send', 'Recent saved reply', 'Older unresolved send']);
   expect(rendered('Confirmed later send').timestamp).toBeUndefined();
