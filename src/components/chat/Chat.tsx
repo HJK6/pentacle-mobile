@@ -6654,9 +6654,10 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
  * focused or read out. A direct chat passes its stream and shows its own draft. The draft of a thread
  * is not under a stream, so a thread passes none.
  */
-export function StillComposer({ streamId, chrome }: { streamId?: string; chrome: HostChrome }) {
+export function StillComposer({ streamId, chrome, onHeight }: { streamId?: string; chrome: HostChrome; /** A long draft, a photo or a waiting video makes it higher than an empty field. */ onHeight: (height: number) => void }) {
   const nothing = () => undefined;
   return <View testID="saved-composer" pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+    onLayout={event => { const { height } = event.nativeEvent.layout; if (height > 0) onHeight(height); }}
     style={[styles.composerWrap, { paddingBottom: COMPOSER_CLOSED_BOTTOM_INSET }]}>
     <ComposerBar streamId={streamId} conversationVisible={false} host="" chrome={chrome} disabled dismissToken={0} refocusToken={0}
       onFocus={nothing} onError={nothing} />
