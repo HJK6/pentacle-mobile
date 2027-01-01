@@ -76,6 +76,48 @@ test('the front desk chat is saved from the newest part that a first start reads
   app.turn('background');
   expect(app.saved.home()!.at).toBe(at);
 });
+
+test.each([['the front desk', home], ['an agent', 'hosta:lead']])('the newest part of the chat of %s, complete and empty, removes the saved messages, and a refused one saves nothing', async (_name, streamId) => {
+  await used();
+  await again();
+  await app.accept([homeSession(), agent()]);
+  const kept = () => streamId === home ? app.saved.home() : app.saved.chat(a);
+  if (streamId !== home) app.saved.hold(a, { chat });
+  const held = kept()!;
+  const ask = async (answer: object) => {
+    const reading = app.stream.requestStreamEvents(streamId, 300, { purpose: 'focused-refetch', force: true } as never).catch(() => undefined);
+    await flush();
+    const { request_id, session_generation } = app.socket.frames('request_stream_events').filter(frame => frame.stream_id === streamId).at(-1)!;
+    app.socket.message({ request_id, stream_id: streamId, session_generation, ...answer });
+    await reading;
+  };
+  jest.advanceTimersByTime(60_000);
+  await ask({ type: 'request_stream_events.error', error_code: 'history_unavailable', error: 'history_unavailable' });
+  app.turn('background'); app.turn('active');
+  expect(kept()).toEqual(held);
+  await ask({ type: 'request_stream_events.ok', events: [], complete: true });
+  expect(kept()).toBeUndefined();
+});
+
+test('while a reader keeps newer messages waiting the saved chat is not confirmed', async () => {
+  app = await open([homeSession()], [saidAtHome(1, 'Read long ago')]);
+  app.turn('background'); app.turn('active');
+  const { at } = app.saved.home()!;
+  app.stream.registerFocusedPentacleStream(home);
+  app.stream.holdPentacleChatRows(home);
+  app.socket.close();
+  jest.advanceTimersByTime(1_000);
+  await app.accept([homeSession()]);
+  const reading = app.stream.requestStreamEvents(home, 300, { purpose: 'focused-refetch', force: true } as never).catch(() => undefined);
+  await flush();
+  const { request_id, session_generation } = app.socket.frames('request_stream_events').filter(frame => frame.stream_id === home).at(-1)!;
+  app.socket.message({ type: 'request_stream_events.ok', request_id, stream_id: home, session_generation, complete: true, has_more: true,
+    events: Array.from({ length: 300 }, (_, i) => saidAtHome(1000 + i, 'New ' + i)) });
+  await reading;
+  app.turn('background');
+  expect(app.saved.home()).toEqual({ at, rows: [expect.objectContaining({ text: 'Read long ago' })] });
+});
+
 test('a late row that arrives before the history does not replace the saved messages', async () => {
   await used();
   await again();
@@ -360,7 +402,7 @@ describe('what a row has to be', () => {
   test('no field but the named ones is in the file', async () => {
     await used();
     const file = JSON.parse(onDisk());
-    expect(Object.keys(file).sort()).toEqual(['chats', 'home', 'list', 'protectedHome', 'scope', 'v']);
+    expect(Object.keys(file).sort()).toEqual(['chats', 'home', 'homeName', 'list', 'protectedHome', 'scope', 'v']);
     expect(Object.keys(file.list.rows[0]).sort()).toEqual(['at', 'id', 'title']);
     expect([...new Set([...file.chats, file.home].flatMap(part => part.rows.flatMap(Object.keys)))].sort()).toEqual(['at', 'mine', 'text']);
   });

@@ -30,7 +30,8 @@ ids such as `'assistant'`, the protocol id `home:assistant` and `testID` values 
 
 - `selectAssistantIdentity(state): { streamId, name, hostId, sigilKind }` — `streamId` is
   `ASSISTANT_STREAM_ID` (`'home:assistant'` unless `features.assistantStreamId` is set); `name` is the assistant
-  session's `display_name`, else its `title`, else `'Zephyr'` (blank values skipped); `hostId` is
+  session's `display_name`, else its `title`, else `'Zephyr'` (blank values skipped). Before the session arrives it is the name in the
+  saved copy of the chats, else empty; `hostId` is
   the session's host (`null` before the session arrives); `sigilKind` is `'djinni'`. Draw the icon as
   that host's machine sigil with kind `djinni`: `AssistantIcon` / `assistantAccent(identity)` in
   `src/components/assistant/assistantIdentity.tsx`.

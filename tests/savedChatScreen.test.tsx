@@ -241,6 +241,39 @@ test('a screen reader hears code as written and finds no button or link in a sav
   }
 });
 
+test('without a connection the front desk keeps its name, and says nothing about lanes it does not know', async () => {
+  app.end();
+  app = await open([homeSession({ display_name: 'Lews' })], [saidAtHome(1, 'Hello from Home')]);
+  app.turn('background');
+  app.end();
+  phone.state = 'active';
+  app = await open();
+  await show('assistant');
+  expect(screen.getAllByText('Lews').length).toBeGreaterThan(0);
+  expect(screen.queryAllByText(/LANES/)).toEqual([]);
+  expect(screen.getAllByLabelText('Lews status, open lanes').length).toBeGreaterThan(0);
+  // A copy that is read after the first frame.
+  const { keepAssistantName } = require('../src/services/assistantIdentity');
+  await step(() => keepAssistantName('Nynaeve'));
+  expect(screen.getAllByText('Nynaeve').length).toBeGreaterThan(0);
+  await step(() => keepAssistantName('Lews'));
+  // The name goes with the copy.
+  await act(async () => { app.saved.signOut(); app.stream.setPentacleAuthToken(null); await flush(); });
+  expect(screen.queryAllByText('Lews')).toEqual([]);
+});
+
+test('a first start without a connection and without a copy says that it is reconnecting', async () => {
+  app.end();
+  mockDisk.clear();
+  app = await open();
+  await show('assistant');
+  expect(screen.getByText('LOADING CHAT…')).toBeTruthy();
+  expect(screen.queryByText('Reconnecting…')).toBeNull();
+  await act(async () => { jest.advanceTimersByTime(6_500); await flush(); });
+  expect(screen.getByText('Reconnecting…')).toBeTruthy();
+  expect(screen.queryByText('Returning to chats...')).toBeNull();
+});
+
 test('the live thread takes over in one step', async () => {
   await show('threads');
   await step(() => fireEvent.press(screen.getByText('Record thread')));

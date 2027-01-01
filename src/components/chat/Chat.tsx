@@ -2887,14 +2887,16 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
 
   // FEAT-LOAD-RECONNECTING-HINT: arm the long-load timer whenever the loading
   // state is up; a load that outlives it surfaces the "Reconnecting…" hint.
+  // So does a first start that has no session yet.
+  const loadingShown = detailIsHydrating || !session;
   useEffect(() => {
-    if (!detailIsHydrating || !isFocused) {
+    if (!loadingShown || !isFocused) {
       setLoadingRunningLong(false);
       return;
     }
     const timer = setTimeout(() => setLoadingRunningLong(true), 6000);
     return () => clearTimeout(timer);
-  }, [detailIsHydrating, isFocused, streamId]);
+  }, [loadingShown, isFocused, streamId]);
 
   useEffect(() => {
     setQuestionSubmitting(false);
@@ -3535,13 +3537,17 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   }
 
   if (!session) {
+    // An embedded chat stays where it is and waits.
+    const leaving = !embedded && hasHydrated && !connecting;
     return (
       <View style={[styles.center, styles.container]}>
         <Starfield />
-        {hasHydrated && !connecting ? <ActivityIndicator color={P.accent} /> : <Spinner size={34} color={P.accent} />}
+        {leaving ? <ActivityIndicator color={P.accent} /> : <Spinner size={34} color={P.accent} />}
         <Text {...NON_SELECTABLE_TEXT} style={styles.centerText}>
-          {hasHydrated && !connecting ? 'Returning to chats...' : 'LOADING CHAT…'}
+          {leaving ? 'Returning to chats...' : 'LOADING CHAT…'}
         </Text>
+        {!leaving && loadingRunningLong && !connectionSlice.connected
+          ? <Text {...NON_SELECTABLE_TEXT} style={styles.centerText} testID="transcript-reconnecting-hint">Reconnecting…</Text> : null}
       </View>
     );
   }

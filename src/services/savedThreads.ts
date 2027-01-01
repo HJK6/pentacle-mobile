@@ -4,7 +4,8 @@ import * as SecureStore from 'expo-secure-store';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { decodeMessageSummary, parseMarkdown, parseNotificationAnswerNotice, parsePentacleQuestionAnswerText, peekEventsForStream, selectSessionDetail, splitFencedText,
   type PentacleTranscriptItem } from 'pentacle-chat-core';
-import { ASSISTANT_STREAM_ID } from './assistantIdentity';
+import { ASSISTANT_STREAM_ID, givenAssistantName, keepAssistantName } from './assistantIdentity';
+import { selectChatBehind } from './chatRuns';
 import * as stream from './pentacleStream';
 import { threadChatCache } from './threadChatCache';
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, threadQualifiedLead, type ThreadLead, type ThreadOverview, type ThreadTimeline } from './threadLedger';
@@ -47,7 +48,7 @@ type SavedRow = { readonly id: string; readonly title: string; readonly at?: str
 type SavedList = { readonly at: number; readonly filtered: boolean; readonly rows: readonly SavedRow[] };
 /** Version 1 also kept messages in a form that the chat does not show, so nothing but its list is used. */
 type Saved = { readonly v: 1 | 2 | 3; readonly scope: string; readonly protectedHome?: boolean; readonly list?: SavedList;
-  readonly home?: SavedChat; /** The one opened last comes first. */ readonly chats: readonly SavedChat[] };
+  /** What the front desk is called. */ readonly homeName?: string; readonly home?: SavedChat; /** The one opened last comes first. */ readonly chats: readonly SavedChat[] };
 
 /**
  * A deletion that is still to do: of the whole file, or of these threads and agents' chats. Before it is done nothing
@@ -144,7 +145,7 @@ function decode(text: string): Saved | null {
   try { value = JSON.parse(text); } catch { return null; }
   if (!record(value) || (value.v !== 1 && value.v !== 2 && value.v !== 3) || !words(value.scope, 128)
     || (value.protectedHome !== undefined && typeof value.protectedHome !== 'boolean')
-    || (value.home !== undefined && !savedChat(value.home, false))
+    || !optional(value.homeName, SAVED_LINE) || (value.home !== undefined && !savedChat(value.home, false))
     || !Array.isArray(value.chats) || value.chats.length > SAVED_THREADS || !value.chats.every(chat => savedChat(chat, true))) return null;
   const { list } = value;
   if (list !== undefined && !(record(list) && moment(list.at) && typeof list.filtered === 'boolean' && Array.isArray(list.rows)
@@ -221,7 +222,7 @@ const bindingOf = (chat?: ThreadLead | null) => chat ? [chat.stream_id, chat.gen
 const homeSession = (state: StreamState) => state.sessions.find(session => session.stream_id === ASSISTANT_STREAM_ID);
 const sameBinding = (left?: readonly [string, string], right?: readonly [string, string]) => left?.[0] === right?.[0] && left?.[1] === right?.[1];
 /** What is left of a copy without these threads and agents' chats. */
-const permitted = (of: Saved, refused: readonly string[]): Saved => ({ ...of, home: refused.includes(ASSISTANT_STREAM_ID) ? undefined : of.home,
+const permitted = (of: Saved, refused: readonly string[]): Saved => ({ ...of, ...(refused.includes(ASSISTANT_STREAM_ID) && { home: undefined, homeName: undefined }),
   chats: of.chats.filter(chat => !refused.includes(chat.thread!) && !refused.includes(chat.chat?.[0] ?? '')),
   list: of.list && { ...of.list, rows: of.list.rows.filter(row => !refused.includes(row.id)) } });
 const closedRow = (row: ThreadOverview) => !!row.merged_into || row.state === 'finished' || row.state === 'unregistered';
@@ -255,6 +256,7 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
   const show = (next: Saved | undefined) => {
     if (next === saved) return;
     saved = next;
+    keepAssistantName(next?.homeName ?? '');
     listeners.forEach(listener => listener());
   };
   const inTime = (at: number) => at <= now() + CLOCK_SLACK && now() - at < SAVED_FOR;
@@ -442,10 +444,11 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
   /**
    * Whether the service has given the history of this chat on this connection, for its screen or as the newest part that
    * the open chat reads on each connection. Before that a few late rows can be there alone.
+   * While newer rows wait for a reader to finish, what is held is not the end of the chat.
    */
   const complete = (state: StreamState, streamId: string) => {
     const newest = state.eventBucketsByStream?.[streamId]?.coverageByWindow?.['current-tail'];
-    return deniedOn.get(streamId) !== transport?.socketGeneration && (stream.selectStreamEventsLoadState(state, streamId).currentGenerationComplete
+    return deniedOn.get(streamId) !== transport?.socketGeneration && selectChatBehind(state)?.streamId !== streamId && (stream.selectStreamEventsLoadState(state, streamId).currentGenerationComplete
       || newest?.complete === true && newest.generation === transport?.socketGeneration);
   };
   const given = (state: StreamState, [streamId, generation]: readonly [string, string]) => complete(state, streamId)
@@ -493,7 +496,8 @@ export function createSavedThreads(io: SavedThreadsIO, { list, chats, now = Date
     // In the order they were opened, the last one first. Those of an earlier run follow in theirs.
     const opened = [...sources.keys()].reverse().filter(thread => held.has(thread));
     const chats = [...new Set([...opened, ...held.keys()])].slice(0, SAVED_THREADS).map(thread => held.get(thread)!);
-    show({ ...before, home, chats });
+    const name = givenAssistantName(state);
+    show({ ...before, ...(name && { homeName: plain(name, SAVED_LINE) }), home, chats });
     commit();
   }
   /** At most one write in half a minute while something changes. */
