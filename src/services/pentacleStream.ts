@@ -4260,7 +4260,14 @@ function refetchFocusedStreamTail(afterInventory = false): Promise<PentacleEvent
     return focusedTailAfterInventory.promise;
   }
   const generation = currentSocketGeneration;
-  const work = requestStreamEvents(streamId, FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' });
+  // The front desk's rows wait for the end of their answer, which proves their labels. So a chat without rows first
+  // reads its newest messages in an answer of their own, and the whole window after it.
+  const empty = streamId === getAssistantStreamId() && !holdsConfirmedRow(peekEventsForStream(state, streamId));
+  const work = requestStreamEvents(streamId, empty ? INITIAL_CHAT_FETCH_LIMIT : FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' });
+  if (empty) work.then(() => {
+    if (generation === currentSocketGeneration && streamId === focusedStreamId && canRequestOlderStreamEventsPage(streamId))
+      void requestStreamEvents(streamId, FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' }).catch(() => undefined);
+  }, () => undefined);
   // Settled without an accepted labelled answer for the present identity (failed, incomplete, unlabelled, or
   // answered for one since retired): the newest window is proven by a colour read after all.
   const unproven = () => {

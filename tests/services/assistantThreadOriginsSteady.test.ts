@@ -536,7 +536,9 @@ test('a first snapshot without an inventory still sends the held reconnect tail'
   socket.message({type:'snapshot', events:[]});
   await jest.advanceTimersByTimeAsync(0);
   expect(reads()).toHaveLength(1);
-  expect(latest()).toMatchObject({limit:300});
+  // This snapshot lists no session, which takes the rows out. An empty chat reads its newest messages first.
+  expect(loaded()).toHaveLength(0);
+  expect(latest()).toMatchObject({limit:25});
 });
 
 test('a newest read sent before the inventory gets one colour read for its rows', async () => {
@@ -1150,6 +1152,8 @@ test('a complete labelled tail with nothing cached proves the newest window with
   await jest.advanceTimersByTimeAsync(5000);
   welcome();
   await jest.advanceTimersByTimeAsync(0);
+  reply(latest(), Array.from({length:25}, (_, i) => user(276 + i)));
+  await jest.advanceTimersByTimeAsync(0);
   const tail = latest();
   expect(tail).toMatchObject({include_thread_origins:true, limit:300});
   expect(tail.before_daemon_seq).toBeUndefined();
@@ -1158,6 +1162,43 @@ test('a complete labelled tail with nothing cached proves the newest window with
   expect(colourReads()).toHaveLength(0);
   expect(labels()).toHaveLength(300);
   expect(labels().every(label => JSON.stringify(label) === JSON.stringify(forThread(a)))).toBe(true);
+});
+
+test('a chat without rows shows its newest messages before the whole window is read', async () => {
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(reads().map(read => read.limit)).toEqual([25]);
+  // The opening chat asks for its newest messages, too. One read serves both.
+  const mount = stream.requestStreamEvents(primary, 25, {purpose:'mount-fetch'});
+  reply(latest(), [...Array.from({length:24}, (_, i) => user(276 + i)), publication(300)]);
+  expect(await mount).toHaveLength(25);
+  expect(reads().map(read => read.limit)).toEqual([25, 300]);
+  // Nothing of the long answer has come yet.
+  expect(loaded()).toHaveLength(25);
+  expect(loaded().at(-1)?.threadOrigin).toEqual(named());
+  reply(latest(), [...Array.from({length:299}, (_, i) => user(1 + i)), publication(300)]);
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(loaded()).toHaveLength(300);
+  expect(reads()).toHaveLength(2);
+});
+
+test('a chat that fits into the first answer is read once, and a chat with rows at once as a whole', async () => {
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await jest.advanceTimersByTimeAsync(0);
+  reply(latest(), [user(9), user(10)], {has_more:false});
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(reads().map(read => read.limit)).toEqual([25]);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(reads().map(read => read.limit)).toEqual([300]);
 });
 
 test('a filing between named chunks rechecks before the first publication paint', async () => {
