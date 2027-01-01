@@ -5,6 +5,7 @@ import { ONE_VIDEO, VIDEO_FORMAT } from '../../services/operatorVideoUpload';
 import { hasChatVideo, sameChatVideo } from 'pentacle-chat-core';
 import { openExistingThread } from '../../services/threadNavigation';
 import { OriginContext, ThreadOriginRow, type Quote } from './ThreadOriginRow';
+import { createRowPlaces } from './rowPlaces';
 import { SummarizedMessage, SummaryPoints, SummaryScrollContext, useHeldTop, useSummaryScroll } from './MessageSummary';
 import { RecordRow } from '../threads/ThreadStatusViews';
 import { ThreadFilingCards, filingRows, type FilingTarget, type RowFilings } from '../threads/ThreadFilingCards';
@@ -6083,21 +6084,22 @@ function ChatViewport({
   positionRef.current = history.linkReturn;
   // FlatList measures its cell wrapper in content coordinates. Forward the
   // same layout and focus events, retaining only mounted thread positions.
-  // It guesses the room of rows it does not draw from these measurements. So the
-  // gap above a row belongs to its cell. As a gap of the container it is not
-  // measured, an arrival then shortens the whole chat by the gaps of all undrawn
-  // rows, and a reader of old messages loses the place.
+  // The gap above a row belongs to its cell, so that the height of a row is all
+  // the room it takes, also while the list does not draw it.
   const cells = history.linkReturn.cells;
+  const places = useMemo(() => createRowPlaces(() => !isAtBottomRef.current), [isAtBottomRef]);
   const readingCell = useMemo<ChatListProps['CellRendererComponent']>(() => {
     type Cell = React.ComponentProps<NonNullable<ChatListProps['CellRendererComponent']>>;
     return function ReadingCell({ cellKey, index, item, onLayout, style, ...view }: Cell) {
       useLayoutEffect(() => () => { cells?.delete(cellKey); }, [cellKey]);
       return <View {...view} style={[style, styles.transcriptCell]} onLayout={event => {
         cells?.set(cellKey, event.nativeEvent.layout.y);
+        places.measured(cellKey, index, event.nativeEvent.layout);
         onLayout?.(event);
       }} />;
     };
-  }, [cells]);
+  }, [cells, places]);
+  useLayoutEffect(() => places.serve(transcriptRef.current));
   const reportVisible = useRef((info: {viewableItems: ViewToken[]}) => {
     const row = info.viewableItems.find(token => token.isViewable && token.item && !token.item.linkedHome);
     positionRef.current.partial = row ? {id: row.item.id, index: row.index} : null;
@@ -6116,6 +6118,12 @@ function ChatViewport({
   const settleReturn = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const measuredOffset = useRef(0);
   const { scroll: summaryScroll, spacer: summarySpacer } = useSummaryScroll(transcriptRef, measuredOffset, isAtBottomRef, NEAR_BOTTOM_OFFSET, setAtBottom);
+  const newestRow = transcriptData[0]?.id, arrivedRow = useRef(newestRow);
+  useLayoutEffect(() => {
+    if (arrivedRow.current === newestRow) return;
+    arrivedRow.current = newestRow;
+    if (!isAtBottomRef.current) summaryScroll.arrives();
+  }, [newestRow, summaryScroll, isAtBottomRef]);
   const stripShown = !inspecting && !isAtBottom;
   useEffect(() => { if (!stripShown) summaryScroll.cover(0); }, [stripShown, summaryScroll]);
   const { revealCard, cancelCard, beforeCard } = scroll;
@@ -6236,6 +6244,9 @@ function ChatViewport({
             inverted
             keyboardShouldPersistTaps="always"
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+            // React Native lets the list take a touch from a button on any scroll event, also on the move that
+            // an arrival makes. The tap is then lost. Only a drag may take it.
+            disableScrollViewPanResponder={!isDragging}
             ListHeaderComponentStyle={styles.transcriptEnd}
             contentContainerStyle={paged ? styles.pagedTranscriptContent : styles.transcriptContent}
             // Anchored ONLY while the user is scrolled up. The list is inverted, so a new

@@ -9,6 +9,9 @@ const ICON = 34;
 // The held icon sits this far above the lower edge of the visible transcript.
 const ICON_LIFT = 6;
 const HOLD_MS = 600;
+// A tap waits for the move that an arrival makes. A busy phone reports it up to 300 ms after the row is there.
+// An added row always makes one, so this is only the end if the report never comes.
+const ARRIVAL_MS = 600;
 // The Web client's expand and collapse control icons.
 const EXPAND = 'M4 9V4h5m6 0h5v5M20 15v5h-5M9 20H4v-5';
 const COLLAPSE = 'M9 4v5H4m11-5v5h5M9 20v-5H4m11 5v-5h5';
@@ -18,6 +21,8 @@ export type SummaryScroll = {
   /** Stop following the newest message while a bubble changes height. */
   pause: () => void;
   currentHold?: () => number;
+  /** Calls back once no arrival is between its layout and its move. Until then a place measured on screen is wrong by the arrival. */
+  atRest?: (ready: () => void) => void;
   onResize?: (listener: () => void) => () => void;
   /** Move the transcript so that a bubble's top stays where it was. */
   shift: (dy: number) => void;
@@ -47,11 +52,21 @@ export function useSummaryScroll(list: RefObject<List | null>, offset: MutableRe
     let onResize: (() => void) | undefined;
     let wasFollowing = following.current;
     let covered = 0;
+    let arriving: ReturnType<typeof setTimeout> | undefined;
+    const waiting: (() => void)[] = [];
+    const arrived = () => {
+      clearTimeout(arriving);
+      arriving = undefined;
+      waiting.splice(0).forEach(ready => ready());
+    };
     const cancel = () => { generation++; onResize = undefined; size.current.target = null; };
     const go = (next: number) => list.current?.scrollToOffset({ offset: next, animated: false });
     return {
       cancel,
       currentHold: () => generation,
+      /** A row is added below a reader. The next scroll event has the list's new offset. */
+      arrives: () => { clearTimeout(arriving); arriving = setTimeout(arrived, ARRIVAL_MS); },
+      atRest: (ready: () => void) => { if (arriving === undefined) ready(); else waiting.push(ready); },
       onResize: (listener: () => void) => {
         onResize = listener;
         return () => { if (onResize === listener) onResize = undefined; };
@@ -86,6 +101,7 @@ export function useSummaryScroll(list: RefObject<List | null>, offset: MutableRe
       },
       onScroll: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       emit: () => {
+        arrived();
         listeners.forEach(listener => listener());
         // Native anchoring can report an arrival's offset after the row layout.
         // Recheck the held top with that offset, unless we still need more room.
@@ -127,7 +143,7 @@ export function useHeldTop(settled?: () => void) {
     generation.current = scroll.currentHold?.();
     const id = ++request.current;
     heldTop.current = null;
-    target.measureInWindow((_x, y) => {
+    const measure = () => target.measureInWindow((_x, y) => {
       if (target !== row.current || id !== request.current || generation.current !== scroll.currentHold?.()) return;
       heldTop.current = y;
       // Native text can settle its size over several layouts.
@@ -140,6 +156,7 @@ export function useHeldTop(settled?: () => void) {
       }, HOLD_MS);
       change();
     });
+    if (scroll.atRest) scroll.atRest(measure); else measure();
   };
   const settle = () => {
     const before = heldTop.current;

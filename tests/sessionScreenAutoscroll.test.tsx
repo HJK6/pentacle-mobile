@@ -329,6 +329,13 @@ test('the gap between two rows belongs to the row that the list measures', async
   expect(StyleSheet.flatten(lastFlatListProps.contentContainerStyle).gap).toBe(0);
 });
 
+test('only a drag takes a touch from a button, not the move that an arrival makes', async () => {
+  await mountAtBottom([event(1, 'row 1', 'USER'), event(2, 'row 2', 'ASSIST')]);
+  expect(lastFlatListProps.disableScrollViewPanResponder).toBe(true);
+  await act(async () => { lastFlatListProps.onScrollBeginDrag({ nativeEvent: { contentOffset: { y: 0 } } }); });
+  expect(lastFlatListProps.disableScrollViewPanResponder).toBe(false);
+});
+
 test('older pages keep their reading anchor and only expose a reachable paging button', async () => {
   await mountAtBottom(Array.from({ length: 80 }, (_, i) => event(i + 1, `row ${i + 1}`, i % 2 ? 'USER' : 'ASSIST')));
   const page = () => screen.queryByLabelText(/^Load (?:[0-9]+ )?earlier messages$/);

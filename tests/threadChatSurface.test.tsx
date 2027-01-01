@@ -82,6 +82,18 @@ test('Threads uses the chat transcript list, content spacing and keyboard intera
   expect(list.props.keyboardDismissMode).toBe(Platform.OS === 'ios' ? 'interactive' : 'on-drag');
 });
 
+test('the chat asks its own memory of the rows where they stand', async () => {
+  await open();
+  const { _listMetrics: metrics, props } = screen.UNSAFE_getByType(FlatList).instance._listRef;
+  const cells = screen.UNSAFE_getByType(FlatList).props.CellRendererComponent as React.ComponentType<Record<string, unknown>>;
+  const row = screen.UNSAFE_getAllByType(cells).find(cell => cell.props.index === 0)!;
+  act(() => { row.findByType(View).props.onLayout({ nativeEvent: { layout: { x: 0, y: 30, width: 300, height: 77 } } }); });
+  expect(metrics.getCellMetricsApprox(0, props)).toMatchObject({ index: 0, offset: 30, length: 77 });
+  // A place by number would be lost here, the place of the row is not.
+  const data = [{ id: 'new' }, ...props.data];
+  expect(metrics.getCellMetricsApprox(1, { ...props, data })).toMatchObject({ index: 1, length: 77, offset: 30 + metrics.getAverageCellLength() });
+});
+
 test('a swipe past the newest reply returns to the edge only after scrolling stops', async () => {
   jest.useFakeTimers();
   await open();
