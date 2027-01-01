@@ -1,4 +1,5 @@
 import React from 'react';
+import { StyleSheet } from 'react-native';
 import DashboardScreen from '../../../app/pentacle/dashboard/[dashboardId]';
 import {
   commentCountText, commentTotal, designCommentFailure, designGroups, designStatusLine, panelHeight, readDesignReviewReply, tapPoint, type DesignReviewRef,
@@ -947,6 +948,23 @@ describe('phone review findings', () => {
     expect(field().props.value).toBe('Reply that fails');
     expect(screen.getByTestId('design-comment-gone')).toHaveTextContent('Comments did not load.');
     expect(mockPreventRemove.prevent).toBe(true);
+  });
+  it('leaves every button where VoiceOver finds it and the picture in the middle of its own area', async () => {
+    await openDesign();
+    await comment();
+    await press('design-comment-head-pin-1');
+    // iOS reads a button, or any element that is one for VoiceOver, without what lies inside it.
+    const hidden = (id: string) => {
+      for (let node = screen.getByTestId(id).parent; node; node = node.parent) if (typeof node.type === 'string' && node.props.accessible) return node.props.testID ?? node.type;
+      return null;
+    };
+    for (const id of ['design-comment-pin-pin-1', `design-comment-edit-${PIN1A}`, `design-comment-delete-${PIN1A}`]) expect([id, hidden(id)]).toEqual([id, null]);
+    // iOS keeps the middle of the first, taller area when the panel takes its part, so the layout itself centres.
+    const zoom = screen.getByTestId('design-comment-zoom');
+    expect(zoom.props.centerContent).toBeFalsy();
+    expect(StyleSheet.flatten(zoom.props.contentContainerStyle)).toMatchObject({ flexGrow: 1, justifyContent: 'center' });
+    await act(async () => { fireEvent(screen.getByTestId('design-comment-image-image'), 'error'); await flush(); });
+    expect(hidden('design-comment-picture-retry')).toBeNull();
   });
   it('(6) no pin goes on a picture that is loading or failed; Try again recovers it', async () => {
     await openDesign();

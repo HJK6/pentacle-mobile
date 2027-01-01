@@ -4,7 +4,7 @@ spec_pentacle__design_review_anchored_comments_2026_12, Validation: Simulator. A
 connects to an explicit loopback daemon built from the service candidate, with its Web host serving the
 Design embed and the review's revision manifest (the answer bar, and with it Comment, appears only after the
 pinned page loads). The daemon is seeded with one open two-screen design review with recorded PNG blobs,
-made-up designs only. The phone opens the review from its card, switches to Comment, places a pin, adds two
+made-up designs only. The phone opens the review from its tile, switches to Comment, places a pin, adds two
 comments, views all, deletes one, sees a comment a second operator client adds, and sends feedback; the
 asking seat then reads the comments back with `agent-orch asset comments`.
 
@@ -137,20 +137,18 @@ def run(config, stream, cap=None):
                 raise RuntimeError("native action failed")
 
         def count():
-            found = [row for row in elements(config) if "design-comment-count" in (row.get("AXIdentifier"), row.get("AXUniqueId"))]
-            return str(found[0].get("AXLabel") or found[0].get("AXValue") or "") if found else ""
+            # iOS passes on no id of a plain line of text: the number stands right after the panel's title.
+            labels = [str(row.get("AXLabel") or "") for row in elements(config)]
+            return labels[labels.index("Comments") + 1] if "Comments" in labels[:-1] else ""
 
         def save(text):
             tap("design-comment-field")
             ui("text", text)
             tap("design-comment-save")
 
-        # Open the seeded review from its card, then Design, then Comment.
+        # The seeded review's tile opens Design, then Comment.
         tap("dashboards-tab-button")
         tap("dashboards-review-tile-0")
-        if not frames(["questions-review-picture"], 20):
-            raise RuntimeError("review card did not open")
-        tap("questions-review-picture")
         checks["comment_offered"] = bool(frames(["design-mode-comment"], 40))
         if not checks["comment_offered"]:
             raise RuntimeError("Comment was not offered for the seeded review")
@@ -159,10 +157,16 @@ def run(config, stream, cap=None):
         if not found:
             raise RuntimeError("Comment layer did not mount")
 
-        # Pins go only on the decoded picture.
-        if not frames(["design-comment-image-image"], 20):
-            raise RuntimeError("recorded picture did not draw")
-        picture = found["design-comment-picture"]
+        # Pins go only on the decoded picture: its button is off until then.
+        deadline = time.monotonic() + 20
+        while not any(row.get("AXUniqueId") == "design-comment-picture" and row.get("enabled") for row in elements(config)):
+            if time.monotonic() > deadline:
+                raise RuntimeError("recorded picture did not draw")
+            time.sleep(0.5)
+        # Nothing covers it: the whole picture stands above the panel.
+        found = frames(["design-comment-picture", "design-comment-whole"], 5)
+        picture, panel = found["design-comment-picture"], found["design-comment-whole"]
+        checks["picture_whole"] = picture["y"] + picture["height"] <= panel["y"]
         # A drag over the picture pans and places nothing.
         ui("swipe", str(int(picture["x"] + picture["width"] * 0.3)), str(int(picture["y"] + picture["height"] * 0.5)),
            str(int(picture["x"] + picture["width"] * 0.7)), str(int(picture["y"] + picture["height"] * 0.5)), "--duration", "0.4")

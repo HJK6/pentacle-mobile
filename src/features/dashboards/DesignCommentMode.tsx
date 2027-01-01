@@ -105,19 +105,22 @@ export function DesignCommentLayer({ comments: c }: { comments: DesignComments }
       </View>
       {/* Pinch to zoom and pan; a pan or pinch takes the touch from the picture, so it places nothing. */}
       <ScrollView key={screen.view_id} testID="design-comment-zoom" style={styles.fill} contentContainerStyle={styles.stage}
-        maximumZoomScale={4} minimumZoomScale={1} bouncesZoom centerContent scrollEventThrottle={32}
+        maximumZoomScale={4} minimumZoomScale={1} bouncesZoom scrollEventThrottle={32}
         onLayout={(event: LayoutChangeEvent) => setWidth(event.nativeEvent.layout.width)}
         onScroll={({ nativeEvent }) => { const next = nativeEvent.zoomScale ?? 1; if (Math.abs(next - zoom) > 0.01) setZoomed({ view: screen.view_id, scale: next }); }}>
         {pictureWidth > 0 ? (
-          <Pressable testID="design-comment-picture" accessibilityRole="button" accessibilityLabel={`${screen.title}. Tap to place a pin`}
-            accessibilityState={{ disabled: !c.writable || picture !== 'shown' }}
-            // locationX and locationY are in the picture's own coordinates, whatever the zoom and pan.
-            onPress={({ nativeEvent }) => { const point = tapPoint(nativeEvent.locationX, nativeEvent.locationY, pictureWidth, pictureHeight); if (point) c.place(point); }}
-            style={[styles.picture, { width: pictureWidth, height: pictureHeight }]}>
-            <View pointerEvents="none" style={styles.fill}>
-              <QuestionPicture key={attempt} blob={screen.blob!} alt={screen.title} title={screen.title} aspect={screen.w / screen.h} style={styles.pictureImage}
-                testID="design-comment-image" onState={state => c.setPicture(screen.view_id, state)} />
-            </View>
+          // The pins and Try again stand beside the picture's button: iOS hides whatever lies inside a button from VoiceOver.
+          <View>
+            <Pressable testID="design-comment-picture" accessibilityRole="button" accessibilityLabel={`${screen.title}. Tap to place a pin`}
+              accessibilityState={{ disabled: !c.writable || picture !== 'shown' }}
+              // locationX and locationY are in the picture's own coordinates, whatever the zoom and pan.
+              onPress={({ nativeEvent }) => { const point = tapPoint(nativeEvent.locationX, nativeEvent.locationY, pictureWidth, pictureHeight); if (point) c.place(point); }}
+              style={[styles.picture, { width: pictureWidth, height: pictureHeight }]}>
+              <View pointerEvents="none" style={styles.fill}>
+                <QuestionPicture key={attempt} blob={screen.blob!} alt={screen.title} title={screen.title} aspect={screen.w / screen.h} style={styles.pictureImage}
+                  testID="design-comment-image" onState={state => c.setPicture(screen.view_id, state)} />
+              </View>
+            </Pressable>
             {picture === 'failed' ? (
               <Pressable testID="design-comment-picture-retry" accessibilityRole="button" style={styles.retry}
                 onPress={() => { if (screen.blob) forgetQuestionPicture(screen.blob.sha); c.setPicture(screen.view_id, 'pending'); setAttempt(n => n + 1); }}>
@@ -134,7 +137,7 @@ export function DesignCommentLayer({ comments: c }: { comments: DesignComments }
                 <Text style={[styles.pinText, pin.selected && styles.pinTextOn]}>{pin.number ?? ''}</Text>
               </Pressable>
             )) : null}
-          </Pressable>
+          </View>
         ) : null}
       </ScrollView>
       <DesignCommentPanel comments={c} size={size} height={panelHeight(size, window.height, area)} />
@@ -229,7 +232,8 @@ function DesignCommentPanel({ comments: c, size, height }: { comments: DesignCom
                 <Text numberOfLines={1} style={styles.where}>{group.kind === 'whole' ? '' : group.anchored ? group.title : `Unanchored · ${group.title}`}</Text>
               </Pressable>
               {group.comments.map(comment => (
-                <Pressable key={comment.comment_id} testID={`design-comment-note-${comment.comment_id}`} onPress={() => { if (!selected) c.select(group); }} style={styles.note}>
+                // Not one element for VoiceOver, so that Edit and Delete inside it can be reached.
+                <Pressable key={comment.comment_id} testID={`design-comment-note-${comment.comment_id}`} accessible={false} onPress={() => { if (!selected) c.select(group); }} style={styles.note}>
                   <Text style={styles.noteText}>{comment.body}</Text>
                   {selected ? (
                     <View style={styles.actions}>
@@ -269,7 +273,7 @@ const styles = themedStyles(() => ({
   screenName: { flex: 1, color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 13 },
   arrow: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   index: { color: Tokens.palette.dim, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 12 },
-  stage: { alignItems: 'center', paddingHorizontal: 16, paddingBottom: 18 },
+  stage: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, paddingBottom: 18 },
   picture: { borderRadius: 12, overflow: 'visible', backgroundColor: Tokens.palette.panel },
   pictureImage: { borderRadius: 12 },
   pin: { position: 'absolute', width: PIN, height: PIN, borderRadius: PIN / 2, borderWidth: 1.5, borderColor: Tokens.palette.green,
