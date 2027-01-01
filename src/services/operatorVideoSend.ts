@@ -78,6 +78,15 @@ export async function videoOffer(where:VideoDestination): Promise<VideoOffer | u
     return {...session,target,maxBytes:limits.max_bytes};
 }
 
+/** A recording takes minutes, and the connection may be renewed or lost meanwhile. The same account and recipient still
+ * take it. Without a connection the first offer stays, and its row offers Retry. */
+export async function recordingOffer(offer:VideoOffer, where?:VideoDestination): Promise<VideoOffer | undefined> {
+  if (!where || !matchesVideoDestination(offer, where)) return;
+  if (!stream.operatorVideoSession() || await videoSelectionCurrent(offer, where)) return offer;
+  const next = await videoOffer(where).catch(() => undefined);
+  return next?.scope === offer.scope && JSON.stringify(next.target) === JSON.stringify(offer.target) ? next : undefined;
+}
+
 async function recheck(scopeHash:string, target:VideoTarget, bytes?:number) {
   const session = stream.operatorVideoSession();
   if (!session || session.scope !== scopeHash) throw videoError(stream.voiceTransportSnapshot().authNeeded || session ? denied : disabled);

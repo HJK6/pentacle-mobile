@@ -270,6 +270,34 @@ test.each(['agent', 'home', 'thread'])('picker requires a current receiver for %
 });
 
 
+test.each([agent.stream_id,origin.stream_id])('a recording for %s keeps its recipient through a renewed connection',async id=>{
+  const j=await connect(sessions), where={streamId:id};
+  try {
+    const {worker,control,frames}=setup(j);
+    const offer=(await worker.videoOffer(where))!;
+    expect(await worker.recordingOffer(offer,where)).toBe(offer);
+    snapshot(j,{});
+    // Without a connection the recording is kept. Its row offers Retry.
+    expect(await worker.recordingOffer(offer,where)).toBe(offer);
+    snapshot(j);
+    expect(await worker.videoSelectionCurrent(offer,where)).toBe(false);
+    const renewed=await worker.recordingOffer(offer,where);
+    expect(renewed).toEqual({...offer,epoch:expect.any(Number)});
+    expect(renewed!.epoch).not.toBe(offer.epoch);
+    expect(await worker.videoSelectionCurrent(renewed!,where)).toBe(true);
+    expect(await worker.recordingOffer(offer,{streamId:'elsewhere'})).toBeUndefined();
+    expect(await worker.recordingOffer({...offer,scope:'another account'},where)).toBeUndefined();
+    control.ready=false;
+    expect(await worker.recordingOffer(offer,where)).toBeUndefined();
+    control.ready=true;
+    if (id===agent.stream_id) {
+      snapshot(j,active,[origin,{...agent,session_generation:'two'}]);
+      expect(await worker.recordingOffer(offer,where)).toBeUndefined();
+    }
+    expect(frames('chat_video.begin')).toHaveLength(0);
+  } finally {j.cleanup();}
+});
+
 test.each([agent.stream_id,origin.stream_id])('local copy failure in %s leaves the draft and picker in charge',async id=>{
   const j=await connect(sessions);
   try {

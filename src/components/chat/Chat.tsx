@@ -1,6 +1,6 @@
 import { outboxStore } from '../../services/outboxStore';
 import { VideoSendRows, videoDetails } from '../VideoSendRows';
-import { matchesVideoDestination, sendVideo, videoOffer, videoSelectionCurrent, type VideoDestination } from '../../services/operatorVideoSend';
+import { matchesVideoDestination, recordingOffer, sendVideo, videoOffer, videoSelectionCurrent, type VideoDestination } from '../../services/operatorVideoSend';
 import { ONE_VIDEO, VIDEO_FORMAT } from '../../services/operatorVideoUpload';
 import { hasChatVideo, sameChatVideo } from 'pentacle-chat-core';
 import { openExistingThread } from '../../services/threadNavigation';
@@ -6810,10 +6810,10 @@ export function ComposerBar({
         const asset = picked.find(item => item?.video);
         if (asset?.video) {
           if (!offer || picked.length !== 1 || staging[2]().length) return;
-          if (!await videoSelectionCurrent(asset.video.offer,videoDestination)
-              || scope !== stagingGeneration() || epoch !== mediaEpoch.current)
-            return;
-          setStagedAttachments([asset]);
+          const now = source === 'camera' ? await recordingOffer(asset.video.offer,videoDestination)
+            : await videoSelectionCurrent(asset.video.offer,videoDestination) ? asset.video.offer : undefined;
+          if (!now || scope !== stagingGeneration() || epoch !== mediaEpoch.current) return;
+          setStagedAttachments([now === asset.video.offer ? asset : {...asset, video:{...asset.video, offer:now}}]);
           setMoreExpanded(false);
           return;
         }

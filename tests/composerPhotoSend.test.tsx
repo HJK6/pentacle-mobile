@@ -1078,12 +1078,15 @@ test.each(['cancel','fail','read'])('library export shows progress and keeps the
   } finally { available.mockRestore(); alert.mockRestore(); }
 });
 
-test('a recorded video stages under the offer read before the camera opened', async () => {
+test('a recorded video goes out under the offer that holds when the camera closes', async () => {
   const worker=require('../src/services/operatorVideoSend');
-  const offer={maxBytes:200000000};
+  const offer={scope:'account',socket:1,epoch:1,maxBytes:200000000,
+    target:{kind:'agent' as const,id:'hostc:codex:one',host:'hostc',session:'one',generation:'one'}};
   const video={offer,uri:'file:///shot.mov',file:{name:'shot.mov',durationMs:23000,bytes:40000000}};
   const available=jest.spyOn(worker,'videoOffer').mockResolvedValue(offer);
-  const current=jest.spyOn(worker,'videoSelectionCurrent').mockResolvedValue(true);
+  const renewed={...offer,socket:2};
+  const current=jest.spyOn(worker,'recordingOffer').mockResolvedValue(renewed);
+  const send=jest.spyOn(worker,'sendVideo').mockResolvedValue(undefined);
   const shoot = async () => {
     act(() => { fireEvent.press(screen.getByTestId('composer-plus-button')); });
     await act(async () => { fireEvent.press(screen.getByTestId('composer-camera-button')); });
@@ -1097,5 +1100,7 @@ test('a recorded video stages under the offer read before the camera opened', as
     expect(current).toHaveBeenCalledWith(offer,expect.anything());
     expect(screen.getByText('0:23 · 40 MB')).toBeTruthy();
     expect(imageCapture.compressForUpload).not.toHaveBeenCalled();
-  } finally { current.mockRestore(); available.mockRestore(); }
+    await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
+    expect(send).toHaveBeenCalledWith({...video,offer:renewed},expect.any(String),expect.any(Function),undefined);
+  } finally { send.mockRestore(); current.mockRestore(); available.mockRestore(); }
 });
