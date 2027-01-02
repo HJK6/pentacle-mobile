@@ -3,6 +3,7 @@ import { StyleSheet } from 'react-native';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react-native';
 import QuestionDeckCard from '../src/components/questions/QuestionDeckCard';
 import { StillQuestionCard } from '../src/components/questions/QuestionCardStill';
+import { StillQuestion } from '../src/components/questions/StillQuestion';
 import { savedQuestionCard } from '../src/components/questions/savedQuestionCard';
 import { selectQuestionDeck } from '../src/components/questions/questionSelectors';
 import { questionCardStore } from '../src/components/questions/questionCardStore';
@@ -14,6 +15,7 @@ import secrets from './fixtures/secret_card_v1.json';
 import planFixture from './fixtures/plan_fixtures_v1.json';
 
 let mockState: any;
+let mockActions: any = {};
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
 jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
@@ -23,7 +25,7 @@ jest.mock('../src/services/voicePresentation', () => ({ useVoiceSurface: jest.fn
 jest.mock('../src/components/voice/HeaderVoiceMic', () => ({ __esModule: true, default: () => null }));
 jest.mock('../src/services/pentacleStream', () => ({
   ...jest.requireActual('../src/services/pentacleStream'),
-  usePentacleStreamActions: () => ({}),
+  usePentacleStreamActions: () => mockActions,
   usePentacleStreamSelector: (selector: (state: any) => unknown) => selector(mockState),
   usePentacleStreamSelectorWhen: (_enabled: boolean, selector: (state: any) => unknown) => selector(mockState),
 }));
@@ -43,6 +45,7 @@ beforeEach(() => {
   (globalThis as any).__PENTACLE_EXPO_CONFIG__ = HOSTS_CONFIG;
   questionCardStore.reset();
   inLane = false;
+  mockActions = {};
 });
 afterEach(() => { cleanup(); delete (globalThis as any).__PENTACLE_EXPO_CONFIG__; });
 
@@ -81,7 +84,7 @@ const liveCard = (...notifications: unknown[]) => {
   return tree;
 };
 const stillCard = (...notifications: unknown[]) => {
-  const view = render(<StillQuestionCard card={saved(...notifications)} />);
+  const view = render(<StillQuestion card={saved(...notifications)} />);
   const tree = view.toJSON();
   view.unmount();
   return tree;
@@ -140,7 +143,10 @@ test.each([
   ['secret', () => notificationFor((secrets.cards as any[]).find(card => card.id === 'secret'))],
   ['secret this build cannot read', () => notificationFor({ ...fixtureCard('input'), title: 'Key of the shop', body: 'MARKER' }, { card: { ...fixtureCard('input').card, subkind: 'secret' } })],
   ['plan', () => delivery(planFixture.first)],
-  ['typed', () => notificationFor({ ...fixtureCard('routine'), body: 'MARKER' })],
+  ['typed card with a picture', () => notificationFor({ ...fixtureCard('routine'), body: 'MARKER' })],
+  ['typed card with choices that are pictures', () => notificationFor({ ...fixtureCard('decision-pictures'), body: 'MARKER' })],
+  ['review', () => notificationFor({ ...fixtureCard('review'), body: 'MARKER' })],
+  ['typed card with a field for a code', () => notificationFor({ ...fixtureCard('action-code'), body: 'MARKER' })],
 ])('a %s card keeps its title only', (_name, question) => {
   const entries = asked(question());
   const [entry] = entries;
@@ -149,8 +155,9 @@ test.each([
   expect(card.title).toBe(entry.question.header || entry.question.prompt);
   expect(card.words).toBeUndefined();
   expect(card.options).toBeUndefined();
+  expect(card.typed).toBeUndefined();
   expect(JSON.stringify(card)).not.toContain('MARKER');
-  const view = render(<StillQuestionCard card={card} />);
+  const view = render(<StillQuestion card={card} />);
   expect(texts(view.toJSON()).map(text => text.words)).toContain(card.title);
 });
 
@@ -235,4 +242,77 @@ test.each([['with options', withOptions], ['answered in words', inWords]])('noth
     expect(Object.entries(node.props).filter(([key, value]) => typeof value === 'function' && /^on|Responder/.test(key)).map(([key]) => key)).toEqual([]);
     if (node.type === 'TextInput') expect(node.props.editable).toBe(false);
   }
+});
+
+// A typed card whose body is words and numbers stands in the picture as the live card draws it. The films of build
+// 90111 showed such a card with its title only, so it grew when the live chat took over.
+const TYPED = ['spend', 'send', 'limit', 'permission', 'decision', 'action', 'input', 'check'] as const;
+const typedNote = (id: string, over: Record<string, unknown> = {}) => notificationFor({ ...fixtureCard(id), ...over });
+
+test.each(TYPED)('a %s card stands as the live card draws it', id => {
+  same(stillCard(typedNote(id)), liveCard(typedNote(id)));
+});
+
+test('the first of several typed cards has its dots and its place among them', () => {
+  same(stillCard(typedNote('decision'), ask('second')), liveCard(typedNote('decision'), ask('second')));
+});
+
+test.each(TYPED)('a %s card keeps words and numbers only: no value of a choice, no address, no picture, nothing of its answer', id => {
+  const fixture = fixtureCard(id);
+  const card = saved(typedNote(id));
+  expect(card.titleOnly).toBeUndefined();
+  const typed = card.typed!;
+  expect(Object.keys(typed).filter(key => !['prompt', 'header', 'multi', 'deadline', 'recommended', 'blocks', 'after', 'input', 'options'].includes(key))).toEqual([]);
+  for (const option of typed.options) expect(Object.keys(option).filter(key => !['label', 'description', 'group', 'chip', 'entry'].includes(key))).toEqual([]);
+  if (typed.recommended !== undefined) expect(typed.options[typed.recommended].label).toBe(fixture.options.find((option: any) => option.value === fixture.card.recommended).label);
+  const json = JSON.stringify(card);
+  expect(json).not.toMatch(/"(url|blob|sha|image|answer|action|notification_id|question_id|v)":/);
+  for (const block of [...fixture.card.blocks ?? [], ...fixture.card.blocks_after ?? []]) if (block.type === 'link') expect(json).not.toContain(block.url);
+});
+
+test.each([
+  ['a block', (fixture: any) => ({ card: { ...fixture.card, blocks: [...fixture.card.blocks ?? [], { type: 'text', text: KEY }] } })],
+  ['a block under the choices', (fixture: any) => ({ card: { ...fixture.card, blocks_after: [{ type: 'text', text: KEY }] } })],
+  ['a choice', (fixture: any) => ({ options: [...fixture.options.slice(0, 1).map((option: any) => ({ ...option, description: KEY })), ...fixture.options.slice(1)] })],
+  ['a name and a value in two rows', (fixture: any) => ({ card: { ...fixture.card, blocks: [{ type: 'facts', rows: [{ label: 'PIN', value: '482193' }] }] } })],
+])('a secret in %s of a typed card leaves the title only', (_name, change) => {
+  const fixture = fixtureCard('decision');
+  const card = saved(typedNote('decision', change(fixture)));
+  expect(card.titleOnly).toBe(true);
+  expect(card.typed).toBeUndefined();
+  expect(JSON.stringify(card)).not.toMatch(/hunter2|482193/);
+});
+
+test('what was chosen and typed on a live typed card is not in the picture', () => {
+  asked(typedNote('decision'));
+  const before = JSON.stringify(saved(typedNote('decision')));
+  const view = render(<QuestionDeckCard embedded />);
+  fireEvent.press(screen.getByTestId('questions-option-1'));
+  fireEvent.changeText(screen.getByTestId('questions-own'), 'MARKER');
+  view.unmount();
+  expect(JSON.stringify(savedQuestionCard(selectQuestionDeck(mockState), mockState))).toBe(before);
+});
+
+// The body and the footer are those of the live card. Every way out of them is closed.
+test.each(TYPED)('nothing on a saved %s card answers a touch or a screen reader, and nothing on it can be changed', id => {
+  const sent = jest.fn();
+  mockActions = new Proxy({}, { get: () => sent });
+  const store = JSON.stringify(questionCardStore.getSnapshot?.() ?? null);
+  render(<StillQuestion card={saved(typedNote(id))} />);
+  const root = screen.getByTestId('saved-question-card', hidden);
+  expect(root.props.pointerEvents).toBe('none');
+  expect(root.props.accessibilityElementsHidden).toBe(true);
+  expect(root.props.importantForAccessibility).toBe('no-hide-descendants');
+  expect(screen.queryByTestId('saved-question-card')).toBeNull();
+  const before = JSON.stringify(screen.toJSON());
+  const inside = screen.UNSAFE_getAllByProps({}).filter(node => typeof node.type === 'string');
+  expect(inside.length).toBeGreaterThan(10);
+  for (const node of inside) {
+    fireEvent.press(node);
+    if ((node.type as unknown) === 'TextInput') fireEvent.changeText(node, 'MARKER');
+  }
+  expect(JSON.stringify(screen.toJSON())).toBe(before);
+  expect(before).not.toContain('MARKER');
+  expect(sent).not.toHaveBeenCalled();
+  expect(JSON.stringify(questionCardStore.getSnapshot?.() ?? null)).toBe(store);
 });

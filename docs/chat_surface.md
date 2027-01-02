@@ -935,9 +935,12 @@ working line of an agent's chat, and the line Load earlier messages above the ol
   is saved. The simulator has no protection classes, so only a signed build can show the class.
 - **Never in it:** values shown with See or entered in a secret card, the action of a question, the answer
   a tap would send, words typed so far, waiting, failed or local rows, rows of other threads, files and
-  photos. An open question keeps its heading, title, words and its choices with their descriptions. A plan,
-  another typed card and a question whose words show a credential keep their title only, a secret card and a
-  card for a code only their header. An answered question
+  photos. An open question keeps its heading, title, words and its choices with their descriptions. A typed
+  card keeps the words and numbers of its body and of its choices, and the picture draws them with the body
+  and the footer of the live card, closed to every touch (`StillQuestion`): never the value of a choice, the
+  address of a link or a picture. A plan, a report, a review, a typed card with a picture and a question
+  whose words show a credential keep their title only, so such a card is lower in the picture than live; a
+  secret card and a card for a code keep only their header. An answered question
   keeps who asked, its header, the chosen answers and the text; a private one, or one whose words show a
   credential, is not kept. A text whose form shows a credential is replaced as a whole. One that looks like
   ordinary words cannot be recognised.

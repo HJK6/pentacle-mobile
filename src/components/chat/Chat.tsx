@@ -112,7 +112,7 @@ import { WandCastSendIcon } from '../../../src/components/SendGlyphs';
 import ChatActionSheet from '../../../src/components/ChatActionSheet';
 import { selectQuestionDeck, threadQuestionEntry } from '../questions/questionSelectors';
 import { QuietRecap, RecapWords, ThreadRecapNote, recapWords } from '../threads/ThreadRecapNote';
-import { StillQuestionCard } from '../questions/QuestionCardStill';
+import { StillQuestion } from '../questions/StillQuestion';
 import { savedQuestionCard } from '../questions/savedQuestionCard';
 import QuestionDeckCard, { CompletedQuestionCard, StillAnsweredCard, type CompletedQuestion, type ThreadDeck } from '../questions/QuestionDeckCard';
 import { createQuestionCardStore, questionCardStore, useQuestionCardVisibility } from '../questions/questionCardStore';
@@ -5923,7 +5923,7 @@ function ChatViewport({
           machineName={chrome.machineName ?? getChatMachineName('')} accent={Tokens.palette.green} />} /> : null}
       {quiet ? <ThreadRecapNote recap={quiet.recap} /> : null}
       {stillQuestion ? <View testID="saved-below" pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        <StillQuestionCard card={stillQuestion} /></View> : null}
+        <StillQuestion card={stillQuestion} /></View> : null}
       {stillRecap ? <RecapWords recap={stillRecap} next={shownBelow?.next} /> : null}
     </View>
   ) : null;

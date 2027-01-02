@@ -12,7 +12,7 @@ import Starfield from '../Starfield';
 import { answerClock, AssistantWords, EMPTY_COMPOSER_HEIGHT, hostChrome, movesSideways, SavedOwnRow, OwnWords, RowTimestamp, SentCaption, StillComposer, StillEventLines, StillRow, transcriptSpacing } from '../chat/Chat';
 import { StillFilingCards } from './ThreadFilingCards';
 import { RecapWords } from './ThreadRecapNote';
-import { StillQuestionCard } from '../questions/QuestionCardStill';
+import { StillQuestion } from '../questions/StillQuestion';
 import { StillAnsweredCard } from '../questions/QuestionDeckCard';
 import { OriginContext, savedLabels, ThreadOriginRow } from '../chat/ThreadOriginRow';
 import { SavedPlace } from '../chat/SavedPlace';
@@ -80,7 +80,7 @@ function SavedChat({ chat, streamId, direct, header, lineColor }: { chat: Saved;
   };
   // The block below the newest message: the open question as its card, or the recap of a quiet thread.
   const below = chat.below?.question || chat.below?.recap ? <View testID="saved-below" pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-    {chat.below.question ? <StillQuestionCard card={chat.below.question} /> : <RecapWords recap={chat.below.recap!} next={chat.below.next} />}
+    {chat.below.question ? <StillQuestion card={chat.below.question} /> : <RecapWords recap={chat.below.recap!} next={chat.below.next} />}
   </View> : undefined;
   return <View testID="saved-chat" style={[StyleSheet.absoluteFill, { backgroundColor: p.ink }]}>
     <View pointerEvents="none" style={StyleSheet.absoluteFill}><Starfield /></View>
