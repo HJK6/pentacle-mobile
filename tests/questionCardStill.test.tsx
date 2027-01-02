@@ -30,7 +30,7 @@ jest.mock('../src/services/pentacleStream', () => ({
   usePentacleStreamSelectorWhen: (_enabled: boolean, selector: (state: any) => unknown) => selector(mockState),
 }));
 
-const NAME = 'Merlin', hidden = { includeHiddenElements: true };
+const NAME = 'Quill', hidden = { includeHiddenElements: true };
 const ask = (id: string, question: Record<string, unknown> = {}, over: Record<string, unknown> = {}) => {
   const row = durableQuestion(SESSION_B, id, over) as any;
   return { ...row, question: { ...row.question, ...question } };
