@@ -59,6 +59,8 @@ export type ThreadView = {
   promiseReceipts?: readonly ThreadPromiseReceipt[];
   linkedHistory?: LinkedHistorySource;
   recap?: RecapNote;
+  /** This opening of the thread knows whether it has a recap. */
+  recapRead?: boolean;
   accentTarget?: ThreadLead;
   /** The detail was read again on this connection; only then may the header name the lead's model. */
   verified?: boolean;
@@ -203,7 +205,8 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
     </ThreadQuestions.Provider> : conversation(titleHeader)}</WaitingForAgent.Provider></ComposerStatusRow.Provider></QuietRecap.Provider>;
   };
   if (selected) return <SavedCover key={selected.id} thread={selected.id} chat={selected.chat} loading={selected.loading}
-    off={selected.unavailable} header={header(!!status && !selected.hideContent, true)}>{content}</SavedCover>;
+    off={selected.unavailable} header={header(!!status && !selected.hideContent, true)} lineColor={color(selected)}
+    questionsRead={!!statusContext?.questionsReady} recapRead={!!selected.recapRead}>{content}</SavedCover>;
 
   return <ThreadList threads={threads} state={listState} position={listPosition ?? localPosition} back={onBack && back} newThread={newThread}
     onSelect={select} color={color} mark={mark} />;

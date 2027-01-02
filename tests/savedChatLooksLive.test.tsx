@@ -72,7 +72,8 @@ const find = (tree: Tree | Tree[] | null, testID: string): Tree[] => !tree || ty
 function live(item: Item, chrome = chat().hostChrome('hosta', 'assistant_composite')) {
   const { TranscriptRow } = chat();
   const view = render(<TranscriptRow item={item} chrome={chrome} streamId={home} />);
-  const body = find(view.toJSON() as Tree, `${item.isUser ? 'message-bubble' : 'message-card'}-${item.id}`);
+  // A message is its bubble or card. A row of another kind is all that it draws.
+  const body = ['user', 'assistant'].includes(chat().transcriptRowKind(item)) ? find(view.toJSON() as Tree, `${item.isUser ? 'message-bubble' : 'message-card'}-${item.id}`) : [view.toJSON() as Tree];
   expect(body).toHaveLength(1);
   return drawn(body[0]);
 }
@@ -134,35 +135,36 @@ const OWN: Record<string, { text: string; summary?: { text: string; revision: nu
  * as the points of a long message did.
  */
 const FIELDS = {
-  text: 'saved', summary: 'saved', timestamp: 'saved', isUser: 'saved',
+  // Kept in the saved row, as the row of the live chat reads them.
+  text: 'saved', summary: 'saved', timestamp: 'saved', isUser: 'saved', displayRule: 'saved', tone: 'saved', laneUpdate: 'saved', id: 'saved',
+  attachments: 'saved', dashboardLink: 'saved', voice: 'saved', threadOrigin: 'saved', timestampLabel: 'saved', label: 'saved',
+  provider: 'saved', source: 'saved', kind: 'saved', eventCase: 'saved', disclosure: 'saved',
   // Decide whether a row is saved at all.
-  displayRule: 'filter', tone: 'filter', laneUpdate: 'filter', notificationId: 'filter', replyToQuestionId: 'filter', sendState: 'filter', pending: 'filter',
-  queuedWhileWorking: 'filter', id: 'filter', optimisticId: 'filter', correlatedDaemonSeq: 'filter',
-  // Stand beside the words and come with the live chat: pictures, cards, captions, labels, marks.
-  attachments: 'beside', dashboardLink: 'beside', voice: 'beside', voiceAnswersStatus: 'beside', receiptCaption: 'beside', inputResult: 'beside', threadOrigin: 'beside',
-  duty: 'beside', assistantPublication: 'beside', laneId: 'beside', timestampLabel: 'beside', label: 'beside', replyToMessageId: 'beside',
+  notificationId: 'filter', replyToQuestionId: 'filter', sendState: 'filter', pending: 'filter', queuedWhileWorking: 'filter', optimisticId: 'filter', correlatedDaemonSeq: 'filter',
+  // Stand beside the words and come with the live chat: captions and marks of a send, of a duty, of a reply.
+  voiceAnswersStatus: 'beside', receiptCaption: 'beside', inputResult: 'beside', duty: 'beside', assistantPublication: 'beside', laneId: 'beside', replyToMessageId: 'beside',
   // Draw nothing in a row that is saved.
-  provider: 'none', source: 'none', kind: 'none', eventCase: 'none', disclosure: 'none', eventKey: 'none', daemonSeq: 'none', messageId: 'none', publishKind: 'none',
+  eventKey: 'none', daemonSeq: 'none', messageId: 'none', publishKind: 'none',
 } satisfies Record<keyof Item, 'saved' | 'filter' | 'beside' | 'none'>;
 
 const base = { id: '7', label: '', provider: 'codex', source: '', timestampLabel: '', eventCase: '', text: 'Some words' };
-/** One row of each kind the chat draws, and whether its words are saved. */
+/** One row of each kind the chat draws, and whether it is saved: every one that is drawn. */
 const ROWS: Record<TranscriptRowKind, [Partial<Item>, boolean]> = {
   hidden: [{ kind: 'SYSTEM', tone: 'system', displayRule: 'activity:turn-summary' } as Partial<Item>, false],
   user: [{ kind: 'USER', tone: 'user', isUser: true, displayRule: 'bubble:user' }, true],
   assistant: [{ kind: 'ASSIST_TEXT', tone: 'assistant', displayRule: 'bubble:assistant' }, true],
   'lane-update': [{ kind: 'ASSIST_TEXT', tone: 'assistant', displayRule: 'bubble:assistant',
-    laneUpdate: { update_id: 'one', lane_id: 'lane', kind: 'lane_started', summary: 'Some words' } as Item['laneUpdate'] }, false],
-  agent: [{ kind: 'ASSIST_TEXT', tone: 'agent', displayRule: 'bubble:assistant' } as Partial<Item>, false],
-  divider: [{ kind: 'SYSTEM', tone: 'system', displayRule: 'terminal:divider' } as Partial<Item>, false],
-  'turn-summary': [{ kind: 'SYSTEM', tone: 'system', displayRule: 'activity:turn-summary' } as Partial<Item>, false],
-  compacted: [{ kind: 'SYSTEM', tone: 'system', displayRule: 'system:compacted' } as Partial<Item>, false],
-  'tool-preview': [{ kind: 'TOOL_RESULT', tone: 'tool', displayRule: 'activity:tool-output', disclosure: { mode: 'collapsed-preview' } as Item['disclosure'] } as Partial<Item>, false],
-  'tool-result': [{ kind: 'TOOL_RESULT', tone: 'tool', displayRule: 'activity:tool-output' } as Partial<Item>, false],
-  'code-row': [{ kind: 'ASSIST_TEXT', tone: 'tool', displayRule: 'activity:code-block' } as Partial<Item>, false],
-  'tool-batch': [{ kind: 'TOOL_CALL', tone: 'tool', displayRule: 'activity:tool-batch' } as Partial<Item>, false],
-  'tool-card': [{ kind: 'TOOL_CALL', tone: 'tool', displayRule: 'activity:command', provider: 'claude', text: 'Bash(npm test)' } as Partial<Item>, false],
-  activity: [{ kind: 'SYSTEM', tone: 'system', displayRule: 'activity:system' } as Partial<Item>, false],
+    laneUpdate: { update_id: 'one', lane_id: 'lane', kind: 'lane_started', summary: 'Some words' } as Item['laneUpdate'] }, true],
+  agent: [{ kind: 'ASSIST_TEXT', tone: 'agent', displayRule: 'bubble:assistant' } as Partial<Item>, true],
+  divider: [{ kind: 'SYSTEM', tone: 'system', displayRule: 'terminal:divider' } as Partial<Item>, true],
+  'turn-summary': [{ kind: 'SYSTEM', tone: 'system', displayRule: 'activity:turn-summary' } as Partial<Item>, true],
+  compacted: [{ kind: 'SYSTEM', tone: 'system', displayRule: 'system:compacted' } as Partial<Item>, true],
+  'tool-preview': [{ kind: 'TOOL_RESULT', tone: 'tool', displayRule: 'activity:tool-output', disclosure: { mode: 'collapsed-preview', expandable: true, previewText: 'Some', previewTail: '', expandedText: 'Some words' } as Item['disclosure'] } as Partial<Item>, true],
+  'tool-result': [{ kind: 'TOOL_RESULT', tone: 'tool', displayRule: 'activity:tool-output' } as Partial<Item>, true],
+  'code-row': [{ kind: 'ASSIST_TEXT', tone: 'tool', displayRule: 'activity:code-block' } as Partial<Item>, true],
+  'tool-batch': [{ kind: 'TOOL_CALL', tone: 'tool', displayRule: 'activity:tool-batch' } as Partial<Item>, true],
+  'tool-card': [{ kind: 'TOOL_CALL', tone: 'tool', displayRule: 'activity:command', provider: 'claude', text: 'Bash(npm test)' } as Partial<Item>, true],
+  activity: [{ kind: 'SYSTEM', tone: 'system', displayRule: 'activity:system' } as Partial<Item>, true],
 };
 
 test('the recap of a quiet thread shows no Markdown signs', () => {
@@ -172,15 +174,16 @@ test('the recap of a quiet thread shows no Markdown signs', () => {
   expect(screen.getByText('Next · See the plan')).toBeTruthy();
 });
 
-test('each kind of row has a case, and the saved copy keeps the words of messages only', () => {
+test('each kind of row has a case, and the saved copy keeps every kind the chat draws', () => {
   const { TRANSCRIPT_ROW_KINDS, transcriptRowKind } = chat();
   expect(Object.keys(ROWS).sort()).toEqual([...TRANSCRIPT_ROW_KINDS].sort());
   for (const kind of TRANSCRIPT_ROW_KINDS) {
     const item = { ...base, isUser: false, ...ROWS[kind][0] } as Item;
     expect([kind, transcriptRowKind(item, kind !== 'hidden')]).toEqual([kind, kind]);
-    expect([kind, !!saved().savedRow(item)]).toEqual([kind, ROWS[kind][1]]);
+    expect([kind, !!saved().savedRow(item, kind !== 'hidden')]).toEqual([kind, ROWS[kind][1]]);
   }
-  expect(Object.keys(FIELDS).length).toBeGreaterThan(0);
+  const { SAVED_ITEM_FIELDS } = require('../src/services/savedParts') as typeof import('../src/services/savedParts');
+  expect(Object.entries(FIELDS).filter(([, use]) => use === 'saved').map(([name]) => name).sort()).toEqual([...SAVED_ITEM_FIELDS].sort());
 });
 
 test('the texts below hold every block and span they are named after', () => {
@@ -202,7 +205,7 @@ const CASES: [string, string, Record<string, unknown>][] = [
 const ENTRIES: Record<ThreadEntryPresentation, [Record<string, unknown>, boolean]> = {
   input: [{ summary: { text: 'Shelf first\nThen the chairs', revision: 1 }, text: LONG, opening_words: LONG }, true],
   reply: [{ subject_kind: 'direct_reply', entry_kind: 'direct_reply', author: 'Lee', text: BLOCKS.table, opening_words: BLOCKS.table }, true],
-  activity: [{ subject_kind: 'report', entry_kind: 'report', text: 'Some activity', opening_words: 'Some activity' }, false],
+  activity: [{ subject_kind: 'report', entry_kind: 'report', text: 'Some activity', opening_words: 'Some activity' }, true],
 };
 const KINDS = Object.keys(ENTRIES) as ThreadEntryPresentation[];
 /** The words a reader has to find for each case above. */
@@ -288,6 +291,19 @@ test('the newest saved message keeps the room of the empty block and the empty t
   expect((StyleSheet.flatten(list.contentContainerStyle) as { paddingTop: number }).paddingTop).toBe(transcriptSpacing.paddingTop + transcriptSpacing.gap + EMPTY_COMPOSER_HEIGHT);
 });
 
+// The films of build 90111: a quiet thread moved by the gap of the list when the live chat took over. The live chat has
+// one block below its newest message, empty or not, and the gap of the list above it.
+test('a block below the newest saved message stands in the room of the empty block, not under it', async () => {
+  app = await open([homeSession()], [saidAtHome(1, 'One.')]);
+  app.saved.holdParts('home', { below: { question: { count: 1, from: 'hosta:lead', source: 'Lead', title: 'Which colour?' } } });
+  expect(await openHome()).toHaveLength(1);
+  const { EMPTY_COMPOSER_HEIGHT, transcriptSpacing } = chat();
+  const list = screen.UNSAFE_root.findAll(({ props }) => props.inverted && props.contentContainerStyle)[0].props;
+  expect(list.ListHeaderComponent).toBeDefined();
+  const { paddingTop, gap } = StyleSheet.flatten(list.contentContainerStyle) as { paddingTop: number; gap: number };
+  expect([paddingTop, gap]).toEqual([transcriptSpacing.paddingTop + EMPTY_COMPOSER_HEIGHT, transcriptSpacing.gap]);
+});
+
 test.each(KINDS)('a thread entry shown as %s looks the same from the saved file and live', async kind => {
   const { threadEntryPresentation } = require('../src/services/threadLedger') as typeof import('../src/services/threadLedger');
   const pages = pagesOf(kind);
@@ -296,7 +312,7 @@ test.each(KINDS)('a thread entry shown as %s looks the same from the saved file 
   await app.listed([row(thread, { title: 'Record thread' })]);
   app.saved.hold(thread, { pages });
   await reopened();
-  const items = chat().assembleChatRows({ ledger: { pages, messages: [] } as never }).filter(item => ['user', 'assistant'].includes(chat().transcriptRowKind(item)));
+  const items = chat().assembleChatRows({ ledger: { pages, messages: [] } as never }).filter(item => chat().transcriptRowKind(item) !== 'hidden');
   expect(items).toHaveLength(ENTRIES[kind][1] ? 2 : 1);
   const Screen = require('../app/(tabs)/threads').default;
   render(<Screen />);

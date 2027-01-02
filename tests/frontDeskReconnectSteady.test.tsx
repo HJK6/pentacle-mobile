@@ -242,7 +242,23 @@ function answerDeep(socket: MockWebSocket, answered: Set<string>) {
       session_generation: 'fixture-generation', events: Array.from({ length: count }, (_, i) => row(top - count + i)) });
   }
 }
-async function walkFor(message: string, pumps = 30) {
+// A front desk busy with work: of a page's rows one in twelve is a message the phone draws. The linked message is
+// the newest of those in the first older page.
+let linkedSeq: number | undefined;
+function answerSparse(socket: MockWebSocket, answered: Set<string>) {
+  for (const read of reads(socket)) {
+    if (answered.has(read.request_id)) continue;
+    answered.add(read.request_id);
+    const older = typeof read.before_daemon_seq === 'number';
+    const top = older ? read.before_daemon_seq : 100_001;
+    const count = typeof read.limit === 'number' ? read.limit : 50;
+    if (older) linkedSeq ??= Math.floor((top - 1) / 12) * 12;
+    socket.message({ type: 'request_stream_events.ok', stream_id: read.stream_id, request_id: read.request_id,
+      session_generation: 'fixture-generation', events: Array.from({ length: count }, (_, i) => top - count + i).map(seq => ({
+        ...row(seq), ...(older && seq % 12 ? { kind: 'THINKING' } : {}), ...(seq === linkedSeq ? { message_id: 'row-linked' } : {}) })) });
+  }
+}
+async function walkFor(message: string, pumps = 30, answer = answerDeep) {
   mockParams = { streamId: encodeURIComponent(ASSISTANT_STREAM_ID), homeMessageId: message };
   render(<SessionScreen />);
   act(() => { jest.advanceTimersByTime(0); });
@@ -252,9 +268,18 @@ async function walkFor(message: string, pumps = 30) {
     first.message({ type: 'session.inventory', sessions: [linked] });
   });
   const answered = new Set<string>();
-  for (let i = 0; i < pumps; i++) await act(async () => { answerDeep(first, answered); jest.advanceTimersByTime(400); });
+  for (let i = 0; i < pumps; i++) await act(async () => { answer(first, answered); jest.advanceTimersByTime(400); });
   return { first, answered };
 }
+
+// One step of the walk is one page. Only the reader's own pull reads on until a screenful of messages has come.
+test('a link to a message that comes with the first older page sends one older read', async () => {
+  linkedSeq = undefined;
+  const { first } = await walkFor('row-linked', 30, answerSparse);
+  expect(olderReads(first)).toHaveLength(1);
+  const list = screen.UNSAFE_getAllByType(FlatList).find(view => view.props.testID === 'transcript-list')!.props;
+  expect(list.data.filter((item: { messageId?: string }) => item.messageId === 'row-linked')).toHaveLength(1);
+});
 
 test('a link to a message that is not loaded reads at most three older pages, then stays where it is', async () => {
   const { first } = await walkFor('row-not-in-history');

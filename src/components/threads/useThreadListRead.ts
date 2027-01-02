@@ -136,9 +136,22 @@ export function useThreadListRead({ focused, showing }: {
   // A saved row leaves an unknown lane name blank until the live list answers or fails.
   const readingLanes = !live && !listFailed;
   const timeZone = useChatTimeZone();
-  const rows = useMemo(() => threadOverviewViews(kept?.rows ?? NO_OVERVIEWS, inventory, inventoryCurrent, thread =>
-    savedLaneDecoration(rowSwatch(thread, kept?.swatches.get(thread.thread_id)), palette.muted), kept?.filtered, readingLanes),
-  [kept, rowSwatch, inventory, inventoryCurrent, palette.muted, readingLanes, timeZone]);
+  const rows = useMemo(() => {
+    const views = threadOverviewViews(kept?.rows ?? NO_OVERVIEWS, inventory, inventoryCurrent, thread =>
+      savedLaneDecoration(rowSwatch(thread, kept?.swatches.get(thread.thread_id)), palette.muted), kept?.filtered, readingLanes);
+    if (!readingLanes && !inventoryPending) return views;
+    // Until the list and the lanes have answered, a row whose name is not known shows the one the list showed last.
+    const names = savedThreads.lanes();
+    return views.map(view => view.lane !== null && !view.laneTitle && names.has(view.id) ? { ...view, lane: names.get(view.id) ?? null } : view);
+  }, [kept, rowSwatch, inventory, inventoryCurrent, inventoryPending, palette.muted, readingLanes, timeZone]);
+  // Only the surface in front hears the lane inventory and vouches for names, as for colours. While the lanes have
+  // not answered on this connection, a name that is not known yet keeps the saved one.
+  useEffect(() => {
+    if (!focused || !live) return;
+    const before = inventoryPending ? savedThreads.lanes() : undefined;
+    savedThreads.holdLanes(new Map(rows.flatMap((row): [string, string | null][] => row.lane === null ? [[row.id, null]] : row.laneTitle ? [[row.id, row.laneTitle]]
+      : before?.has(row.id) ? [[row.id, before.get(row.id) ?? null]] : [])));
+  }, [focused, live, rows, inventoryPending]);
   // Only a live row names a lead, and the session list the phone already holds says whether that lead is working.
   const leads = useMemo(() => liveRows?.flatMap(row => {
     const lead = threadQualifiedLead(row, ASSISTANT_STREAM_ID);

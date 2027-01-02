@@ -7,8 +7,8 @@ import { openExistingThread } from '../../services/threadNavigation';
 import { OriginContext, ThreadOriginRow, type Quote } from './ThreadOriginRow';
 import { createRowPlaces } from './rowPlaces';
 import { SummarizedMessage, SummaryPoints, SummaryScrollContext, useHeldTop, useSummaryScroll } from './MessageSummary';
-import { RecordRow } from '../threads/ThreadStatusViews';
-import { ThreadFilingCards, filingRows, type FilingTarget, type RowFilings } from '../threads/ThreadFilingCards';
+import { FactLine, RecordRow, factLine } from '../threads/ThreadStatusViews';
+import { StillFilingCards, ThreadFilingCards, filingRows, savedFilings, type FilingTarget, type RowFilings } from '../threads/ThreadFilingCards';
 import { useThreadLabels } from './useThreadLabels';
 import { useThreadReply } from './useThreadReply';
 import { DeliveryControls, PriorChatTexts, type Delivery } from './Delivery';
@@ -20,6 +20,9 @@ import type { VoiceTake } from '../../services/voiceDelivery';
 import { sourceIdentity, EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNavigation, type ChatMarker, type QuoteTarget, type ThreadSourceNavigation } from '../../../src/components/threads/threadSourceNavigation';
 import { compareTimelineKeys, timelineEntryKey, mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry, type ThreadLead } from '../../../src/services/threadLedger';
 import { markerKey, useFirstStatusWait, useThreadFactDisplay } from '../threads/useThreadFactDisplay';
+import type { SavedAnswered, SavedItem, SavedLine, SavedRowParts } from '../../services/savedParts';
+import { SavedPlace } from './SavedPlace';
+import { savedThreads } from '../../services/savedThreads';
 import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
 import InlineSecretViewCards from './InlineSecretViewCards';
 import { messageLinkNodes, openMessageLink } from '../../../src/services/messageLinks';
@@ -62,7 +65,7 @@ import { Stack } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { useIsFocused } from '@react-navigation/native';
-import { isPromiseReceipt, usePromiseCheckins, withPromiseReceipts, type ThreadPromiseReceipt } from '../../../src/hooks/usePromiseCheckins';
+import { CHECKINS_UNREAD, isPromiseReceipt, usePromiseCheckins, withPromiseReceipts, type ThreadPromiseReceipt } from '../../../src/hooks/usePromiseCheckins';
 import useTranscriptQuestionBackfill from '../../../src/hooks/useTranscriptQuestionBackfill';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScrollView as GestureScrollView } from 'react-native-gesture-handler';
@@ -108,9 +111,11 @@ import { voiceDelivery, useVoiceDelivery, voiceTakeRow, voiceTakeRowId, retryVoi
 import { WandCastSendIcon } from '../../../src/components/SendGlyphs';
 import ChatActionSheet from '../../../src/components/ChatActionSheet';
 import { selectQuestionDeck, threadQuestionEntry } from '../questions/questionSelectors';
-import { QuietRecap, ThreadRecapNote } from '../threads/ThreadRecapNote';
-import QuestionDeckCard, { CompletedQuestionCard, type CompletedQuestion, type ThreadDeck } from '../questions/QuestionDeckCard';
-import { createQuestionCardStore, questionCardStore } from '../questions/questionCardStore';
+import { QuietRecap, RecapWords, ThreadRecapNote, recapWords } from '../threads/ThreadRecapNote';
+import { StillQuestion } from '../questions/StillQuestion';
+import { savedQuestionCard } from '../questions/savedQuestionCard';
+import QuestionDeckCard, { CompletedQuestionCard, StillAnsweredCard, type CompletedQuestion, type ThreadDeck } from '../questions/QuestionDeckCard';
+import { createQuestionCardStore, questionCardStore, useQuestionCardVisibility } from '../questions/questionCardStore';
 import { ChatConfirmed } from './ChatConfirmed';
 import { ReviewReturn } from '../questions/designAnswerReturn';
 import { sameThreadQuestion, type OpenThreadQuestion } from '../../services/threadStatusContext';
@@ -156,6 +161,7 @@ import {
 } from '../../../src/services/optimisticSendUnit';
 import {
   fetchRenderAttachments, resolveImageAttachment,
+  renderAttachmentsFromCache,
   renderAttachmentsWithLocalUris,
 } from '../../../src/services/attachmentFetch';
 import type { RenderAttachment } from '../../../src/types/renderAttachment';
@@ -286,6 +292,9 @@ const SELECTABLE_TEXT = { selectable: true, get selectionColor() { return P.acce
 const NON_SELECTABLE_TEXT = { selectable: false } as const;
 const INITIAL_TRANSCRIPT_ROWS = 16;
 const TRANSCRIPT_PAGE_ROWS = 48;
+// A working agent's chat holds few messages in a page of rows. One pull reads on until this many came.
+const PULL_MESSAGES = 12;
+const PULL_READS = 6;
 const OLDEST_EDGE_PADDING = 4;
 // Long lists were observed to recoil by 152–156 points on iOS.
 // Leave room beyond the manual button so it can still settle below the header.
@@ -528,13 +537,13 @@ function finishHarnessRowMount(input: HarnessRowTelemetryInput, handle: HarnessR
   harnessMountGenerations.set(handle.baseKey, handle.mountGeneration + 1);
 }
 
-function useHarnessRowRenderTelemetry(input: HarnessRowTelemetryInput) {
+function useHarnessRowRenderTelemetry(input: HarnessRowTelemetryInput, still = false) {
   const latestInputRef = useRef(input);
   const handleRef = useRef<HarnessRowMountHandle | null>(null);
   latestInputRef.current = input;
 
   useEffect(() => {
-    if (process.env.EXPO_PUBLIC_HARNESS !== '1') return undefined;
+    if (still || process.env.EXPO_PUBLIC_HARNESS !== '1') return undefined;
     const handle = beginHarnessRowMount(latestInputRef.current);
     handleRef.current = handle;
     return () => {
@@ -947,7 +956,8 @@ export function resolvedDurableQuestionProjections(notification: PentacleNotific
   });
 }
 
-type QuestionTimelineItem = PentacleTranscriptItem & { answerTimestamp?: string; completed?: CompletedQuestion };
+type QuestionTimelineItem = PentacleTranscriptItem & { answerTimestamp?: string; completed?: CompletedQuestion;
+  /** The closed card of the saved picture, which stands for the answer until the service has named it. */ answered?: SavedAnswered };
 
 export function answerClock(timestamp?: string) {
   const date = timestamp ? new Date(timestamp) : null;
@@ -1065,6 +1075,10 @@ type ChatFeed = {
   authoritative?: ReturnType<typeof resolvedDurableQuestionProjections>;
   projections?: Record<string, SessionQuestionAnswerProjection>;
   timestamps?: ReadonlyMap<string, string>;
+  /** The answered questions of the saved picture. Each keeps its place until the chat has its own. */
+  shownAnswers?: readonly QuestionTimelineItem[];
+  // The time of the oldest row in the list while older rows can still come. Answers from before it wait.
+  answersFrom?: number;
 };
 
 const receiptKey = (row: ThreadRow) => row.isUser ? row.threadRequestId ?? row.optimisticId : undefined;
@@ -1077,7 +1091,7 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
   const source: ChatFeed = exact ? {ledger: { readOnly: true, sourceDetail: true, messages: [],
     pages: [{ type: 'thread_ledger.timeline.ok', entries: [exact], next_key: null }] }} : feed;
   let {events = []} = source;
-  const {ledger, takes = [], authoritative = [], projections = {}, timestamps} = source;
+  const {ledger, takes = [], projections = {}, timestamps} = source;
   const covered = ledger?.coveredConfirmed;
   if (ledger) {
     const inline = new Set(ledger.inlineHome);
@@ -1165,9 +1179,15 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
   }
   for (const [key, take] of retained) if (!covered?.has(key)) entries.push(take);
 
+  // An answered card stands at its time. One from before the oldest row in the list would stand above that row
+  // and look like the start of the chat. It waits for the rows of its time, unless its own echo is among them.
+  const echoed = new Set(entries.flatMap(row => row.notificationId ?? []));
+  const waits = (item: {answeredAt?: string; notificationId?: string}) => source.answersFrom !== undefined
+    && Date.parse(item.answeredAt || '') < source.answersFrom && !echoed.has(item.notificationId || '');
+  const authoritative = (source.authoritative ?? []).filter(item => !waits(item));
   // Only complete question coverage replaces an echoed answer. Keep the
   // original event as a time anchor even when its display row is suppressed.
-  const local = Object.values(projections);
+  const local = Object.values(projections).filter(item => !waits(item));
   const complete = fullyCoveredAnswerNotificationIds(authoritative);
   const texts = new Set(local.map(item => item.text));
   const visible = suppressLocalQuestionAnswerEchoes(entries.filter(row =>
@@ -1182,6 +1202,8 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, vo
       || (item.source === 'pane' && inputs.has(item.text))) continue;
     answers.push(sessionQuestionProjectionItem(item));
   }
+  const named = new Set(answers.map(item => item.id));
+  for (const shown of source.shownAnswers ?? []) if (!named.has(shown.id) && !waits({ answeredAt: shown.answerTimestamp, notificationId: shown.notificationId })) answers.push(shown);
   return orderChatRows(visible, answers, entries, timestamps, !!ledger, source.linkedEntries, ledger ? undefined : voiceKeys);
 }
 
@@ -1311,7 +1333,10 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     remainingCount: 0,
     hasOlderHistoryPage: false,
   });
-  const handleLoadEarlierRef = useRef<() => void>(() => {});
+  const loadEarlierPageRef = useRef<() => void>(() => {});
+  // What a pull that reads several pages needs from the render after each: the rows drawn, and the chat shown.
+  const drawnRowsRef = useRef(0);
+  const pulledStreamRef = useRef(streamId);
   const transcriptProbeScrolledRef = useRef(false);
   const transcriptScrollAnchorReadyRef = useRef(false);
   const transcriptLiveVisibleSeqRef = useRef<number | null>(null);
@@ -1336,6 +1361,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recoveryLastDispatchRef = useRef(0);
   const recoveryFetchStreamsRef = useRef<Set<string>>(new Set());
+  // Recovery reads answered since the newest event held, or the summary's newest message, last changed. Each next one waits longer.
+  const recoveryAnsweredRef = useRef({ have: '', count: 0 });
   // B1: latest busy-turn state for the (closure-captured) send handler — a send is
   // queued vs. dispatched based on the turn state at the moment of the tap.
   const isWorkingRef = useRef(false);
@@ -1531,7 +1558,12 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     earlierLocalScope,
     earlierLocalRows,
   } = streamSlice;
-  useTranscriptQuestionBackfill(streamId, isFocused && connectionSlice.connected, detail?.transcriptItems, true);
+  // Answered questions are read after the connection. Until then their closed cards are those of the saved picture.
+  const answersPlace = React.useContext(SavedPlace);
+  if (useTranscriptQuestionBackfill(streamId, isFocused && connectionSlice.connected, detail?.transcriptItems, true)) answersPlace?.spent.add('answers');
+  const answersWait = !!answersPlace?.shown && !answersPlace.spent.has('answers');
+  const shownAnswers = useMemo(() => answersWait ? answersPlace.shown!.rows.flatMap((row): QuestionTimelineItem[] =>
+    row.answered && row.row?.timestamp ? [{ ...row.row as PentacleTranscriptItem, answerTimestamp: row.row.timestamp, answered: row.answered }] : []) : undefined, [answersWait, answersPlace?.shown]);
   const historyFetchInFlight = historyLoadState.requestStatus === 'loading' ||
     historyLoadState.requestStatus === 'prefetching';
   const session = selectedSession ?? shellSlice.session;
@@ -2200,14 +2232,20 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     }
   }, [canonicalQuestionEntries, questionFlow, session?.question, submitDurableQuestionAnswer, submitQuestionAnswer, visibleDurableQuestionCards, visibleQuestionFlow.allAnswered]);
 
+  const answersFrom = useMemo(() => {
+    if (!detail?.remainingCount && !hasOlderHistoryPage) return undefined;
+    const times = (detail?.transcriptItems ?? []).map(row => Date.parse(row.timestamp ?? '')).filter(Number.isFinite);
+    return times.length ? Math.min(...times) : undefined;
+  }, [detail?.remainingCount, detail?.transcriptItems, hasOlderHistoryPage]);
   const feed = useMemo<ChatFeed>(() => ({
+    answersFrom,
     // The session's last text would stand above rows that still wait.
     events: presentEarlierLocalMessages((detail?.transcriptItems ?? []).filter((item) => !chatBehind || !item.id.startsWith('fallback:')),
       earlierLocalMessageIds, earlierLocalRows),
     hiddenAnswers: new Set(questionNotifications.filter(privateHistoryAnswer).map(record => record.notification_id)),
     authoritative: authoritativeQuestionAnswerProjections, projections: questionAnswerProjections,
-    timestamps: questionEventTimestamps, takes: voiceState.takes.filter(t => t.streamId === streamId),
-  }), [questionNotifications, authoritativeQuestionAnswerProjections, !!chatBehind, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
+    timestamps: questionEventTimestamps, takes: voiceState.takes.filter(t => t.streamId === streamId), shownAnswers,
+  }), [shownAnswers, answersFrom, questionNotifications, authoritativeQuestionAnswerProjections, !!chatBehind, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
     questionAnswerProjections, questionEventTimestamps, voiceState, streamId, timeZone]);
   // Only the displayed list gets these authorized rows. Native history, receipts,
   // unread counts and saved positions still use the original session transcript.
@@ -2296,7 +2334,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     });
   }, [streamId, transcriptData]);
 
-  const handleLoadEarlier = useCallback(() => {
+  const loadEarlier = useCallback((pullReads: number) => {
     const loadedRemaining = detail?.remainingCount || 0;
     if ((!loadedRemaining && !hasOlderHistoryPage) || loadingEarlier) return;
     probeFocusedLiveness('pull');
@@ -2312,7 +2350,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       });
       return;
     }
-    void requestStreamEvents(streamId, TRANSCRIPT_PAGE_ROWS, {
+    const drawnBefore = drawnRowsRef.current;
+    const readPage = (reads: number): Promise<void> => requestStreamEvents(streamId, TRANSCRIPT_PAGE_ROWS, {
       purpose: 'older-page',
       entrySource: openEntrySourceRef.current,
     })
@@ -2327,7 +2366,12 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           received_rows: addedRows,
           empty_or_short: addedRows < TRANSCRIPT_PAGE_ROWS,
         });
-      })
+        // A short page is the start of the chat or a pause. The list has a page's rows after its next render.
+        if (addedRows < TRANSCRIPT_PAGE_ROWS || reads >= pullReads || pulledStreamRef.current !== streamId) return;
+        return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+          .then(() => (drawnRowsRef.current - drawnBefore < PULL_MESSAGES ? readPage(reads + 1) : undefined));
+      });
+    void readPage(1)
       .catch((err) => {
         logHarnessUiTrace('transcript_load_earlier_fetch_failed', {
           stream_id: streamId,
@@ -2341,7 +2385,11 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         }, 160);
       });
   }, [detail?.remainingCount, hasOlderHistoryPage, loadingEarlier, logTranscriptAnchorSample, streamId]);
-  handleLoadEarlierRef.current = handleLoadEarlier;
+  // Only the reader's own pull reads on to a screenful. A walk to a linked message takes one page a step.
+  const handleLoadEarlier = useCallback(() => loadEarlier(PULL_READS), [loadEarlier]);
+  loadEarlierPageRef.current = () => loadEarlier(1);
+  drawnRowsRef.current = transcriptData.length;
+  pulledStreamRef.current = streamId;
   const showOrigins = isFocused && compositeSession && streamId === ASSISTANT_STREAM_ID && !threadBinding;
   const labels = useThreadLabels(ASSISTANT_STREAM_ID, showOrigins, transcriptData);
   const address = useThreadReply(labels, JSON.stringify([voiceScope, streamId, threadBinding?.threadId]));
@@ -2448,7 +2496,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       progress.oldest = oldest;
       progress.connection ??= connection;
       if (fromService) progress.pages = (progress.pages ?? 0) + 1;
-      handleLoadEarlierRef.current();
+      loadEarlierPageRef.current();
       return;
     }
     reader.set('walk', false);
@@ -2531,7 +2579,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         remaining_count: current.remainingCount,
         has_older_history_page: current.hasOlderHistoryPage,
       });
-      handleLoadEarlierRef.current();
+      loadEarlierPageRef.current();
       schedule(260);
     }
     schedule(80);
@@ -2851,6 +2899,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       recoveryTimerRef.current = null;
     }
     recoveryLastDispatchRef.current = 0;
+    recoveryAnsweredRef.current = { have: '', count: 0 };
     recoveryFetchStreamsRef.current.clear();
     setLoadingRunningLong(false);
   }, [streamId]);
@@ -3035,6 +3084,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       recoveryTimerRef.current = null;
     }
     recoveryLastDispatchRef.current = 0;
+    recoveryAnsweredRef.current = { have: '', count: 0 };
   }, [connectionSlice.connected]);
 
   // FEAT-LOAD-RECOVERY: when the resilient session summary (`last_event_at`) has
@@ -3042,11 +3092,20 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   // dropped on the lossy link. Refetch this stream's recent history to backfill
   // it. Debounced + min-interval cooled down, and re-armed via `recoveryTick`
   // after each attempt so it keeps trying (without storming) until we catch up.
+  // The summary also counts events the phone never gets as rows, and no read can
+  // catch up with those: every answer without a newer event doubles the wait.
+  // It is short again once the summary names another message, which is one the
+  // phone shows, and when the chat comes back to the front.
   // While the chat is behind, the stream service reads it.
+  const recoveryInFront = isFocused && appState !== 'background';
   useEffect(() => {
-    if (!streamId || !isFocused || !connectionSlice.connected || chatBehind) return;
+    if (!recoveryInFront) { recoveryAnsweredRef.current = { have: '', count: 0 }; return; }
+    if (!streamId || !connectionSlice.connected || chatBehind) return;
     const RECOVERY_DEBOUNCE_MS = 800;
-    const RECOVERY_MIN_INTERVAL_MS = 4000;
+    const have = `${detail?.latestEventAt ?? ''}\n${session?.last_text ?? ''}`;
+    if (recoveryAnsweredRef.current.have !== have) recoveryAnsweredRef.current = { have, count: 0 };
+    const answered = recoveryAnsweredRef.current;
+    const RECOVERY_MIN_INTERVAL_MS = Math.min(4000 * 2 ** answered.count, 60_000);
     const summaryAtMs = session?.last_event_at ? Date.parse(session.last_event_at) : NaN;
     if (!Number.isFinite(summaryAtMs)) return;
     const haveAtMs = detail?.latestEventAt ? Date.parse(detail.latestEventAt) : NaN;
@@ -3083,6 +3142,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         entrySource: openEntrySourceRef.current,
       })
         .then(() => {
+          answered.count += 1;
           invalidateSessionDetailCache(streamId);
         })
         .catch((err) => {
@@ -3103,7 +3163,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         recoveryTimerRef.current = null;
       }
     };
-  }, [streamId, isFocused, connectionSlice.connected, !!chatBehind, session?.last_event_at, detail?.latestEventAt, recoveryTick]);
+  }, [streamId, recoveryInFront, connectionSlice.connected, !!chatBehind, session?.last_event_at, session?.last_text, detail?.latestEventAt, recoveryTick]);
 
   useEffect(() => () => {
     if (historyRetryTimerRef.current) {
@@ -4258,9 +4318,12 @@ export const TranscriptRow = memo(function TranscriptRow({
   onOpenDirectChildThread,
   selectionRowPosition,
   readOnly = false,
+  still = false,
 }: {
   item: PentacleTranscriptItem;
   readOnly?: boolean;
+  // The row of a saved chat: drawn at once and as the live one, it asks the stream nothing and reports nothing.
+  still?: boolean;
   chrome: HostChrome;
   streamId?: string;
   isLatestThinking?: boolean;
@@ -4299,13 +4362,13 @@ export const TranscriptRow = memo(function TranscriptRow({
     blockPositions: new Map(rowSelectionBlocks(item).map((block, index) => [block.blockId, index] as const)),
   }, [item, selectionRowPosition, timeZone]);
   // The acknowledged row keeps the cell ID but owns its own delivery caption.
-  const voiceTake = readOnly || item.source !== 'voice' ? undefined
+  const voiceTake = readOnly || still || item.source !== 'voice' ? undefined
     : voiceState.takes.find(t => voiceTakeRowId(t) === item.id);
   const rowKind = transcriptRowKind(item, showTurnDuration);
   const hidesTurnDuration = rowKind === 'hidden';
   // A thread history row is named by its own stream and message; a preview or missing source shows none.
   const { ledgerKey, notice: sourceNotice } = item as ThreadRow;
-  const summaryKey = item.isUser && !sourceNotice ? ledgerKey : undefined;
+  const summaryKey = !still && item.isUser && !sourceNotice ? ledgerKey : undefined;
   const pushed = usePentacleStreamSelectorWhen(!!summaryKey, state => summaryKey ? state.messageSummaries?.[summaryKey[3]]?.[summaryKey[1]] : undefined);
   const latestSummary = pushed && (!item.summary || pushed.revision > item.summary.revision) ? pushed : item.summary;
   const reading = React.useContext(ReadingHistory);
@@ -4316,11 +4379,11 @@ export const TranscriptRow = memo(function TranscriptRow({
   useLayoutEffect(() => {
     lastShown.current = { id: item.id, text: item.text, summary };
   }, [item.id, item.text, summary]);
-  const shouldAnimate = !animatedRowIds.has(item.id);
+  const shouldAnimate = !still && !animatedRowIds.has(item.id);
   const fade = useRef(new Animated.Value(shouldAnimate ? 0 : 1)).current;
   const lift = useRef(new Animated.Value(shouldAnimate ? 6 : 0)).current;
   // Earlier history is read from the ledger, so its rows look up their own result.
-  const earlierKey = readOnly && item.isUser ? ledgerKey : undefined;
+  const earlierKey = readOnly && !still && item.isUser ? ledgerKey : undefined;
   const earlierResult = usePentacleStreamSelectorWhen(!!earlierKey, state => earlierKey ? state.workingStates?.[earlierKey[3]]?.assistant_input_results?.[earlierKey[1]] : undefined);
   const localAffordance = userSendAffordance(item, sendNowPending);
   const namedResult = item.inputResult ?? earlierResult;
@@ -4353,10 +4416,10 @@ export const TranscriptRow = memo(function TranscriptRow({
     viewportVisible: !hidesTurnDuration,
   };
 
-  useHarnessRowRenderTelemetry(rowTelemetry);
+  useHarnessRowRenderTelemetry(rowTelemetry, still);
 
   useEffect(() => {
-    if (harnessRuntime?.hasAction('composite_chat_load_probe') && !item.optimisticId) return;
+    if (still || harnessRuntime?.hasAction('composite_chat_load_probe') && !item.optimisticId) return;
     const mountGeneration = (transcriptItemMountGenerations.get(item.id) || 0) + 1;
     transcriptItemMountGenerations.set(item.id, mountGeneration);
     logTelemetry(TELEMETRY_EVENTS.HARNESS_TRANSCRIPT_ITEM_MOUNTED, {
@@ -4364,7 +4427,7 @@ export const TranscriptRow = memo(function TranscriptRow({
       mount_generation: mountGeneration,
       stream_id: streamId,
     });
-  }, [item.id, streamId]);
+  }, [item.id, streamId, still]);
 
   useEffect(() => {
     if (!shouldAnimate) return;
@@ -4388,8 +4451,9 @@ export const TranscriptRow = memo(function TranscriptRow({
     transform: [{ translateY: lift }],
   };
 
-  const { completed } = item as ThreadRow;
+  const { completed, answered } = item as ThreadRow & { answered?: SavedAnswered };
   if (completed) return <CompletedQuestionCard key={item.id} {...completed} />;
+  if (answered) return <StillAnsweredCard key={item.id} answered={answered} />;
 
   if (hidesTurnDuration) {
     return null;
@@ -4443,6 +4507,7 @@ export const TranscriptRow = memo(function TranscriptRow({
                 height={att.height}
                 borderColor={P.userBorder}
                 testID={`message-image-${i}`}
+                still={still}
                 onPress={() => onPressAttachment?.(att.uri, att.attachmentIndex ?? i)}
                 onError={onAttachmentError}
               />
@@ -4625,7 +4690,7 @@ export const TranscriptRow = memo(function TranscriptRow({
       const invocation = parseToolInvocation(item.text);
       return (
         <Animated.View style={[styles.toolUseRow, animatedStyle]}>
-          <ToolInvocationCard invocation={invocation} chrome={chrome} renderTelemetry={rowTelemetry} />
+          <ToolInvocationCard invocation={invocation} chrome={chrome} renderTelemetry={rowTelemetry} still={still} />
         </Animated.View>
       );
     }
@@ -4658,7 +4723,7 @@ export const TranscriptRow = memo(function TranscriptRow({
 
   const messageTargetId = messageCopyTargetId(item.id);
   const link = Platform.OS === 'ios' ? item.dashboardLink : undefined;
-  const designLink = link && onOpenDesign && isDesignLink(link) ? link : undefined;
+  const designLink = link && (onOpenDesign || still) && isDesignLink(link) ? link : undefined;
   // Any other link opens only a board the catalog holds; a hosted view takes no target. Otherwise it is an ordinary message.
   const catalogLink = link && !isDesignLink(link) && linkedBoard?.id === link.dashboard
     && !(linkedBoard.kind === 'hosted-view' && link.target) ? link : undefined;
@@ -4671,11 +4736,11 @@ export const TranscriptRow = memo(function TranscriptRow({
   return (
     <Animated.View style={[styles.assistantRow, animatedStyle]}
       accessibilityHint={response === 'acknowledged' ? 'Acknowledgment' : response === 'final' ? 'Final reply' : undefined}>
-      {designLink && onOpenDesign ? <DashboardLinkPreview
+      {designLink ? <DashboardLinkPreview
         link={designLink}
         caption={item.text}
         imageUri={attachments?.[previewIndex]?.uri}
-        onOpen={() => onOpenDesign(designLink.target && designLink.revision_id
+        onOpen={() => onOpenDesign?.(designLink.target && designLink.revision_id
           ? { ...designLink.target, revision_id: designLink.revision_id }
           : designLink.target)}
         onImageError={onAttachmentError}
@@ -4699,6 +4764,7 @@ export const TranscriptRow = memo(function TranscriptRow({
               height={att.height}
               borderColor={chrome.border}
               testID={`assistant-message-image-${i}`}
+              still={still}
               onPress={() => onPressAttachment?.(att.uri, att.attachmentIndex ?? i)}
               onError={onAttachmentError}
             />
@@ -4719,6 +4785,15 @@ export const TranscriptRow = memo(function TranscriptRow({
     </Animated.View>
   );
 });
+
+/**
+ * A row of a saved chat, drawn by the row of the live chat. It is only a picture: it takes no tap, asks the stream
+ * nothing, reports nothing, and shows a photo from the copy that the phone kept when it was fetched.
+ */
+export function StillRow({ item, chrome }: { item: SavedItem; chrome: HostChrome }) {
+  const attachments = useMemo(() => renderAttachmentsFromCache(item.attachments), [item.attachments]);
+  return <TranscriptRow still item={item as PentacleTranscriptItem} chrome={chrome} attachments={attachments} />;
+}
 
 export function SentCaption() {
   return <View style={styles.userSendStatusRow} testID="user-send-sent">
@@ -4860,10 +4935,12 @@ function ToolInvocationCard({
   invocation,
   chrome,
   renderTelemetry,
+  still = false,
 }: {
   invocation: ToolInvocation;
   chrome: HostChrome;
   renderTelemetry?: HarnessRowTelemetryInput;
+  still?: boolean;
 }) {
   const isBash = invocation.title === 'Bash';
   const bodyPreview = truncateTranscriptLines(invocation.body, isBash ? 2 : 6);
@@ -4879,7 +4956,7 @@ function ToolInvocationCard({
     componentName: 'ToolInvocationCard',
     componentKey: renderTelemetry ? `${renderTelemetry.streamId}:ToolInvocationCard:${renderTelemetry.rowId}` : undefined,
     viewportVisible: renderTelemetry?.viewportVisible,
-  });
+  }, still);
 
   return (
     <View style={[styles.toolInvocationCard, { backgroundColor: chrome.surface, borderColor: chrome.border }]}>
@@ -5669,7 +5746,8 @@ function useOverdueRows(rows: ThreadRow[], {kind = 'thread', id}: Partial<Promis
     return !foreign && row.messageId?.startsWith('publication:') ? row.messageId.slice(12) : undefined;
   }, [kind, id]);
   const overdue = usePromiseCheckins(kind, id, useMemo(() => rows.flatMap(row => publication(row) ?? []), [rows, publication]));
-  return useCallback((row: ThreadRow) => overdue.has(publication(row) ?? ''), [overdue, publication]);
+  // `read` says whether the service has answered for these rows.
+  return useMemo(() => Object.assign((row: ThreadRow) => overdue.has(publication(row) ?? ''), { read: overdue !== CHECKINS_UNREAD }), [overdue, publication]);
 }
 
 type ChatListProps = React.ComponentProps<typeof FlatList<PentacleTranscriptItem>>;
@@ -5817,7 +5895,25 @@ function ChatViewport({
   const disturbed = !!working || !!threadDeck?.links.length || !!inlineSecretViews?.length;
   useEffect(() => { if (disturbed) recap?.end(); }, [disturbed, recap]);
   const quiet = !disturbed && !inspecting && composer && !emptyStateVisible ? recap : undefined;
-  const cards = ordinaryCards || secretCards || quiet ? (
+  // What the saved picture showed below the newest message stays there, as a picture, until this chat has read its
+  // questions and knows its recap. Then the live part has its place, or it goes.
+  const place = React.useContext(SavedPlace);
+  const atHome = place?.thread === 'home';
+  const homeDeck = usePentacleStreamSelectorWhen(atHome, state => atHome && state.hasHydrated && state.connected ? selectQuestionDeck(state) : undefined);
+  // A thread places its questions with its status, so its card is known only when both are read.
+  const questionsRead = atHome ? !!homeDeck : !!place?.questionsRead && !sourceNavigation?.pending;
+  const deck = threadDeck ? threadDeck.entries : homeDeck;
+  const deckShown = useQuestionCardVisibility(threadDeck?.store ?? questionCardStore).shown;
+  // A nonempty thread deck becomes visible one commit after its entries arrive.
+  const visibleThreadCard = !!threadDeck?.entries.length && deckShown;
+  if (visibleThreadCard || (questionsRead && !threadDeck?.entries.length)) place?.spent.add('questions');
+  if (atHome || place?.recapRead || quiet || disturbed) place?.spent.add('recap');
+  // A thread knows its questions before it can draw their card, and the live card draws itself one step after it
+  // has its questions. The picture's card stands until the live one does.
+  const shownBelow = !inspecting && composer && !visibleThreadCard ? place?.shown?.below : undefined;
+  const stillQuestion = place?.spent.has('questions') ? undefined : shownBelow?.question;
+  const stillRecap = stillQuestion || place?.spent.has('recap') ? undefined : shownBelow?.recap;
+  const cards = ordinaryCards || secretCards || quiet || stillQuestion || stillRecap ? (
     <View testID="transcript-bottom-item" onLayout={event => history.scroll.cardLayout('height', event.nativeEvent.layout.height)}>
       {ordinaryCards ? <QuestionDeckCard embedded threadDeck={threadDeck ?? undefined}
         onDesignOpen={link => { if (restore) restore.inline = link; }} /> : null}
@@ -5826,6 +5922,9 @@ function ChatViewport({
         sourceMark={<SourceMark isAssistant={streamId === ASSISTANT_STREAM_ID} assistantSigil="djinni"
           machineName={chrome.machineName ?? getChatMachineName('')} accent={Tokens.palette.green} />} /> : null}
       {quiet ? <ThreadRecapNote recap={quiet.recap} /> : null}
+      {stillQuestion ? <View testID="saved-below" pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <StillQuestion card={stillQuestion} /></View> : null}
+      {stillRecap ? <RecapWords recap={stillRecap} next={shownBelow?.next} /> : null}
     </View>
   ) : null;
   const { scroll, timeZone, viewerGallery, setViewerGallery, copyFromChat, copiedTargetId, isDragging, setIsDragging,
@@ -5950,6 +6049,46 @@ function ChatViewport({
   const rowFilings = useMemo(() => filingRows(inspecting || !ready ? undefined : sourceNavigation?.filings, transcriptData, !dragEarlier),
     [inspecting, ready, sourceNavigation?.filings, transcriptData, dragEarlier]);
   const isOverdue = useOverdueRows(transcriptData, promises);
+  // What the saved picture showed at a row keeps its place until the service has answered about it: the lines and
+  // cards of a thread until its status is read, a note above a message until the overdue ones are.
+  const shownRows = useMemo(() => new Map((place?.shown?.rows ?? []).flatMap(row => {
+    const id = row.id ?? row.row?.id;
+    return id && (row.lines || row.filings || row.notice || row.reply) ? [[id, row] as const] : [];
+  })), [place?.shown]);
+  // The labels of the threads that messages came from are read after the rows. Until then none is known to take a reply.
+  const labels = React.useContext(OriginContext)?.labels;
+  // The status of a thread is read, or refused, once it is no longer on its way. The front desk has none.
+  const statusRead = sourceNavigation ? !sourceNavigation.pending : place?.thread === 'home';
+  if (statusRead) place?.spent.add('lines');
+  if (isOverdue.read) place?.spent.add('notes');
+  if (labels?.size) place?.spent.add('labels');
+  const statusWaits = !!place && !place.spent.has('lines'), notesWait = !!place && !place.spent.has('notes'), labelsWait = !!place && !place.spent.has('labels');
+  const shownAt = useCallback((id: string): SavedRowParts | undefined => {
+    const row = (statusWaits || notesWait || labelsWait) && shownRows.get(id);
+    return row ? { ...(statusWaits && { lines: row.lines, filings: row.filings }), ...(notesWait && { notice: row.notice }), ...(labelsWait && { reply: row.reply }) } : undefined;
+  }, [shownRows, statusWaits, notesWait, labelsWait]);
+  // The copy for the next opening gets what stands at the rows besides their words. What the service has not
+  // answered about is left out, so the copy keeps what it has.
+  useEffect(() => {
+    if (!place || inspecting || !ready) return;
+    const lines = new Map<string, SavedLine[]>(), cards = new Map<string, NonNullable<SavedRowParts['filings']>>(), notices = new Map<string, string>();
+    const replies = new Set<string>();
+    let fromThreads = false;
+    for (const row of transcriptData) {
+      if (row.threadOrigin?.direction === 'from') { fromThreads = true; if (labels?.get(row.threadOrigin.threadId)?.writable) replies.add(row.id); }
+      const own = sourceAdapter.markers.get(row.id)?.flatMap(entry => entry.kind !== 'held' && (entry.kind === 'check' || threadFactLabel(entry)) ? [factLine(entry)] : []);
+      if (own?.length) lines.set(row.id, own);
+      const placed = rowFilings.get(row.id), above = savedFilings(placed?.above), below = savedFilings(placed?.below);
+      if (above || below) cards.set(row.id, { ...(above && { above }), ...(below && { below }) });
+      const notice = isOverdue(row) ? OVERDUE : row.notice;
+      if (notice) notices.set(row.id, notice);
+    }
+    // A card the person closed is not on the screen, and is not kept.
+    const question = ordinaryCards && deckShown && deck?.length ? savedQuestionCard(deck) : undefined;
+    const below = questionsRead && (atHome || place.recapRead) ? { ...(question && { question }), ...(quiet && recapWords(quiet.recap)), ...(atHome && homeDeck?.length && { asked: homeDeck.length }) } : undefined;
+    savedThreads.holdParts(place.thread, { ...(statusRead && !sourceNavigation?.refused && { lines, filings: cards }), ...(isOverdue.read && { notices }), ...((labels?.size || !fromThreads) && { replies }),
+      added: transcriptData, ...(below && { below }) }, place.chat);
+  }, [place, inspecting, ready, transcriptData, sourceAdapter.markers, rowFilings, isOverdue, statusRead, ordinaryCards, deckShown, deck, questionsRead, atHome, quiet, labels, sourceNavigation?.refused]);
   const readOnly = inspecting || composer === null;
   // A registered thread shares Chat's outbox. Only an undispatched local
   // message is waiting offline. A lost connection cannot undo a send.
@@ -5962,6 +6101,7 @@ function ChatViewport({
       statusMarkers={sourceAdapter.markers.get(item.id)}
       laneColor={sourceAdapter.color}
       filings={rowFilings.get(item.id)}
+      shown={shownAt(item.id)}
       onOpenFiling={openFiling}
       sourceHighlighted={sourceAdapter.highlighted === item.id}
       chrome={chrome}
@@ -5987,7 +6127,7 @@ function ChatViewport({
       selectionRowPosition={transcriptData.length - 1 - index}
       onOpenDirectChildThread={openChild}
     />
-	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, openFiling, isOverdue, readOnly, confirmed, offlineQueue]);
+	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, shownAt, openFiling, isOverdue, readOnly, confirmed, offlineQueue]);
   // The inverted list ends just below the fixed header. Native accessibility
   // can still find a clipped button behind it. Keep its space while it is out
   // of reach so exposing the button cannot itself change the scroll offset.
@@ -6498,7 +6638,8 @@ function ChatViewport({
   );
 }
 
-export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, filings, onOpenFiling, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; statusMarkers?: readonly ChatMarker[]; laneColor?: string; filings?: RowFilings; onOpenFiling?: (target: FilingTarget) => void; sourceHighlighted?: boolean }) {
+export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, filings, onOpenFiling, sourceHighlighted, shown, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; statusMarkers?: readonly ChatMarker[]; laneColor?: string; filings?: RowFilings; onOpenFiling?: (target: FilingTarget) => void; sourceHighlighted?: boolean;
+  /** What the saved picture showed at this row and the service has not answered about yet. It keeps its place, as a picture. */ shown?: SavedRowParts }) {
   // Saved facts read as lines after their source message.
   const lines = statusMarkers?.filter(entry => entry.kind === 'check' || entry.kind === 'held' || threadFactLabel(entry));
   const content = <TranscriptRowWithFetchedAttachments {...props} />;
@@ -6508,15 +6649,19 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, fil
       sourceHighlighted && { borderColor: props.chrome.accent, borderWidth: 1, borderRadius: 5 }]}
       testID={sourceHighlighted ? 'thread-status-source-highlight' : `transcript-row-${props.item.id}`}>
       {!!filings?.above && !!onOpenFiling && <ThreadFilingCards cards={filings.above} onOpen={onOpenFiling} />}
+      {!filings?.above && !!shown?.filings?.above && <StillFilingCards cards={shown.filings.above} />}
       <RowTimestamp label={props.item.timestampLabel ?? ''} />
+      {!notice && <RowTimestamp label={shown?.notice ?? ''} />}
       {notice ? <Text {...NON_SELECTABLE_TEXT} testID={notice === OVERDUE ? `check-in-${props.item.id}` : undefined}
         style={styles.machineTimestamp}>{notice}</Text> : null}
-      {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty}>{content}</ThreadOriginRow> : content}
+      {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty} shownReply={shown?.reply}>{content}</ThreadOriginRow> : content}
       {waiting && props.item.isUser && waiting.requests.has((props.item as ThreadRow).threadRequestId ?? '')
         ? <Text {...NON_SELECTABLE_TEXT} style={[styles.machineTimestamp, styles.waitingForAgent]}>Waiting for {waiting.name}</Text> : null}
       {lines?.map(entry => <ThreadEventLine key={markerKey(entry)}
         entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} />)}
+      {!lines?.length && !!shown?.lines && <View pointerEvents="none"><StillEventLines lines={shown.lines} color={laneColor ?? props.chrome.accent} /></View>}
       {!!filings?.below && !!onOpenFiling && <ThreadFilingCards cards={filings.below} onOpen={onOpenFiling} />}
+      {!filings?.below && !!shown?.filings?.below && <StillFilingCards cards={shown.filings.below} />}
     </View>
   );
 }
@@ -6531,6 +6676,11 @@ function ThreadEventLine({ entry, color, words }: { entry: ChatMarker; color: st
     testID={held ? 'thread-event-space' : `thread-event-line-${entry.sequence}`}>
     {entry.kind === 'held' ? null : <RecordRow entry={entry} color={color} line={{ words, hold }} />}
   </View>;
+}
+
+/** The lines under a saved message, in the place and form of the live ones. */
+export function StillEventLines({ lines, color }: { lines: readonly SavedLine[]; color: string }) {
+  return <>{lines.map(line => <View key={line.key} style={styles.eventLine} testID={`thread-event-line-${line.key}`}><FactLine line={line} color={color} /></View>)}</>;
 }
 
 function RestoredPhoto({ image, index }: { image: NonNullable<ThreadMedia['attachments']>[number]; index: number }) {

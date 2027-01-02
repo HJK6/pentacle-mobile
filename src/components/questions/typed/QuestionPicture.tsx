@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Image, Keyboard, Pressable, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import type { PentacleQuestionBlob } from 'pentacle-chat-core';
 import { Fonts, Tokens } from '../../../../constants/Colors';
@@ -10,7 +10,7 @@ import { forgetQuestionPicture, useQuestionPicture } from './useQuestionPicture'
 // A card picture with a neutral placeholder (carrying the picture's title) while it loads or
 // after it failed. It never blocks answering. Given `opensAmong`, a tap opens it large, with those
 // pictures as its gallery; without it the picture leaves the tap to what it is drawn in.
-export default function QuestionPicture({ blob, alt, title, aspect, style, testID, opensAmong }: {
+export default function QuestionPicture({ blob, alt, title, aspect, style, testID, opensAmong, onState }: {
   blob: PentacleQuestionBlob;
   alt: string;
   title?: string;
@@ -18,6 +18,8 @@ export default function QuestionPicture({ blob, alt, title, aspect, style, testI
   style?: StyleProp<ViewStyle>;
   testID?: string;
   opensAmong?: readonly PentacleQuestionBlob[];
+  // Told when the picture is drawn (decoded), still loading, or failed.
+  onState?: (state: 'pending' | 'shown' | 'failed') => void;
 }) {
   const { uri, failed } = useQuestionPicture(blob);
   // Bytes that arrived but do not decode as a picture: fall back to the placeholder and do not keep them.
@@ -30,9 +32,12 @@ export default function QuestionPicture({ blob, alt, title, aspect, style, testI
     // By blob key, not by the data URI drawn here: the viewer shares a file.
     setGallery(createImageGallery([{ id: 'card', attachments: among.map(({ sha, mime }) => ({ key: sha, mime })) }], 'card', among.indexOf(blob)));
   };
+  const [drawn, setDrawn] = useState<string | null>(null);
+  const state = unavailable ? 'failed' : shown && drawn === shown ? 'shown' : 'pending';
+  useEffect(() => { onState?.(state); }, [state]); // eslint-disable-line react-hooks/exhaustive-deps
   const image = shown ? (
     <Image testID={testID ? `${testID}-image` : undefined} source={{ uri: shown }} accessibilityLabel={alt} resizeMode="cover" style={styles.image}
-      onError={() => { forgetQuestionPicture(blob.sha); setUndecodable(shown); }} />
+      onLoad={() => setDrawn(shown)} onError={() => { forgetQuestionPicture(blob.sha); setUndecodable(shown); }} />
   ) : null;
   return (
     <View testID={testID} style={[styles.frame, { aspectRatio: aspect }, style]}>

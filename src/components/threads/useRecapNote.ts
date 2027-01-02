@@ -31,8 +31,9 @@ function movedStreams(before: StreamState, after: StreamState) {
   }
   if (before.notifications !== after.notifications) {
     const known = new Set(before.notifications.map(item => item.notification_id));
-    for (const { notification_id, question } of after.notifications)
-      if (question?.producer_stream_id && !known.has(notification_id)) moved.push(question.producer_stream_id);
+    // An answered question that is read again on a new start was asked before, and is no sign of life.
+    for (const { notification_id, question, state } of after.notifications)
+      if (state === 'open' && question?.producer_stream_id && !known.has(notification_id)) moved.push(question.producer_stream_id);
   }
   return moved;
 }
@@ -51,10 +52,13 @@ export function useRecapNote(reader: { show: (threadId: string) => Promise<unkno
   const current = useRef<Visit | undefined>(undefined);
   const stop = useRef<(() => void) | undefined>(undefined);
   const [given, setGiven] = useState<Given>();
+  // Whether this opening has its answer: a recap, or none.
+  const [decided, setDecided] = useState(false);
   const quit = useCallback(() => { stop.current?.(); stop.current = undefined; }, []);
   const decide = useCallback((visit: Visit, state: 'over' | Given) => {
     visit.state = state;
     if (visit !== current.current) return;
+    setDecided(true);
     if (state === 'over') quit();
     setGiven(state === 'over' ? undefined : state);
   }, [quit]);
@@ -79,6 +83,7 @@ export function useRecapNote(reader: { show: (threadId: string) => Promise<unkno
     quit();
     const visit: Visit = current.current = { state: 'undecided', moved: new Set(), turns: new Set(requests(turns.current)) };
     setGiven(undefined);
+    setDecided(false);
     let before = getPentacleStreamState?.();
     stop.current = observePentacleStream?.(() => {
       const after = getPentacleStreamState();
@@ -112,5 +117,5 @@ export function useRecapNote(reader: { show: (threadId: string) => Promise<unkno
     }
   }, [reader, decide]);
   const note = useMemo<RecapNote | undefined>(() => given && { recap: given.recap, end }, [given, end]);
-  return { open, end, readShow, threadId: given?.threadId, note };
+  return { open, end, readShow, threadId: given?.threadId, note, decided };
 }

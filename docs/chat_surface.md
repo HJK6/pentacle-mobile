@@ -16,6 +16,15 @@ Dragging toward older messages within half a screen of the oldest edge
 requests one page. A fling continues the same gesture. A new drag can
 request another page. Loading uses the same cursor and access checks as
 the Load earlier button. The list keeps the current reading anchor.
+A page is 48 rows, and in a working agent's chat few of them are messages.
+One pull therefore reads on, page after page, until 12 more messages are
+drawn, a page comes short or six pages were read.
+Only the reader's own pull reads on. The walk to a linked or quoted message
+takes one page a step.
+An answered question card stands at the time of its answer. While older rows
+can still be shown or loaded, a card from before the oldest row in the list
+is not drawn: above that row it would look like the start of the chat. It
+comes with the rows of its time, or when all of the chat is there.
 An arrival, resize or return to a saved position alone cannot start paging.
 
 Chat shows Load earlier only for confirmed older rows. The phone can have
@@ -656,10 +665,11 @@ it started on. If the message is still not loaded the chat stays where it is and
 takes the not-found path. A reconnect does not restart the walk; opening the
 link again does.
 
-The service answers at most six older reads per stream and connection a minute.
-An answer marked `history_limited`, or an empty one once the phone's own count
-reached that limit, is a pause: the cursor and the older-history mark stay, the
-walk stops and a later pull may continue. A linked-message walk's own further
+A service can answer at most six older reads per stream and connection a minute.
+An answer marked `history_limited` is a pause: the cursor and the older-history
+mark stay, the walk stops and a later pull may continue. An empty answer to the
+reader's own paging without that mark is the start of the chat, however many
+reads the phone has sent. A linked-message walk's own further
 pages (pages 2 and 3) wait for room under the phone's own count of older reads
 on that connection. A blur ends that wait: the walk pauses and goes on within
 its three pages when the same chat comes back on the same connection. Leaving the
@@ -895,19 +905,49 @@ absent when no thread is open.
 `src/services/savedThreads.ts` keeps one file, `saved-threads-v1/threads.json` in Library/Caches: the
 thread list (200 rows), the front desk chat and the 20 threads opened last, 50 messages each, 1 MiB in
 all with the oldest going first. After a restart or without a connection the list paints from it, and
-`SavedCover` lays the saved text over a chat until its live rows are there. `AssistantWords` draws an agent's
-words in both, so the formatting is there from the first frame. The cover has no composer, no link in it
-opens, it has no action, and nothing of it enters the stream.
+`SavedCover` lays the saved picture of a chat over it until its live rows are there.
+
+The picture holds every part the live chat drew last, and each part is drawn by the component of the live
+chat in a still form, so the first frame is the chat as it will stand: rows of every kind (`StillRow` draws
+`TranscriptRow still`) with photos from the phone's own fetched copies, the lines under messages (objective,
+checks, decisions), filing cards, the overdue note, thread labels with their Reply arrow and quoted words, the
+closed card of an answered question, the open question card or the quiet recap below the newest message, the
+thread strip, the text field, the header with its lane name, Status button and menu mark, and the count on
+the front desk's questions button. The forms are in `src/services/savedParts.ts`: display words only, built
+field by field when saved and when read, so an unknown field does not get in.
+
+The picture is only a picture. No link in it opens, no button acts, a still row asks the stream nothing and
+reports nothing, and nothing of it reaches the stream, a text field, a read mark, an answer or a send.
+
+The picture leaves when the connection, the sessions and the first confirmed rows are there. Some parts are
+read after the rows: lines, notes, thread labels, questions, the recap and answered questions. Until the
+service has answered about such a part, the live chat keeps it as the picture had it (`SavedPlace.shown`).
+With the first answer the part is spent (`SavedPlace.spent`) and never comes back from the picture, also not
+after a reconnect. A read that failed is no answer. `tests/savedChatGuard.test.tsx` opens a world with every
+part cold and gives the service's answers one at a time, before and after the picture leaves: no word or mark
+may come, go or change. A new part of the chat belongs in that world (`tests/helpers/everyPartWorld.ts`).
+
+Not in the picture: a draft in a thread that is a record, the preview of a link to a catalog board, the
+working line of an agent's chat, and the line Load earlier messages above the oldest row.
 
 - **Protection:** `ProtectedFile.swift` writes only into a file that iOS keeps encrypted while the phone is
   locked (`NSFileProtectionComplete`), in a folder that no backup takes. When that cannot be proved, nothing
   is saved. The simulator has no protection classes, so only a signed build can show the class.
-- **Never in it:** values shown with See or entered in a secret card, questions and their answers, waiting,
-  failed or local rows, rows of other threads, files and photos. A text whose form shows a credential is
-  replaced as a whole. One that looks like ordinary words cannot be recognised.
+- **Never in it:** values shown with See or entered in a secret card, the action of a question, the answer
+  a tap would send, words typed so far, waiting, failed or local rows, rows of other threads, files and
+  photos. An open question keeps its heading, title, words and its choices with their descriptions. A typed
+  card keeps the words and numbers of its body and of its choices, and the picture draws them with the body
+  and the footer of the live card, closed to every touch (`StillQuestion`): never the value of a choice, the
+  address of a link or a picture. A plan, a report, a review, a typed card with a picture and a question
+  whose words show a credential keep their title only, so such a card is lower in the picture than live; a
+  secret card and a card for a code keep only their header. An answered question
+  keeps who asked, its header, the chosen answers and the text; a private one, or one whose words show a
+  credential, is not kept. A text whose form shows a credential is replaced as a whole. One that looks like
+  ordinary words cannot be recognised.
 - **Removed in the same step:** sign-out, refused or revoked access, another account, server or protection
   mode of Home, a refused list. A history or thread request answered with a code that refuses the phone is
-  refused access, too. After a refusal nothing is saved before the next connection. One thread goes when it is
+  refused access, too. After a refusal nothing is saved before the next connection. A refusal for one agent
+  removes its question card from every copy. One thread goes when it is
   refused, closed, combined, led by another agent, missing from a complete list, or when the service answers
   that its messages are gone or not allowed, whichever surface asked and also when nobody has opened the thread
   since the start. Every part ends seven days after the service

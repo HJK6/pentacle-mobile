@@ -309,7 +309,7 @@ test('seven days after the last answer it is gone, at the start and while the ap
 test('a file with one wrong part is deleted as a whole', async () => {
   await used();
   const good = JSON.parse(onDisk());
-  for (const bad of ['', '[null]', onDisk().slice(0, -20), JSON.stringify({ ...good, v: 4 }), JSON.stringify({ ...good, chats: [null] }),
+  for (const bad of ['', '[null]', onDisk().slice(0, -20), JSON.stringify({ ...good, v: 5 }), JSON.stringify({ ...good, chats: [null] }),
     JSON.stringify({ ...good, home: { at: Date.now(), rows: [{ mine: true, text: 5 }] } }),
     JSON.stringify({ ...good, home: { at: Date.now(), rows: [{ mine: true, text: 'x'.repeat(8_001) }] } }),
     JSON.stringify({ ...good, home: { at: Date.now(), rows: [{ mine: true, text: 'x', points: 5 }] } }),
@@ -368,9 +368,9 @@ describe('what a row has to be', () => {
     expect(waiting).toBeTruthy();
     app.saved.hold(b, { pages: [page(entry(b, 'Mine'), entry(c, 'Of another thread'),
       entry(b, 'Without an owner', { subject_stream: 'hosta:lead' }), entry(b, 'Named by its pointer', { subject_stream: 'hosta:lead', pointer: { thread_id: b } }),
-      entry(b, 'Source gone', { source_missing: true }), entry(b, 'An event', { subject_kind: 'thread_event', entry_kind: 'thread_event' }))] });
+      entry(b, 'Source gone', { source_missing: true }), entry(c, 'An event of another', { subject_kind: 'thread_event', entry_kind: 'thread_event' }))] });
     app.turn('background');
-    for (const text of ['Still on its way', 'It failed', 'Of another thread', 'Without an owner', 'Source gone', 'An event']) expect(onDisk()).not.toContain(text);
+    for (const text of ['Still on its way', 'It failed', 'Of another thread', 'Without an owner', 'Source gone', 'An event of another']) expect(onDisk()).not.toContain(text);
     expect(texts(app.saved.chat(b))?.sort()).toEqual(['Mine', 'Named by its pointer']);
   });
   test('a thread the service has not confirmed on this connection is not taken', async () => {

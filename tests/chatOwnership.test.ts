@@ -29,7 +29,8 @@ function bind(paths: string[], files: Record<string, string> = {}) {
   host.resolveModuleNames = (names, from) => names.map(name => /^(\.|[@~]\/)/.test(name)
     ? ts.resolveModuleName(name, from, options, host).resolvedModule : undefined);
   const program = ts.createProgram(paths.map(path => resolve(path)), options, host);
-  return { file: (path: string) => program.getSourceFile(resolve(path))!, checker: program.getTypeChecker() };
+  return { file: (path: string) => program.getSourceFile(resolve(path))!, checker: program.getTypeChecker(),
+    files: () => program.getSourceFiles().map(file => file.fileName) };
 }
 
 function originalName(checker: ts.TypeChecker, node: ts.Node, seen = new Set<ts.Symbol>()): string {
@@ -227,6 +228,21 @@ test('rejects local declarations and namespace accesses behind a chain of re-exp
   })).toEqual(expect.arrayContaining([expect.stringContaining('FlatList')]));
 });
 
+// The live question card and its saved picture draw the same parts, and the picture can do nothing.
+const questionLooks = 'src/components/questions/QuestionCardStill.tsx';
+const acts = (files: string[]) => files.filter(file => /\/(pentacleStream|secretEntry|QuestionLaterAction|questionCardStore|MobileQuestions|submitDeckAnswers)\.tsx?$/.test(file));
+test('what a question looks like reaches no stream, no secret and no action, not even through another file', () => {
+  const reached = bind([questionLooks]).files();
+  expect(reached).toContain(resolve(questionLooks));
+  expect(acts(reached)).toEqual([]);
+});
+
+test('rejects a question part that reaches the stream through another file', () => {
+  const reached = bind(['part.tsx'], { 'part.tsx': "import { mark } from './mark';",
+    'mark.ts': "import { useSecretSaving } from './src/components/questions/typed/secretEntry'; export const mark = useSecretSaving;" }).files();
+  expect(acts(reached).length).toBeGreaterThan(0);
+});
+
 // Follow the value from the shared assembler to the list. The two source
 // components and their common wrapper are identified by their use sites.
 test('Chat owns one row assembly and one viewport mount', () => {
@@ -271,6 +287,14 @@ test('Chat owns one row assembly and one viewport mount', () => {
   const inert = ts.isCallExpression(still.node) ? [] : still.node.attributes.properties.map(prop => prop.getText());
   expect(inert).toEqual(expect.arrayContaining(['disabled', 'conversationVisible={false}', 'onFocus={nothing}', 'onError={nothing}']));
   expect(inert.filter(prop => /^(onSend|onRecording|record|registration|threadVoiceDestination|\{)/.test(prop))).toEqual([]);
+  // A saved row is the live row told to be a picture. It gets its words, its colours and the photos the phone
+  // still holds: no stream, no handler, and it fetches nothing.
+  const pictures = (sites.get('TranscriptRow') ?? []).filter(site => site.owner?.name?.text === 'StillRow');
+  expect(pictures.length).toBe(1);
+  const given = ts.isCallExpression(pictures[0].node) ? [] : pictures[0].node.attributes.properties.map(prop => prop.getText().split('=')[0]);
+  expect(given.sort()).toEqual(['attachments', 'chrome', 'item', 'still']);
+  const inPicture = [...sites].filter(([, found]) => found.some(site => site.owner?.name?.text === 'StillRow')).map(([name]) => name);
+  expect(inPicture.sort()).toEqual(['TranscriptRow', 'renderAttachmentsFromCache', 'useMemo']);
   expect(only('useChatDraft').owner?.name?.text).toBe('ComposerBar');
   expect(only('useStagedAttachments').owner?.name?.text).toBe('useChatDraft');
   expect(only('DeliveryControls').owner?.name?.text).toBe('LedgerChat');

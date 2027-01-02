@@ -10,6 +10,7 @@ import { decodeAssistantHomeHistory, type ThreadTimelineKey, type ThreadTimeline
 import { useAssistantIdentity, ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
 import AssistantHeader from '../../src/components/assistant/AssistantHeader';
 import { SavedCover } from '../../src/components/threads/SavedChat';
+import { savedThreads } from '../../src/services/savedThreads';
 import { LatestThreads } from '../../src/components/assistant/LatestThreads';
 import { selectPendingQuestionCount } from '../../src/components/questions/questionSelectors';
 import { selectOpenLaneCount, selectWorkLaneCounts } from '../../src/services/workLanes';
@@ -36,7 +37,8 @@ function AssistantScreen() {
   const identity = useAssistantIdentity();
   const header = {
     identity,
-    pending: selectPendingQuestionCount(state),
+    // Until the service has said which questions wait, the button keeps the number it showed last.
+    pending: selectPendingQuestionCount(state) || (state.hasHydrated ? 0 : savedThreads.home()?.below?.asked ?? 0),
     lanes: state.workLanes ? selectOpenLaneCount(state) : undefined, blocked: selectWorkLaneCounts(state).blocked,
     working: assistantSession?.working === true,
   };

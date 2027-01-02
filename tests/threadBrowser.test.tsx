@@ -367,8 +367,8 @@ describe('the thread header', () => {
     // A dropped connection leaves the conversation, but the lead is no longer verified.
     view.rerender(tree(null));
     expect(screen.getByLabelText('Message input')).toBeTruthy();
-    // Its lane is being read again too: blank, not unavailable.
-    expect(meta()).toBe('');
+    // The list still knows the lane. Only the unverified lead details leave.
+    expect(meta()).toBe('Projects');
   });
 
   test('names a state other than open', async () => {

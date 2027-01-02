@@ -904,7 +904,9 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     const filing = verified ? reads.filing(thread.id, 'show') : undefined;
     const inventory = laneInventory ?? null;
     // Legacy filing labels remain readable even if an older server omits sequence.
-    const lane = isSelected && show && !unconfirmed ? threadLaneLabel(show.filing?.sequence !== undefined ? { filing } : show, inventory, laneInventoryCurrent, !verified && !selected.unavailable) : thread.lane;
+    // A name that is still being read leaves the one the list shows.
+    const own = isSelected && show && !unconfirmed ? threadLaneLabel(show.filing?.sequence !== undefined ? { filing } : show, inventory, laneInventoryCurrent, !verified && !selected.unavailable) : '';
+    const lane = own === '' ? thread.lane : own;
     const decoration = isSelected ? threadLaneDecoration(filing, inventory, laneInventoryCurrent, palette.muted) : undefined;
     return {
     ...thread,
@@ -923,6 +925,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     unconfirmed,
     lifecycle: verified ? show.state : undefined,
     recap: verified && authorized && !waiting && recap.threadId === thread.id ? recap.note : undefined,
+    recapRead: selected?.threadId === thread.id && recap.decided,
     title: selected?.threadId === thread.id && selected.show ? selected.show.title ?? thread.title : thread.title,
     unavailable: selected?.threadId === thread.id && selected.unavailable,
     hideContent: denied,

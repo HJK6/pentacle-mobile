@@ -1,4 +1,4 @@
-import { renderHook } from '@testing-library/react-native';
+import { act, renderHook } from '@testing-library/react-native';
 import useTranscriptQuestionBackfill from '../src/hooks/useTranscriptQuestionBackfill';
 import { listNotifications } from '../src/services/pentacleStream';
 
@@ -45,4 +45,36 @@ test('cold chat retrieves recent answers without an event and older loaded answe
   rerender(false);
   rerender(true);
   expect(list).toHaveBeenCalledTimes(4);
+});
+
+test('a failed read is not read: it says so only when what it asked has been answered', async () => {
+  const items = [{ eventCase: 'agent-question-answer', notificationId: 'older-answer' }];
+  const fail = () => list.mockRejectedValueOnce(new Error('closed'));
+  const open = (first: boolean) => renderHook<boolean, boolean>(enabled =>
+    useTranscriptQuestionBackfill('sample:chat', enabled, items, true), { initialProps: first });
+  const rest = () => act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+
+  // The page of recent answers fails, the exact read succeeds.
+  fail();
+  const recent = open(true);
+  await rest();
+  expect(recent.result.current).toBe(false);
+  // The next connection asks both again.
+  recent.rerender(false);
+  recent.rerender(true);
+  await rest();
+  expect(list).toHaveBeenCalledTimes(4);
+  expect(recent.result.current).toBe(true);
+
+  // The exact read fails, the page of recent answers succeeds.
+  list.mockClear();
+  list.mockResolvedValueOnce([]);
+  fail();
+  const exact = open(true);
+  await rest();
+  expect(exact.result.current).toBe(false);
+  exact.rerender(false);
+  exact.rerender(true);
+  await rest();
+  expect(exact.result.current).toBe(true);
 });

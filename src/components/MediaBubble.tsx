@@ -51,6 +51,8 @@ export interface MediaBubbleProps {
   onError?: () => void;
   testID: string;
   borderColor: string;
+  /** In the picture of a saved chat, which reports nothing. */
+  still?: boolean;
 }
 
 export function MediaBubble({
@@ -61,6 +63,7 @@ export function MediaBubble({
   onError,
   testID,
   borderColor,
+  still = false,
 }: MediaBubbleProps) {
   // Each source owns its state, so a late callback of an earlier one settles nothing.
   const [drawn, setDrawn] = useState('');
@@ -77,8 +80,8 @@ export function MediaBubble({
   const sourceKind = uri.startsWith('file:') ? 'local' : uri.startsWith('http') ? 'remote' : 'other';
   useEffect(() => {
     // Report state without attachment URLs, local paths or image content.
-    logTelemetry(TELEMETRY_EVENTS.CHAT_IMAGE_LOAD_STATE, { state: loadState, source: sourceKind });
-  }, [loadState, sourceKind]);
+    if (!still) logTelemetry(TELEMETRY_EVENTS.CHAT_IMAGE_LOAD_STATE, { state: loadState, source: sourceKind });
+  }, [loadState, sourceKind, still]);
 
   return (
     <TouchableOpacity

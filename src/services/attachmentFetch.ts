@@ -61,6 +61,21 @@ export function renderAttachmentsWithLocalUris(attachments?: ChatAttachment[]): 
   return renderAttachments.length > 0 ? renderAttachments : undefined;
 }
 
+/**
+ * The attachments as a row shows them once they are fetched, from what this phone keeps of them and without asking
+ * for anything. A picture that the phone no longer keeps leaves its place empty.
+ */
+export function renderAttachmentsFromCache(attachments?: ChatAttachment[]): RenderAttachment[] | undefined {
+  if (!attachments?.length) return undefined;
+  const kept = (attachment: ChatAttachment) => { const { uri } = attachment as AttachmentWithLocalUri; return typeof uri === 'string' && uri ? uri : cachePath(attachment); };
+  return attachments.map<RenderAttachment>((attachment, attachmentIndex) => {
+    const video = chatVideoAttachment(attachment);
+    if (video) return { kind: 'video' as const, attachment, uri: kept(video.still) };
+    if (!isImageAttachment(attachment.mime)) return { kind: 'file' as const, uri: '', attachment };
+    return { uri: kept(attachment), width: attachment.width, height: attachment.height, attachmentIndex };
+  });
+}
+
 /** The viewer uses the same local/cache resolver as transcript rows, including unmounted rows. */
 export async function resolveImageAttachment(
   attachment: ChatAttachment,

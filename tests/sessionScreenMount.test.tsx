@@ -663,6 +663,82 @@ test('history-recovery case: a summary that advances past the newest stored even
   });
 });
 
+test.each([
+  // The summary counts an event the phone never gets as a row.
+  ['answered without a newer event, waits longer each time', true, 4, 6],
+  ['that fails, comes again at the usual pace', false, 15, 20],
+] as const)('history-recovery case: a refetch %s', async (_name, answers, least, most) => {
+  const SessionScreen = require('../app/pentacle/session/[streamId]').default;
+  const rendered = render(<SessionScreen />);
+  await flushPendingWork();
+  (requestStreamEvents as jest.Mock).mockClear();
+  if (!answers) (requestStreamEvents as jest.Mock).mockRejectedValue(new Error('request timed out'));
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const summary = (last_event_at: string) => {
+    mockState = { ...mockState, sessions: [{ ...mockState.sessions[0], last_event_at }] };
+    rendered.rerender(<SessionScreen />);
+  };
+  const seconds = async (count: number) => {
+    for (let second = 0; second < count; second += 1) {
+      await act(async () => { jest.advanceTimersByTime(1000); await Promise.resolve(); });
+    }
+  };
+  summary('2026-05-08T00:05:00Z');
+  await seconds(80);
+  const reads = (requestStreamEvents as jest.Mock).mock.calls.length;
+  expect(reads).toBeGreaterThanOrEqual(least);
+  expect(reads).toBeLessThanOrEqual(most);
+
+  // A newer event in hand starts at the usual pace again.
+  mockState = { ...mockState, events: [...mockState.events, { ...mockState.events[0], daemon_seq: 9, timestamp: '2026-05-08T00:05:00Z', text: 'newer' }] };
+  summary('2026-05-08T00:06:00Z');
+  (requestStreamEvents as jest.Mock).mockClear();
+  await seconds(10);
+  expect((requestStreamEvents as jest.Mock).mock.calls.length).toBeGreaterThanOrEqual(2);
+  warn.mockRestore();
+});
+
+test.each(['the chat comes back to the front', 'the app comes back to the front', 'the summary names a new message'])('history-recovery case: the wait is short again once %s', async (event) => {
+  const { AppState } = require('react-native');
+  const before = AppState.addEventListener.mock.calls.length;
+  const SessionScreen = require('../app/pentacle/session/[streamId]').default;
+  const rendered = render(<SessionScreen />);
+  await flushPendingWork();
+  const session = (fields: object) => {
+    mockState = { ...mockState, sessions: [{ ...mockState.sessions[0], ...fields }] };
+    rendered.rerender(<SessionScreen />);
+  };
+  const seconds = async (count: number) => {
+    for (let second = 0; second < count; second += 1) {
+      await act(async () => { jest.advanceTimersByTime(1000); await Promise.resolve(); });
+    }
+  };
+  // An event the phone never gets: the wait has grown to a minute.
+  session({ last_event_at: '2026-05-08T00:05:00Z' });
+  await seconds(70);
+  (requestStreamEvents as jest.Mock).mockClear();
+  await seconds(8);
+  expect(requestStreamEvents).not.toHaveBeenCalled();
+  if (event === 'the chat comes back to the front') {
+    mockIsFocused = false;
+    rendered.rerender(<SessionScreen />);
+    await seconds(1);
+    mockIsFocused = true;
+    rendered.rerender(<SessionScreen />);
+  } else if (event === 'the app comes back to the front') {
+    const turn = (state: string) => act(async () => { AppState.addEventListener.mock.calls.slice(before).forEach(([, listener]: [string, (next: string) => void]) => listener(state)); });
+    await turn('background');
+    await seconds(70);
+    // Nobody looks: nothing is read.
+    expect(requestStreamEvents).not.toHaveBeenCalled();
+    await turn('active');
+  } else {
+    session({ last_event_at: '2026-05-08T00:06:00Z', last_text: 'The answer.' });
+  }
+  await seconds(5);
+  expect((requestStreamEvents as jest.Mock).mock.calls.map((call) => call[2].purpose)).toContain('freshness-guard');
+});
+
 test('history-recovery case: freshness refetch still runs while mount history is in flight', async () => {
   const SessionScreen = require('../app/pentacle/session/[streamId]').default;
   let resolveMountFetch: ((events: unknown[]) => void) | null = null;

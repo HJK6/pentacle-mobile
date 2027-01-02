@@ -24,6 +24,7 @@ import type { MachineName } from '../../constants/Colors';
 import ArcaneRingFrame from './ArcaneRingFrame';
 import Starfield from './Starfield';
 import QuestionLaterAction from './questions/QuestionLaterAction';
+import { CustomChoice, QuestionChoice, questionStyles, QuestionWords } from './questions/QuestionCardStill';
 import { isSecretQuestion, serializeTypedAnswer, toggleChoice, typedAnswered, typedCanSend, typedCardOf } from './questions/typed/typedAnswer';
 import { CodeField } from './questions/typed/TypedFields';
 import { useSecretSaving } from './questions/typed/secretEntry';
@@ -294,9 +295,7 @@ export function splitPromptHead(prompt: string) {
     : { head: prompt.slice(0, index + 1), context: prompt.slice(index + 2).trim() };
 }
 
-export function splitSentences(description: string) {
-  return (description.match(/[\s\S]*?[.!?]+(?=\s|$)|[\s\S]+$/g) || []).map(sentence => sentence.trim()).filter(Boolean);
-}
+export { splitSentences } from './questions/QuestionCardStill';
 
 export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp, onChange, onInputFocus, onInputBlur, compact = false, testPrefix = 'question' }: {
   entry: MobileQuestionEntry;
@@ -337,12 +336,9 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
   };
   const choiceDisabled = disabled || hasCode;
   return (
-    <View testID={testPrefix === 'question' ? `question-card-${question.index}` : `${testPrefix}-one`} style={styles.questionOne}>
-      <View style={styles.promptBlock}>
-        <Text testID={`${testPrefix}-prompt`} style={[styles.prompt, compact && styles.compactPrompt]}>{compact ? question.prompt : head}</Text>
-        {!compact && context ? <Text testID={`${testPrefix}-context`} style={styles.promptContext}>{context}</Text> : null}
-      </View>
-      <View style={[styles.options, compact && styles.compactOptions]}>
+    <View testID={testPrefix === 'question' ? `question-card-${question.index}` : `${testPrefix}-one`} style={questionStyles.questionOne}>
+      <QuestionWords title={compact ? question.prompt : head} words={compact ? undefined : context} compact={compact} testPrefix={testPrefix} />
+      <View style={[questionStyles.options, compact && styles.compactOptions]}>
       {code ? (
         <CodeField draft={draft} accent={accent} testPrefix={testPrefix}
           inputId={freeText ? (testPrefix === 'question' ? `question-freetext-${question.index}` : `${testPrefix}-free-text`) : undefined}
@@ -357,7 +353,7 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
           <View
             key={option.index}
             testID={`${testPrefix}-option-container-${option.index}`}
-            style={[styles.optionContainer, selected && { borderColor: accent, backgroundColor: `${accent}1e` }]}
+            style={[questionStyles.optionContainer, selected && { borderColor: accent, backgroundColor: `${accent}1e` }]}
           >
             <Pressable
               testID={`${testPrefix}-option-${option.index}`}
@@ -365,26 +361,14 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
               accessibilityState={{ disabled: !!choiceDisabled, checked: selected }}
               disabled={choiceDisabled}
               onPress={() => select(option.index)}
-              style={styles.option}
+              style={questionStyles.option}
             >
-              <View style={[styles.optionMarker, selected && { borderColor: accent, backgroundColor: accent }]} />
-              <View style={styles.optionCopy}>
-                <Text style={[styles.optionLabel, !selected && { color: accent }, compact && styles.compactOptionLabel]}>{option.label}</Text>
-                {option.description ? (
-                  compact ? <Text testID={`${testPrefix}-option-description-${option.index}`} style={[styles.optionDescription, styles.compactOptionDescription]}>{option.description}</Text>
-                    : <View style={styles.descriptionBlock}>
-                      <Text testID={`${testPrefix}-option-description-${option.index}`} style={[styles.optionDescription, selected && { color: Tokens.palette.text }]}>{splitSentences(option.description)[0]}</Text>
-                      {splitSentences(option.description).slice(1).map((sentence, index) => <View key={index} style={styles.bulletRow}>
-                        <Text style={[styles.bulletText, { color: accent, opacity: 0.7 }]}>·</Text>
-                        <Text style={[styles.bulletText, { flex: 1 }]}>{sentence}</Text>
-                      </View>)}
-                    </View>
-                ) : null}
-              </View>
+              <QuestionChoice label={option.label} description={option.description} accent={accent} selected={selected} compact={compact}
+                testID={`${testPrefix}-option-description-${option.index}`} />
             </Pressable>
             {selected && !draft.customOpen && option.index === noteOptionIndex && !isSecretQuestion(question) ? (
-              <View testID={`${testPrefix}-selected-note-${option.index}`} style={styles.optionNoteRow}>
-                <Text style={[styles.noteGlyph, { color: accent }]}>⌁</Text>
+              <View testID={`${testPrefix}-selected-note-${option.index}`} style={questionStyles.optionNoteRow}>
+                <Text style={[questionStyles.noteGlyph, { color: accent }]}>⌁</Text>
                 <TextInput
                   testID={testPrefix === 'question' ? `question-note-${question.index}` : `${testPrefix}-note`}
                   value={draft.note}
@@ -396,7 +380,7 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
                   editable={!disabled}
                   multiline
                   numberOfLines={2}
-                  style={[styles.textarea, { borderColor: `${accent}66` }]}
+                  style={[questionStyles.textarea, { borderColor: `${accent}66` }]}
                 />
               </View>
             ) : null}
@@ -405,11 +389,11 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
       })}
       {selectedPreview ? (
         <ScrollView testID={`question-option-preview-${question.index}`} horizontal>
-          <Text testID={`question-option-preview-text-${question.index}`} style={styles.optionDescription}>{selectedPreview}</Text>
+          <Text testID={`question-option-preview-text-${question.index}`} style={questionStyles.optionDescription}>{selectedPreview}</Text>
         </ScrollView>
       ) : null}
       {allowCustom ? (
-        <View testID={`${testPrefix}-custom-container`} style={[styles.optionContainer, draft.customOpen && { borderColor: accent, backgroundColor: `${accent}1e` }]}>
+        <View testID={`${testPrefix}-custom-container`} style={[questionStyles.optionContainer, draft.customOpen && { borderColor: accent, backgroundColor: `${accent}1e` }]}>
           <Pressable
             testID={`${testPrefix}-custom-toggle`}
             accessibilityRole={question.multiSelect ? 'checkbox' : 'radio'}
@@ -422,10 +406,9 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
               customText: draft.customOpen ? '' : draft.note || draft.customText,
               note: draft.customOpen ? draft.note : '',
             })}
-            style={styles.option}
+            style={questionStyles.option}
           >
-            <View style={[styles.optionMarker, (draft.customOpen || draft.customText) && { borderColor: accent }]} />
-            <Text style={[styles.optionLabel, !draft.customOpen && { color: accent }, compact && styles.compactOptionLabel]}>Custom</Text>
+            <CustomChoice accent={accent} open={draft.customOpen} marked={draft.customOpen || !!draft.customText} compact={compact} />
           </Pressable>
           {draft.customOpen ? (
             <TextInput
@@ -439,13 +422,13 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
               editable={!choiceDisabled}
               multiline
               numberOfLines={3}
-              style={[styles.textarea, styles.customTextarea, { borderColor: `${accent}66` }]}
+              style={[questionStyles.textarea, styles.customTextarea, { borderColor: `${accent}66` }]}
             />
           ) : null}
         </View>
       ) : null}
       {freeText ? (
-        <View style={styles.optionContainer}>
+        <View style={questionStyles.optionContainer}>
           {!code ? <TextInput
             testID={testPrefix === 'question' ? `question-freetext-${question.index}` : `${testPrefix}-free-text`}
             value={draft.text}
@@ -462,10 +445,10 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
               onInputBlur?.();
               if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../utils/m1Diagnostic').m1Diagnostic('focus', { origin: 'question_free_text', target: event.nativeEvent.target, state: 'blurred' });
             }}
-            style={[styles.textarea, { borderColor: `${accent}66` }]}
+            style={[questionStyles.textarea, { borderColor: `${accent}66` }]}
           /> : null}
-          <View style={styles.optionNoteRow}>
-            <Text style={[styles.noteGlyph, { color: accent }]}>⌁</Text>
+          <View style={questionStyles.optionNoteRow}>
+            <Text style={[questionStyles.noteGlyph, { color: accent }]}>⌁</Text>
             <TextInput
               testID={testPrefix === 'question' ? `question-note-${question.index}` : `${testPrefix}-note`}
               value={draft.note}
@@ -477,7 +460,7 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
               editable={!choiceDisabled}
               multiline
               numberOfLines={2}
-              style={[styles.textarea, { borderColor: `${accent}66` }]}
+              style={[questionStyles.textarea, { borderColor: `${accent}66` }]}
             />
           </View>
         </View>
@@ -745,28 +728,8 @@ const styles = themedStyles(() => ({
   closeText: { color: Tokens.palette.dim, fontSize: 24, fontWeight: '200' },
   overlayBody: { flex: 1 },
   overlayBodyContent: { paddingVertical: 20, paddingHorizontal: 16 },
-  questionOne: { gap: 13 },
-  prompt: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 16.5, lineHeight: 22 },
-  compactPrompt: { fontSize: 16, lineHeight: 20.2, marginBottom: 2 },
-  promptBlock: { gap: 7 },
-  promptContext: { color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 13.5, lineHeight: 20 },
-  options: { gap: 9 },
   compactOptions: { gap: 13 },
-  descriptionBlock: { gap: 4, marginTop: 2 },
-  bulletRow: { flexDirection: 'row', gap: 7 },
-  bulletText: { color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 12.5, lineHeight: 17.5 },
   cardSkipButton: { minHeight: 38, paddingHorizontal: 12, borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4, justifyContent: 'center' },
-  optionContainer: { borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4, overflow: 'hidden' },
-  option: { minHeight: 58, paddingHorizontal: 14, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  optionMarker: { width: 15, height: 15, borderRadius: 8, borderWidth: 1, borderColor: Tokens.palette.muted },
-  optionCopy: { flex: 1, gap: 3 },
-  optionLabel: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 15 },
-  compactOptionLabel: { fontSize: 14.5 },
-  optionDescription: { color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 13, lineHeight: 18 },
-  compactOptionDescription: { fontSize: 12.5, lineHeight: 17.5 },
-  optionNoteRow: { paddingHorizontal: 14, paddingBottom: 12, flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  noteGlyph: { fontSize: 15, lineHeight: 22, opacity: 0.7 },
-  textarea: { flex: 1, minHeight: 58, borderWidth: 1, borderRadius: 4, color: Tokens.palette.text, backgroundColor: Tokens.palette.codePanel, paddingHorizontal: 12, paddingVertical: 10, fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 21, textAlignVertical: 'top' },
   customTextarea: { marginHorizontal: 14, marginBottom: 12, minHeight: 78 },
   warning: { color: Tokens.palette.amber, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 10, marginTop: 8 },
   footer: { borderTopWidth: 1, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 26, gap: 13, backgroundColor: Tokens.palette.ink },

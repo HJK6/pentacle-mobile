@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { placeThreadFilings, threadFilingLabel, threadFilingTarget, type ThreadFilingCard } from 'pentacle-chat-core';
 import { useActiveTheme } from '../../../constants/themes';
 import { Fonts } from '../../../constants/Colors';
+import type { SavedFiling } from '../../services/savedParts';
 
 export type FilingTarget = NonNullable<ReturnType<typeof threadFilingTarget>>;
 type PlacedCard = ThreadFilingCard & { size?: { height?: number } };
@@ -38,6 +39,34 @@ export function ThreadFilingCards({ cards, onOpen }: { cards: readonly PlacedCar
   return <>{cards.map(card => <FilingCard key={filingKey(card)} card={card} onOpen={onOpen} />)}</>;
 }
 
+/** The words of one line of a card, live and saved. */
+function FilingCopy({ label, name, opens }: { label: string; name: string; opens?: boolean }) {
+  const { palette: p } = useActiveTheme();
+  return <>
+    <Text style={[styles.label, { color: p.muted }]}>{label}</Text>
+    <Text style={[styles.name, { color: p.text }]}>{name}</Text>
+    {!!opens && <Text style={[styles.arrow, { color: p.muted }]} accessible={false}>›</Text>}
+  </>;
+}
+
+/** What the cards of a row show, for the saved copy of a chat. A card that only holds a place is left out. */
+export function savedFilings(cards: readonly PlacedCard[] | undefined): SavedFiling[] | undefined {
+  const kept = cards?.filter(card => card.items.length).map(card => ({ items: card.items.map(item => ({ label: threadFilingLabel(item), name: item.name,
+    ...(threadFilingTarget(item) && { opens: true as const }) })) }));
+  return kept?.length ? kept : undefined;
+}
+
+/** The cards of a saved chat: the same marks and lines, and nothing opens. */
+export function StillFilingCards({ cards }: { cards: readonly SavedFiling[] }) {
+  const { palette: p } = useActiveTheme();
+  return <>{cards.map((card, at) => <View key={at} style={styles.card} testID="thread-filing-card-still">
+    <View style={styles.mark} accessible={false} testID="thread-filing-mark"><View style={[styles.dot, { backgroundColor: p.muted }]} /></View>
+    <View style={styles.rows}>{card.items.map((item, index) => <View key={index} accessible accessibilityLabel={`${item.label}: ${item.name}`} style={styles.row}>
+      <FilingCopy {...item} />
+    </View>)}</View>
+  </View>)}</>;
+}
+
 function FilingCard({ card, onOpen }: { card: PlacedCard; onOpen: (target: FilingTarget) => void }) {
   const { palette: p } = useActiveTheme();
   const { size } = card;
@@ -48,11 +77,7 @@ function FilingCard({ card, onOpen }: { card: PlacedCard; onOpen: (target: Filin
       {card.items.map(item => {
         const label = threadFilingLabel(item), target = threadFilingTarget(item);
         const key = item.kind + ' ' + item.id;
-        const copy = <>
-          <Text style={[styles.label, { color: p.muted }]}>{label}</Text>
-          <Text style={[styles.name, { color: p.text }]}>{item.name}</Text>
-          {!!target && <Text style={[styles.arrow, { color: p.muted }]} accessible={false}>›</Text>}
-        </>;
+        const copy = <FilingCopy label={label} name={item.name} opens={!!target} />;
         return target ? <Pressable key={key} testID={`thread-filing-${item.kind}-${item.id}`}
           accessibilityRole="button" accessibilityLabel={`${label}: ${item.name}`} onPress={() => onOpen(target)}
           hitSlop={ROW_SLOP} style={styles.row}>{copy}</Pressable>

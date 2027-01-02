@@ -932,8 +932,6 @@ type PendingRequest = {
   assistantOrigins?: OriginRead;
   heldPublicationChunk?: boolean;
   repeatPairedPage?: () => Promise<PentacleEvent[]>;
-  // The phone's own count of older reads was at the service's limit when this one was sent.
-  olderReadAtLimit?: boolean;
   awaitingAssistantInventory?: boolean;
   streamEventsStreamId?: string;
   streamEventsPurpose?: StreamEventsRequestPurpose;
@@ -5530,6 +5528,13 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
     return;
   }
 
+  // A design review's comments changed on some client (docs/dashboard-gallery.md § Comments on a design review).
+  // It carries no content; Design re-reads. pentacleAssets keeps report rows only and ignores it.
+  if (message.type === 'design_review.update') {
+    assetFrameListeners.forEach((listener) => listener(message));
+    return;
+  }
+
   if ((message.type === 'secret.put.ok' || message.type === 'secret.put.error') && typeof message.request_id === 'string') {
     if (pendingRequests.get(message.request_id)?.requestPrefix === 'secret.put') settlePendingRequest(message.request_id)?.resolve(message);
     return;
@@ -6683,7 +6688,7 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
     let cursorChanged = false;
     // A detached page moves no cursor and no start mark, limited or not; a limited answer stays a pause.
     if (stores) {
-      const limited = !newestRead && olderAnswerLimited(message, accumulated.length, false, pending.olderReadAtLimit);
+      const limited = !newestRead && olderAnswerLimited(message, accumulated.length, false);
       if (verdict === 'cut') moveChatPosition(token.streamId, Math.min(...numbers));
       cursorChanged = noteCompletedStreamEventsRequest(token.streamId, accumulated, pending, message.has_more, limited) || verdict === 'cut';
     } else if (!detachedOlderPage && (message.complete === false || message.history_limited === true || rehydrateFailed)
@@ -7762,7 +7767,7 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
       if (options.optimisticId) unansweredWrites.set(options.optimisticId, (unansweredWrites.get(options.optimisticId) ?? 0) + 1);
     }
     options.onDispatched?.(request_id, myGen);
-    pending.olderReadAtLimit = noteOlderRead(payload, requestPrefix);
+    noteOlderRead(payload, requestPrefix);
     socket.send(JSON.stringify({ ...payload, request_id }));
     if (
       requestPrefix === 'spawn.v2' &&
@@ -8100,10 +8105,10 @@ type OriginRead = {
 type OriginIdentity = { streamId: string; generation?: string; protectedHome?: boolean; refreshed?: boolean };
 const ORIGIN_REFRESH = 'assistant-origins';
 const ORIGIN_PAGE_LIMIT = 500;
-// The service answers a phone's older reads (before_daemon_seq) for one stream and connection with no rows past
+// A service can answer a phone's older reads (before_daemon_seq) for one stream and connection with no rows past
 // six in a minute, three of them for origin reads. The phone keeps its own count, with a margin for the
-// service's clock: origin work waits for room, and the count reads an empty answer to the user's own paging,
-// which is always sent, as a pause rather than the start of history.
+// service's clock: origin work waits for room. The user's own paging is always sent, and only the service's
+// own word makes an empty answer to it a pause rather than the start of history.
 const OLDER_READS_PER_MINUTE = 6;
 const ORIGIN_OLDER_READS_PER_MINUTE = 3;
 const OLDER_READ_WINDOW_MS = 65_000;
@@ -8125,20 +8130,16 @@ export function olderReadRoomIn(streamId: string): number {
   if (recent.length < OLDER_READS_PER_MINUTE) return 0;
   return Math.max(0, recent[recent.length - OLDER_READS_PER_MINUTE].at + OLDER_READ_WINDOW_MS - Date.now());
 }
-// Counts an older read as it is sent, and says whether the count, this read included, is then at the limit.
+// Counts an older read as it is sent.
 function noteOlderRead(payload: Record<string, unknown>, requestPrefix: string) {
-  if (payload.type !== 'request_stream_events' || typeof payload.before_daemon_seq !== 'number') return undefined;
-  const recent = recentOlderReads(String(payload.stream_id));
-  recent.push({ at: Date.now(), origin: requestPrefix === ORIGIN_REFRESH });
-  return recent.length >= OLDER_READS_PER_MINUTE;
+  if (payload.type !== 'request_stream_events' || typeof payload.before_daemon_seq !== 'number') return;
+  recentOlderReads(String(payload.stream_id)).push({ at: Date.now(), origin: requestPrefix === ORIGIN_REFRESH });
 }
-// The one test for an answer the limit emptied: the service's own field first, and for a service without it,
-// no rows from a read sent while the phone's count was at the limit, however late it answers (an origin read: no
-// rows and incomplete for a window that holds rows).
-function olderAnswerLimited(message: Record<string, unknown>, rows: number, origin: boolean, atLimit = false) {
+// The one test for an answer the limit emptied: the service's own field, and for an origin read from a service
+// without it, no rows and incomplete for a window that holds rows.
+function olderAnswerLimited(message: Record<string, unknown>, rows: number, origin: boolean) {
   if (message.history_limited === true) return true;
-  if (rows > 0) return false;
-  return origin ? message.complete === false : atLimit;
+  return origin && rows === 0 && message.complete === false;
 }
 let assistantInventory: PentacleSessionSummary | undefined;
 // After a plain socket close the accepted colours stay on screen for the

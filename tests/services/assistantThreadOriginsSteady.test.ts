@@ -883,7 +883,8 @@ test('a wider window that covers a twice limited one starts its own tries', asyn
   expect(labels()[0]).toEqual(forThread(b));
 });
 
-test.each([true, false])('an empty limited page (field %s) is a pause: it is sent, ends nothing, and a pull after the minute gets rows', async field => {
+test('an empty page that the service marks as limited is a pause: it is sent, ends nothing, and a pull after the minute gets rows', async () => {
+  const field = true;
   admitted = []; served.clear();
   await fetchPage([user(5000)]);
   for (let n = 0; n < 6; n++) {
@@ -905,30 +906,21 @@ test.each([true, false])('an empty limited page (field %s) is a pause: it is sen
   expect(await eighth).toHaveLength(100);
 });
 
-// Finding 3: the evidence is taken when the read is sent. A limited answer that arrives after the count has eased
-// is still a pause, not the beginning of history.
-test('an empty unflagged page sent at the limit and answered after the count eased is a pause', async () => {
-  admitted = []; served.clear();
-  await fetchPage([user(5000)]);
-  async function page() {
-    const work = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+// Only the service's own word makes an empty answer a pause. The phone's count of its reads says nothing about
+// the reader's paging: one pull may read six pages, and an empty seventh in the same minute is the start.
+test('an empty page without the service\'s mark is the beginning of history, also as the seventh in a minute', async () => {
+  await fetchPage([user(700)]);
+  for (let n = 0; n < 6; n++) {
+    const page = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
     const top = latest().before_daemon_seq;
-    serviceReply(latest(), Array.from({length:100}, (_, i) => user(top - 100 + i)));
-    expect(await work).toHaveLength(100);
+    reply(latest(), Array.from({length:100}, (_, i) => user(top - 100 + i)));
+    expect(await page).toHaveLength(100);
   }
-  await page(); await page();
-  await wait(55);
-  for (let n = 0; n < 4; n++) await page();
-  socket.message({type:'pong'});
-  await jest.advanceTimersByTimeAsync(3000);
-  const seventh = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
-  const request = latest();
-  // The service limited it when it came (six admitted in its minute); the answer reaches the phone nine seconds later.
-  expect(admitted.filter(t => t > Date.now() - 60_000)).toHaveLength(6);
-  await wait(10);
-  reply(request, []);
-  expect(await seventh).toEqual([]);
   expect(older()).toBe(true);
+  const seventh = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  reply(latest(), []);
+  expect(await seventh).toEqual([]);
+  expect(older()).toBe(false);
 });
 
 // Finding 2: the room a walk's own further page waits for.
@@ -982,7 +974,7 @@ async function sparseStatusWalk() {
     const page = stream.requestStreamEvents(primary, 300, {purpose:'older-page'});
     if (pageReads().length > sent) {
       const read = pageReads().at(-1)!;
-      serviceReply(read, Array.from({length:300}, (_, i) => user(read.before_daemon_seq - 300 + i)));
+      serviceReply(read, Array.from({length:300}, (_, i) => user(read.before_daemon_seq - 300 + i)), true);
     }
     await page;
   }
