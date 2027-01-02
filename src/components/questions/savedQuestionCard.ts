@@ -14,8 +14,13 @@ import { isSecretQuestion, typedCardOf, typedOptions } from './typed/typedAnswer
 /** As long as a message may be, and never ending in half a character. */
 const short = (text: string) => text.slice(0, SAVED_TEXT).replace(/[\uD800-\uDBFF]$/, '');
 
-/** Every word of a saved form, to look for a credential among them. */
-const said = (part: unknown): string[] => typeof part === 'string' ? [part] : part && typeof part === 'object' ? Object.values(part).flatMap(said) : [];
+/** Every word of a saved form, to look for a credential among them. A label stands before what it names, as the card shows it. */
+const said = (part: unknown): string[] => {
+  if (typeof part === 'string') return [part];
+  if (!part || typeof part !== 'object') return [];
+  const { label, value, text } = part as Record<string, unknown>, named = value ?? text;
+  return [...(typeof label === 'string' && typeof named === 'string' ? [`${label}: ${named}`] : []), ...Object.values(part).flatMap(said)];
+};
 
 function savedBlocks(blocks: ReadQuestionCard['blocks']): SavedCardBlock[] | undefined {
   return blocks?.map((block): SavedCardBlock => {
