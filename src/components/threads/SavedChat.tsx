@@ -86,7 +86,7 @@ function SavedChat({ chat, streamId, direct, header, lineColor }: { chat: Saved;
     <View pointerEvents="none" style={StyleSheet.absoluteFill}><Starfield /></View>
     {header}
     <OriginContext.Provider value={links}>
-      <FlatList inverted data={data} extraData={`${zone}:${scheme}`} keyExtractor={entry => entry.key} renderItem={renderItem} ListHeaderComponent={below} contentContainerStyle={[styles.list, { paddingTop: styles.list.paddingTop + field }]} />
+      <FlatList inverted data={data} extraData={`${zone}:${scheme}`} keyExtractor={entry => entry.key} renderItem={renderItem} ListHeaderComponent={below} contentContainerStyle={[styles.list, { paddingTop: styles.list.paddingTop - (below ? transcriptSpacing.gap : 0) + field }]} />
     </OriginContext.Provider>
     {/* The text field of the live chat, so it is there with the first message and the live one takes its place without a change. */}
     <StillComposer streamId={direct ? streamId : undefined} chrome={chrome} onHeight={setField} />
@@ -147,6 +147,7 @@ export function SavedCover({ thread, chat, streamId = chat?.stream_id, loading =
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   // As the live list lays out its rows. The height of the text field comes on top, and the place of the block below the newest message is kept, so the messages stay where they are.
+  // The live chat has that block empty, too, with the gap of the list above it. A block of the picture stands in that place and has its own gap.
   list: { ...transcriptSpacing, paddingTop: transcriptSpacing.paddingTop + transcriptSpacing.gap, paddingBottom: 10 },
   row: { alignSelf: 'stretch' },
   words: { gap: 6 },
