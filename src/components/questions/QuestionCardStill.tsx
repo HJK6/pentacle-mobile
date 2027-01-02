@@ -121,6 +121,14 @@ export function LaneMark({ lane, accent }: { lane: string; accent: string }) {
   );
 }
 
+/** The dots of the deck with the first question on top. */
+const StillDots = ({ count, accent }: { count: number; accent: string }) => (
+  <View style={stillStyles.dots}>
+    {Array.from({ length: count }, (_, index) => (
+      <View key={index} style={[stillStyles.dot, { width: index ? 8 : 22, backgroundColor: index ? Tokens.palette.line : accent }]} />
+    ))}
+  </View>
+);
 /** An empty field of the card. It is the picture of one and takes no words. */
 const StillField = ({ accent, placeholder, lines }: { accent: string; placeholder: string; lines?: number }) => (
   <TextInput value="" editable={false} multiline numberOfLines={lines} placeholder={placeholder} placeholderTextColor={Tokens.palette.muted}
@@ -129,9 +137,10 @@ const StillField = ({ accent, placeholder, lines }: { accent: string; placeholde
 
 /**
  * The card of the saved picture: what the live card showed in the chat, with nothing chosen and nothing to tap.
+ * The body and the footer of a typed card are given by `StillQuestion`, which draws them with the live card's own.
  * With `titleOnly` the heading and the title stand alone, so it can be lower than the live card.
  */
-export function StillQuestionCard({ card }: { card: SavedQuestionCard }) {
+export function StillQuestionCard({ card, typed }: { card: SavedQuestionCard; typed?: { body: React.ReactNode; footer: React.ReactNode } }) {
   const isAssistant = card.from === getAssistantStreamId();
   const machineName = getHostMachineName(card.from.split(':')[0]);
   const accent = card.kind || isAssistant ? Tokens.palette.green : MACHINES[machineName].accent;
@@ -148,7 +157,7 @@ export function StillQuestionCard({ card }: { card: SavedQuestionCard }) {
         <View style={[styles.body, styles.cardBody]}>
           <View style={[styles.cardScroll, stillStyles.page]}>
             <View style={styles.bodyContent}>
-              {card.titleOnly ? (card.title ? card.kind ? <Text style={stillStyles.typedTitle}>{card.title}</Text>
+              {typed ? typed.body : card.titleOnly ? (card.title ? card.kind ? <Text style={stillStyles.typedTitle}>{card.title}</Text>
                 : <QuestionWords title={card.title} testPrefix="saved-question" /> : null) : (
                 <View style={questionStyles.questionOne}>
                   <QuestionWords title={card.title ?? ''} words={card.words} testPrefix="saved-question" />
@@ -177,13 +186,21 @@ export function StillQuestionCard({ card }: { card: SavedQuestionCard }) {
           </View>
         </View>
       </View>
-      {card.titleOnly ? null : (
+      {typed ? (
         <View style={[styles.footer, { borderTopColor: `${accent}22`, paddingBottom: 14 }]}>
-          <View style={stillStyles.dots}>
-            {Array.from({ length: card.count }, (_, index) => (
-              <View key={index} style={[stillStyles.dot, { width: index ? 8 : 22, backgroundColor: index ? Tokens.palette.line : accent }]} />
-            ))}
-          </View>
+          {card.count > 1 ? <>
+            <StillDots count={card.count} accent={accent} />
+            <View style={styles.typedNav}>
+              <View style={[styles.typedNavButton, stillStyles.off]}><Chevron color={accent} flip /></View>
+              <Text style={styles.typedPosition}>{`1 / ${card.count}`}</Text>
+              <View style={styles.typedNavButton}><Chevron color={accent} /></View>
+            </View>
+          </> : null}
+          {typed.footer}
+        </View>
+      ) : card.titleOnly ? null : (
+        <View style={[styles.footer, { borderTopColor: `${accent}22`, paddingBottom: 14 }]}>
+          <StillDots count={card.count} accent={accent} />
           <View style={styles.actions}>
             {card.later ? <View style={[stillStyles.later, { borderColor: accent }]}><Text style={[stillStyles.laterText, { color: accent }]}>Later</Text></View> : null}
             {card.skip ? <View style={[styles.navButton, { borderColor: `${accent}55` }]}><Text style={[styles.navText, { color: accent }]}>Skip</Text></View> : null}
@@ -227,12 +244,16 @@ export const questionCardStyles = () => ({
   navText: { fontFamily: Fonts.rajdhani.bold, fontSize: 15.5 },
   unanswered: { backgroundColor: 'transparent', borderColor: Tokens.palette.line },
   flip: { transform: [{ scaleX: -1 }] },
+  typedNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  typedNavButton: { width: 40, height: 30, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4 },
+  typedPosition: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 11, letterSpacing: 1 },
 } as const);
 const styles = themedStyles(questionCardStyles);
 
 // What the live card takes from parts that act: its dots, Later, the lane mark and the title of a typed card.
 const stillStyles = themedStyles(() => ({
   page: { overflow: 'hidden' },
+  off: { opacity: 0.6 },
   laneRing: { width: 32, height: 32, borderRadius: 16, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   laneIcon: { width: 19, height: 19, alignItems: 'center', justifyContent: 'center' },
   typedTitle: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 19, lineHeight: 24 },

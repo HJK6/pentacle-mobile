@@ -291,6 +291,19 @@ test('the newest saved message keeps the room of the empty block and the empty t
   expect((StyleSheet.flatten(list.contentContainerStyle) as { paddingTop: number }).paddingTop).toBe(transcriptSpacing.paddingTop + transcriptSpacing.gap + EMPTY_COMPOSER_HEIGHT);
 });
 
+// The films of build 90111: a quiet thread moved by the gap of the list when the live chat took over. The live chat has
+// one block below its newest message, empty or not, and the gap of the list above it.
+test('a block below the newest saved message stands in the room of the empty block, not under it', async () => {
+  app = await open([homeSession()], [saidAtHome(1, 'One.')]);
+  app.saved.holdParts('home', { below: { question: { count: 1, from: 'hosta:lead', source: 'Lead', title: 'Which colour?' } } });
+  expect(await openHome()).toHaveLength(1);
+  const { EMPTY_COMPOSER_HEIGHT, transcriptSpacing } = chat();
+  const list = screen.UNSAFE_root.findAll(({ props }) => props.inverted && props.contentContainerStyle)[0].props;
+  expect(list.ListHeaderComponent).toBeDefined();
+  const { paddingTop, gap } = StyleSheet.flatten(list.contentContainerStyle) as { paddingTop: number; gap: number };
+  expect([paddingTop, gap]).toEqual([transcriptSpacing.paddingTop + EMPTY_COMPOSER_HEIGHT, transcriptSpacing.gap]);
+});
+
 test.each(KINDS)('a thread entry shown as %s looks the same from the saved file and live', async kind => {
   const { threadEntryPresentation } = require('../src/services/threadLedger') as typeof import('../src/services/threadLedger');
   const pages = pagesOf(kind);

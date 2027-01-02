@@ -23,10 +23,12 @@ export type TypedFooterProps = {
   onChange: (draft: MobileQuestionDraft) => void;
   // A secret entry card's Save: sends the values to the store, not an answer.
   secret?: { canSave: boolean; saving: boolean; saved: boolean; onSave: () => void };
+  // The saved picture of the card names its parts apart from the live card's.
+  testPrefix?: string;
 };
 
 // The footer of a typed card. Send answers this card only; it is never a send-all.
-export default function TypedFooter({ question, draft, hasDraft, accent, sending, answered, canSkip, blocked, later, onSkip, onSend, onChange, secret }: TypedFooterProps) {
+export default function TypedFooter({ question, draft, hasDraft, accent, sending, answered, canSkip, blocked, later, onSkip, onSend, onChange, secret, testPrefix = 'questions' }: TypedFooterProps) {
   const card = typedCardOf(question)!;
   const footer = typedFooter(card, draft);
   const options = typedOptions(question);
@@ -34,7 +36,7 @@ export default function TypedFooter({ question, draft, hasDraft, accent, sending
   const primaryText = [styles.primaryText, { color: Tokens.palette.onAccent }];
   const off = sending || blocked ? styles.off : null;
   const skip = canSkip ? (
-    <Pressable testID="questions-skip" accessibilityRole="button" accessibilityState={{ disabled: sending || !!blocked }} disabled={sending || !!blocked}
+    <Pressable testID={`${testPrefix}-skip`} accessibilityRole="button" accessibilityState={{ disabled: sending || !!blocked }} disabled={sending || !!blocked}
       onPress={onSkip} style={[styles.secondary, off]}>
       <Text style={styles.secondaryText}>Skip</Text>
     </Pressable>
@@ -44,9 +46,9 @@ export default function TypedFooter({ question, draft, hasDraft, accent, sending
     if (secret.saved) return null;
     const ready = secret.canSave && !sending;
     return (
-      <View testID="questions-typed-footer" style={styles.row}>
+      <View testID={`${testPrefix}-typed-footer`} style={styles.row}>
         {skip}
-        <Pressable testID="questions-secret-save" accessibilityRole="button" accessibilityState={{ disabled: !ready }} disabled={!ready}
+        <Pressable testID={`${testPrefix}-secret-save`} accessibilityRole="button" accessibilityState={{ disabled: !ready }} disabled={!ready}
           onPress={secret.onSave} style={[ready ? primaryStyle : styles.disabledPrimary, styles.withIcon, secret.saving && styles.off]}>
           <LockIcon color={ready ? Tokens.palette.onAccent : Tokens.palette.muted} size={15} />
           <Text style={ready ? primaryText : styles.disabledText}>{secret.saving ? 'Saving' : 'Save'}</Text>
@@ -62,12 +64,12 @@ export default function TypedFooter({ question, draft, hasDraft, accent, sending
       const empty = draft.note.trim().length === 0;
       const withChoice = draft.selectedIndices.includes(approve.index);
       return (
-        <View testID="questions-typed-footer" style={styles.row}>
-          <Pressable testID="questions-feedback-cancel" accessibilityRole="button" disabled={sending}
+        <View testID={`${testPrefix}-typed-footer`} style={styles.row}>
+          <Pressable testID={`${testPrefix}-feedback-cancel`} accessibilityRole="button" disabled={sending}
             onPress={() => onChange({ ...draft, customOpen: false, note: '', selectedIndices: [] })} style={[styles.secondary, styles.secondaryWide, off]}>
             <Text style={styles.secondaryText}>Cancel</Text>
           </Pressable>
-          <Pressable testID="questions-feedback-send" accessibilityRole="button" accessibilityState={{ disabled: sending || empty }} disabled={sending || empty}
+          <Pressable testID={`${testPrefix}-feedback-send`} accessibilityRole="button" accessibilityState={{ disabled: sending || empty }} disabled={sending || empty}
             onPress={() => onSend(serializeTypedAnswer(question, draft, true), withChoice ? 'answer' : 'feedback')}
             style={[...primaryStyle, (sending || empty) && styles.off]}>
             <Text style={primaryText}>{withChoice ? 'Send with note' : 'Send feedback'}</Text>
@@ -76,12 +78,12 @@ export default function TypedFooter({ question, draft, hasDraft, accent, sending
       );
     }
     return (
-      <View testID="questions-typed-footer" style={styles.row}>
-        <Pressable testID="questions-feedback-open" accessibilityRole="button" disabled={sending}
+      <View testID={`${testPrefix}-typed-footer`} style={styles.row}>
+        <Pressable testID={`${testPrefix}-feedback-open`} accessibilityRole="button" disabled={sending}
           onPress={() => onChange({ ...draft, customOpen: true })} style={[styles.outline, { borderColor: Tokens.palette.lineStrong }, off]}>
           <Text style={styles.outlineText}>Give feedback</Text>
         </Pressable>
-        <Pressable testID="questions-review-approve" accessibilityRole="button" disabled={sending}
+        <Pressable testID={`${testPrefix}-review-approve`} accessibilityRole="button" disabled={sending}
           onPress={() => onSend({ selectedOptionIndex: approve.index }, 'approve')} style={[...primaryStyle, styles.withIcon, off]}>
           <CheckIcon color={Tokens.palette.onAccent} />
           <Text style={primaryText}>{approve.label}</Text>
@@ -92,10 +94,10 @@ export default function TypedFooter({ question, draft, hasDraft, accent, sending
 
   const ready = !blocked && typedCanSend(question, draft, hasDraft);
   return (
-    <View testID="questions-typed-footer" style={styles.row}>
+    <View testID={`${testPrefix}-typed-footer`} style={styles.row}>
       {later}
       {skip}
-      <Pressable testID="questions-typed-send" accessibilityRole="button" accessibilityState={{ disabled: sending || !ready }} disabled={sending || !ready}
+      <Pressable testID={`${testPrefix}-typed-send`} accessibilityRole="button" accessibilityState={{ disabled: sending || !ready }} disabled={sending || !ready}
         onPress={() => onSend(serializeTypedAnswer(question, draft, hasDraft))}
         style={[ready ? primaryStyle : styles.disabledPrimary, sending && styles.off]}>
         <Text style={ready ? primaryText : styles.disabledText}>{sending ? 'Sending' : footer.sendLabel}</Text>

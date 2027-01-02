@@ -9,7 +9,7 @@ import { getHostTheme } from '../config/local';
 import { threadFilmMedia } from './chatFilm';
 import { selectChatBehind } from './chatRuns';
 import * as stream from './pentacleStream';
-import type { SavedAnswered, SavedBelow, SavedFiling, SavedItem, SavedLine, SavedQuestionCard, SavedRowParts } from './savedParts';
+import type { SavedAnswered, SavedBelow, SavedCardBlock, SavedFiling, SavedItem, SavedLine, SavedQuestionCard, SavedRowParts, SavedTypedCard } from './savedParts';
 import { threadChatCache } from './threadChatCache';
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, threadQualifiedLead, type ThreadLead, type ThreadOverview, type ThreadTimeline, type ThreadTimelineEntry } from './threadLedger';
 import { threadInputRowId } from './threadSendProtocol';
@@ -238,6 +238,36 @@ function savedAnswered(value: unknown, read: Read): SavedAnswered {
   return filled({ from: some(of.from, idOf), lane: some(of.lane, read.code), source: read.text(of.source, SAVED_LINE), header: long(of.header), kind: some(of.kind, kind => savedKind(kind, read)), words: some(of.words, long),
     selected: read.list(of.selected).map(label => read.text(label, SAVED_LINE)), multi: some(of.multi, yes), text: some(of.text, long), note: some(of.note, long) });
 }
+function savedCardBlock(value: unknown, read: Read): SavedCardBlock {
+  const of = fields(value), line = (text: unknown) => read.text(text, SAVED_LINE), long = (text: unknown) => read.text(text, SAVED_TEXT);
+  const number = (part: unknown) => moment(part) ? part : wrong();
+  switch (of.type) {
+    case 'amount': return { type: 'amount', value: line(of.value), caption: long(of.caption) };
+    case 'facts': return { type: 'facts', rows: read.list(of.rows).map(row => ({ label: line(fields(row).label), value: long(fields(row).value) })) };
+    case 'text': return filled({ type: 'text' as const, text: long(of.text), label: some(of.label, line) });
+    case 'flag': return { type: 'flag', text: long(of.text) };
+    case 'meter': return filled({ type: 'meter' as const, value: number(of.value), cap: number(of.cap), proposed: some(of.proposed, number), caption: long(of.caption) });
+    case 'steps': return { type: 'steps', items: read.list(of.items).map(long) };
+    case 'list': return { type: 'list', style: of.style === 'check' || of.style === 'bullet' ? of.style : wrong(), label: line(of.label), items: read.list(of.items).map(long) };
+    case 'link': return { type: 'link', label: line(of.label) };
+    case 'preview': return filled({ type: 'preview' as const, title: long(of.title), body: long(of.body), meta: some(of.meta, line), label: some(of.label, line) });
+    default: return wrong();
+  }
+}
+/** The body of a typed card. Only what `SavedTypedCard` names: no value of a choice, no address, no picture, no field for a code. */
+function savedTypedCard(value: unknown, read: Read): SavedTypedCard {
+  const of = fields(value), line = (text: unknown) => read.text(text, SAVED_LINE), long = (text: unknown) => read.text(text, SAVED_TEXT);
+  const number = (part: unknown) => moment(part) ? part : wrong();
+  const blocks = (list: unknown) => read.list(list).map(block => savedCardBlock(block, read));
+  return filled({ prompt: long(of.prompt), header: some(of.header, long), multi: some(of.multi, yes), deadline: some(of.deadline, line),
+    recommended: some(of.recommended, amount), blocks: some(of.blocks, blocks), after: some(of.after, blocks),
+    input: some(of.input, input => { const { type, units, placeholder } = fields(input);
+      return filled({ type: type === 'number' || type === 'text' ? type : wrong(), units: some(units, list => read.list(list).map(line)), placeholder: some(placeholder, line) }); }),
+    options: read.list(of.options).map(option => { const { label, description, group, chip, entry } = fields(option);
+      return filled({ label: line(label), description: some(description, long), group: some(group, line), chip: some(chip, line),
+        entry: some(entry, stepper => { const { unit, min, max, step, initial } = fields(stepper);
+          return { unit: line(unit), min: number(min), max: number(max), step: number(step), initial: number(initial) }; }) }); }) });
+}
 /** A card that keeps its title only has no body here, whatever came with it. */
 function savedQuestion(value: unknown, read: Read): SavedQuestionCard {
   const of = fields(value), titleOnly = some(of.titleOnly, yes);
@@ -248,7 +278,7 @@ function savedQuestion(value: unknown, read: Read): SavedQuestionCard {
       const { label, description } = fields(option);
       return filled({ label: read.text(label, SAVED_LINE), description: some(description, text => read.text(text, SAVED_TEXT)) });
     })),
-    field: body(of.field, yes), later: some(of.later, yes), skip: some(of.skip, yes), lane: some(of.lane, read.code),
+    field: body(of.field, yes), typed: body(of.typed, card => savedTypedCard(card, read)), later: some(of.later, yes), skip: some(of.skip, yes), lane: some(of.lane, read.code),
     kind: some(of.kind, kind => savedKind(kind, read)), titleOnly });
 }
 function savedBelow(value: unknown, read: Read): SavedBelow {

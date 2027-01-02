@@ -367,9 +367,38 @@ describe('what the screen hands over', () => {
     expect(onDisk()).not.toContain('ghp_');
   });
 
+  test('a typed card keeps its body field by field, in the file and read back, and nothing unknown', async () => {
+    app = await open([homeSession()], [saidAtHome(1, 'Hello from Home')]);
+    const typed = { prompt: 'Buy the second hook?', header: 'Second hook', multi: true as const, deadline: 'Today', recommended: 0,
+      blocks: [{ type: 'amount' as const, value: '3 coins', caption: 'once' }, { type: 'facts' as const, rows: [{ label: 'Seller', value: 'The corner shop' }] },
+        { type: 'text' as const, text: 'It holds the lamp.', label: 'Why' }, { type: 'flag' as const, text: 'New seller' }, { type: 'meter' as const, value: 80, cap: 90, proposed: 85, caption: 'of the places' },
+        { type: 'steps' as const, items: ['Take the lamp'] }, { type: 'list' as const, style: 'check' as const, label: 'Before', items: ['It is full'] }, { type: 'link' as const, label: 'Preview the hook' },
+        { type: 'preview' as const, title: 'Bell', body: 'The bell of the door.', meta: 'Noon', label: 'Sound' }],
+      after: [{ type: 'text' as const, text: 'The old hook stays.' }], input: { type: 'number' as const, units: ['cm', 'in'], placeholder: 'Width' },
+      options: [{ label: 'Approve', description: 'Once', group: 'Buy', chip: 'Once' }, { label: 'Another number', entry: { unit: '', min: 10, max: 20, step: 1, initial: 12 } }] };
+    const unknown = { ...typed, answer: 'answer-canary', blocks: [...typed.blocks.map(block => block.type === 'link' ? { ...block, url: 'https://canary.example' } : block)],
+      options: typed.options.map(option => ({ ...option, value: 'value-canary', image: { blob: { sha: 'sha-canary' } } })), input: { ...typed.input, secret: 'input-canary' } };
+    app.saved.holdParts('home', { below: { question: { ...card({ words: undefined, options: undefined, field: undefined, typed: unknown as never }) } } });
+    leave();
+    expect(onDisk()).not.toContain('canary');
+    expect(app.saved.home()!.below!.question!.typed).toEqual(typed);
+  });
+
+  test.each([
+    ['a block of a kind the copy does not know', { blocks: [{ type: 'image', blob: { sha: 'one' }, alt: 'A picture' }] }],
+    ['a field for a code', { input: { type: 'code' } }],
+    ['a choice without a label', { options: [{ description: 'Only this' }] }],
+  ])('a typed card with %s is not saved', async (_name, wrong) => {
+    app = await open([homeSession()], [saidAtHome(1, 'Hello from Home')]);
+    app.saved.holdParts('home', { below: { question: card({ title: 'card-canary', typed: { prompt: 'Buy the second hook?', options: [{ label: 'Approve' }], ...wrong } as never }) } });
+    leave();
+    expect(app.saved.home()?.below?.question).toBeUndefined();
+    expect(onDisk()).not.toContain('card-canary');
+  });
+
   test('a card that keeps its title only has no words and no choices in the file, and nothing unknown', async () => {
     app = await open([homeSession()], [saidAtHome(1, 'Hello from Home')]);
-    app.saved.holdParts('home', { below: { question: { ...card({ titleOnly: true, words: 'body-canary', options: [{ label: 'option-canary' }] }), action: 'action-canary', draft: 'draft-canary' } as never } });
+    app.saved.holdParts('home', { below: { question: { ...card({ titleOnly: true, words: 'body-canary', options: [{ label: 'option-canary' }], typed: { prompt: 'typed-canary', options: [{ label: 'typed-option-canary' }] } }), action: 'action-canary', draft: 'draft-canary' } as never } });
     leave();
     expect(app.saved.home()!.below!.question).toMatchObject({ title: 'Which colour?', titleOnly: true, count: 2 });
     expect(onDisk()).not.toContain('canary');

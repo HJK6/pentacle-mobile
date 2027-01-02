@@ -238,3 +238,19 @@ test.each([
   const earlier = JSON.stringify({ came: ['Load earlier messages'], went: [] });
   expect(opened.changes.filter(({ change: differs }) => !before || JSON.stringify(differs) !== earlier)).toEqual([]);
 });
+
+// The films of build 90111: a typed card was saved with its title only, so it grew when the live chat took over.
+// Its words, choices and buttons belong to the picture as those of a plain question do.
+const SPEND = { v: 1, kind: 'approval', subkind: 'spend', recommended: 'red',
+  blocks: [{ type: 'amount', value: '3 coins', caption: 'today, once' }, { type: 'facts', rows: [{ label: 'Seller', value: 'The corner shop' }] }],
+  blocks_after: [{ type: 'text', text: 'The old fence stays.' }] };
+test.each([['home', false], ['home', true], ['a', false], ['a', true]] as [Part, boolean][])('a typed question card stands complete in the picture of %s (slow answers after the picture: %s)', async (part, slow) => {
+  const world = everyPartWorld('question');
+  Object.assign(world.notifications.open[0].question, { card: SPEND });
+  Object.assign(world.questions[0].envelope, { card: SPEND });
+  await firstRun(world, [part]);
+  const opened = await opening(world, part, [], slow);
+  app = opened.app;
+  for (const words of ['3 coins', 'The corner shop', 'The old fence stays.', 'Red', 'Blue', 'Send']) expect([words, opened.first.includes(words), opened.last.includes(words)]).toEqual([words, true, true]);
+  expect(opened.changes).toEqual([]);
+});

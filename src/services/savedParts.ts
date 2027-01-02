@@ -43,10 +43,41 @@ export type SavedRowParts = {
   readonly reply?: true;
 };
 
+/** One block of a typed card, as words and numbers. A link keeps its label and not its address, and a picture is no block here. */
+export type SavedCardBlock =
+  | { readonly type: 'amount'; readonly value: string; readonly caption: string }
+  | { readonly type: 'facts'; readonly rows: readonly { readonly label: string; readonly value: string }[] }
+  | { readonly type: 'text'; readonly text: string; readonly label?: string }
+  | { readonly type: 'flag'; readonly text: string }
+  | { readonly type: 'meter'; readonly value: number; readonly cap: number; readonly proposed?: number; readonly caption: string }
+  | { readonly type: 'steps'; readonly items: readonly string[] }
+  | { readonly type: 'list'; readonly style: 'check' | 'bullet'; readonly label: string; readonly items: readonly string[] }
+  | { readonly type: 'link'; readonly label: string }
+  | { readonly type: 'preview'; readonly title: string; readonly body: string; readonly meta?: string; readonly label?: string };
+/**
+ * The body of a typed card as it is drawn before anything is chosen: the words of the question and of its card.
+ * Never the value a choice would send: the recommended choice is kept as its place in the list.
+ */
+export type SavedTypedCard = {
+  readonly prompt: string;
+  readonly header?: string;
+  /** More than one choice can be taken. */
+  readonly multi?: true;
+  readonly deadline?: string;
+  readonly recommended?: number;
+  readonly blocks?: readonly SavedCardBlock[];
+  readonly after?: readonly SavedCardBlock[];
+  /** The card's own field for a number or for words. A field for a code is private and not kept. */
+  readonly input?: { readonly type: 'number' | 'text'; readonly units?: readonly string[]; readonly placeholder?: string };
+  readonly options: readonly { readonly label: string; readonly description?: string; readonly group?: string; readonly chip?: string;
+    /** A choice with a number of its own: the stepper shows where it starts. */
+    readonly entry?: { readonly unit: string; readonly min: number; readonly max: number; readonly step: number; readonly initial: number } }[];
+};
+
 /**
  * The question card below the newest message, as words: how many questions are open here, and the one on top.
- * Never its action, never the answer of another question, never words typed so far. A card with a secret, a plan
- * or another typed body keeps its title only.
+ * Never its action, never the answer of another question, never words typed so far. A typed card keeps its body
+ * in `typed`. A card with a secret, a code, a plan, a report, a review or a picture keeps its title only.
  */
 export type SavedQuestionCard = {
   readonly count: number;
@@ -67,6 +98,8 @@ export type SavedQuestionCard = {
   readonly lane?: string;
   /** A typed card names its kind in the heading in place of its number. */
   readonly kind?: { readonly kind: string; readonly subkind?: string };
+  /** The body of a typed card. Then `words`, `options` and `field` are not used. */
+  readonly typed?: SavedTypedCard;
   /** The body is not kept: only the title stands in its place. */
   readonly titleOnly?: true;
 };
