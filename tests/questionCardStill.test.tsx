@@ -275,6 +275,8 @@ test.each([
   ['a block under the choices', (fixture: any) => ({ card: { ...fixture.card, blocks_after: [{ type: 'text', text: KEY }] } })],
   ['a choice', (fixture: any) => ({ options: [...fixture.options.slice(0, 1).map((option: any) => ({ ...option, description: KEY })), ...fixture.options.slice(1)] })],
   ['a name and a value in two rows', (fixture: any) => ({ card: { ...fixture.card, blocks: [{ type: 'facts', rows: [{ label: 'PIN', value: '482193' }] }] } })],
+  ['a password and its value in two fields', (fixture: any) => ({ card: { ...fixture.card, blocks: [{ type: 'facts', rows: [{ label: 'Password', value: 'hunter2' }] }] } })],
+  ['a text under its label', (fixture: any) => ({ card: { ...fixture.card, blocks: [{ type: 'text', label: 'Password', text: 'hunter2' }] } })],
 ])('a secret in %s of a typed card leaves the title only', (_name, change) => {
   const fixture = fixtureCard('decision');
   const card = saved(typedNote('decision', change(fixture)));
